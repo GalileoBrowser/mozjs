@@ -184,14 +184,18 @@ ArraySortResult ArraySortData::sortWithComparatorShared(ArraySortData* d) {
 
   d->list = vec.begin();
 
-  // Chromium's TimSort minimum run is the whole input below 64 elements.
-  // Use its natural-run detection followed by stable binary insertion in
-  // compact-source Array realms. This is a general small-array optimization;
+  // Chromium uses direct stable binary insertion for tiny inputs, and its
+  // adaptive sort's minimum run covers the whole remaining input below 64.
+  // Avoid run detection for tiny arrays in compact-source Array realms;
   // larger inputs and TypedArrays retain the stable merge-sort path below.
   if (Kind == ArraySortKind::Array && d->denseLen < 64 &&
       d->cx()->realm()->creationOptions().compactNativeFunctionSource()) {
     if (d->denseLen < 2) {
       return ArraySortResult::Done;
+    }
+    if (d->denseLen < 16) {
+      d->k = 1;
+      goto compact_insertion_start;
     }
     {
       ArraySortResult result = MaybeYieldToComparator<Kind>(d, vec[1], vec[0]);
@@ -226,6 +230,7 @@ ArraySortResult ArraySortData::sortWithComparatorShared(ArraySortData* d) {
     if (d->compactRunDescending_) {
       std::reverse(vec.begin(), vec.begin() + d->k);
     }
+  compact_insertion_start:
     for (d->i = d->k; d->i < d->denseLen; d->i++) {
       d->item = vec[d->i];
       d->start = 0;

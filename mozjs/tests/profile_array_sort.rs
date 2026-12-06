@@ -125,7 +125,7 @@ fn compact_realm_small_array_sort_is_stable_and_preserves_native_exception_seman
                 )
                 .is_null()
             );
-            let script = format!("const compact = {compact};\n")
+            let script = format!("const compact = {compact};\nconst nativeReference = {};\n", include_str!("fixtures/chromium_small_sort_traces.json"))
                 + r#"
 (() => {
     const check = (value, label) => { if (!value) throw new Error(label); };
@@ -152,11 +152,20 @@ fn compact_realm_small_array_sort_is_stable_and_preserves_native_exception_seman
             ascending.sort(() => 1);
             check(ascending.every((value,index) => value === index), 'nondecreasing natural run');
         }
+        // Recorded native Chromium results exercise both sides of the tiny
+        // insertion threshold, including comparator side-effect ordering.
+        for (const size of Object.keys(nativeReference).map(Number).filter(size => size < 64)) {
+            const values = Array.from({length:size}, (_,i) => (i*7+3)%11);
+            const trace=[];
+            values.sort((a,b) => { trace.push([a,b]); return ((a*31+b*17)%3)-1; });
+            check(values.join('') === nativeReference[size].result, 'native inconsistent order at size '+size);
+            check(JSON.stringify(trace) === JSON.stringify(nativeReference[size].trace), 'native comparator trace at size '+size);
+        }
         const calls = [];
         const values = [4,1,3,2];
         values.sort((a,b) => { calls.push(a + ':' + b); return a-b; });
-        check(calls.join(',') === '1:4,3:1,3:4,3:1,2:3,2:1',
-            'native natural-run and binary-insertion comparison order');
+        check(calls.join(',') === '1:4,3:4,3:1,2:3,2:1',
+            'native tiny-array binary-insertion comparison order');
         check(values.join(',') === '1,2,3,4', 'binary insertion result');
     }
     function strictlyNamed(a,b) { 'use strict'; }

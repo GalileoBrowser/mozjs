@@ -5,10 +5,11 @@
  * file, You can obtain one at http://mozilla.org/MPL/2.0/. */
 
 #include "vm/GlobalObject.h"
-#include "vm/NativeBuiltinMetadata.h"
 
 #include "jsapi.h"
 #include "jsfriendapi.h"
+#include "vm/NativeBuiltinMetadata.h"
+#include "vm/NativeBuiltinOrder.h"
 
 #ifdef ENABLE_EXPLICIT_RESOURCE_MANAGEMENT
 #  include "builtin/AsyncDisposableStackObject.h"
@@ -267,6 +268,74 @@ static unsigned GetAttrsForResolvedGlobal(GlobalObject* global,
   return attrs;
 }
 
+static bool NativeOrderContains(mozilla::Span<const char* const> order,
+                                JSPropertySpec::Name name) {
+  if (name.isSymbol()) {
+    return false;
+  }
+  for (const char* wanted : order) {
+    if (strcmp(wanted, name.string()) == 0) {
+      return true;
+    }
+  }
+  return false;
+}
+
+static bool DefineOrderedNativeMembers(JSContext* cx, HandleObject object,
+                                       const JSFunctionSpec* functions,
+                                       const JSPropertySpec* properties,
+                                       mozilla::Span<const char* const> order) {
+  // This path runs only while a native standard class is being initialized.
+  // Install the original spec entry exactly once; do not delete properties,
+  // intercept enumeration, or replace a function/accessor with a wrapper.
+  for (const char* wanted : order) {
+    if (functions) {
+      for (const JSFunctionSpec* entry = functions; entry->name; ++entry) {
+        if (!entry->name.isSymbol() &&
+            strcmp(wanted, entry->name.string()) == 0) {
+          const JSFunctionSpec one[] = {*entry, JS_FS_END};
+          if (!JS_DefineFunctions(cx, object, one)) {
+            return false;
+          }
+        }
+      }
+    }
+    if (properties) {
+      for (const JSPropertySpec* entry = properties; entry->name; ++entry) {
+        if (!entry->name.isSymbol() &&
+            strcmp(wanted, entry->name.string()) == 0) {
+          const JSPropertySpec one[] = {*entry, JS_PS_END};
+          if (!JS_DefineProperties(cx, object, one)) {
+            return false;
+          }
+        }
+      }
+    }
+  }
+  // Preserve implemented extras and the original relative symbol order.
+  if (functions) {
+    for (const JSFunctionSpec* entry = functions; entry->name; ++entry) {
+      if (!NativeOrderContains(order, entry->name)) {
+        const JSFunctionSpec one[] = {*entry, JS_FS_END};
+        if (!JS_DefineFunctions(cx, object, one)) {
+          return false;
+        }
+      }
+    }
+  }
+  if (properties) {
+    for (const JSPropertySpec* entry = properties; entry->name; ++entry) {
+      if (!NativeOrderContains(order, entry->name)) {
+        const JSPropertySpec one[] = {*entry, JS_PS_END};
+        if (!JS_DefineProperties(cx, object, one)) {
+          return false;
+        }
+      }
+    }
+  }
+  return true;
+}
+
 /* static*/
 bool GlobalObject::resolveConstructor(JSContext* cx,
                                       Handle<GlobalObject*> global,
@@ -399,6 +468,13 @@ bool GlobalObject::resolveConstructor(JSContext* cx,
     global->setConstructor(key, ctor);
   }
 
+  const bool compactOrder =
+      cx->realm()->creationOptions().compactNativeFunctionSource();
+  const auto constructorOrder = NativeBuiltinInitializationOrder(key, false);
+  const auto prototypeOrder = NativeBuiltinInitializationOrder(key, true);
+  const bool orderedClass =
+      compactOrder && (!constructorOrder.empty() || !prototypeOrder.empty());
+
   // Error families in common compatibility realms initialize their actual
   // native prototype in constructor/name/message/method order. Other classes
   // and the explicit Gecko policy retain the existing class-spec sequence.
@@ -421,32 +497,54 @@ bool GlobalObject::resolveConstructor(JSContext* cx,
     }
   }
 
-  if (const JSFunctionSpec* funs = clasp->specPrototypeFunctions()) {
-    if (!JS_DefineFunctions(cx, proto, funs)) {
+  if (orderedClass) {
+    // Lazy function metadata resolves length/name before the permanent
+    // prototype link. Prototype constructor links precede native members.
+    if (proto && !commonErrorOrder &&
+        !LinkConstructorAndPrototype(cx, ctor, proto)) {
       return false;
     }
-  }
-  if (!commonErrorOrder) {
-    if (const JSPropertySpec* props = clasp->specPrototypeProperties()) {
-      if (!JS_DefineProperties(cx, proto, props)) {
+    if (proto &&
+        !DefineOrderedNativeMembers(
+            cx, proto, clasp->specPrototypeFunctions(),
+            commonErrorOrder ? nullptr : clasp->specPrototypeProperties(),
+            prototypeOrder)) {
+      return false;
+    }
+    if (!DefineOrderedNativeMembers(cx, ctor, clasp->specConstructorFunctions(),
+                                    clasp->specConstructorProperties(),
+                                    constructorOrder)) {
+      return false;
+    }
+  } else {
+    if (const JSFunctionSpec* funs = clasp->specPrototypeFunctions()) {
+      if (!JS_DefineFunctions(cx, proto, funs)) {
         return false;
       }
     }
-  }
-  if (const JSFunctionSpec* funs = clasp->specConstructorFunctions()) {
-    if (!JS_DefineFunctions(cx, ctor, funs)) {
-      return false;
+    if (!commonErrorOrder) {
+      if (const JSPropertySpec* props = clasp->specPrototypeProperties()) {
+        if (!JS_DefineProperties(cx, proto, props)) {
+          return false;
+        }
+      }
     }
-  }
-  if (const JSPropertySpec* props = clasp->specConstructorProperties()) {
-    if (!JS_DefineProperties(cx, ctor, props)) {
-      return false;
+    if (const JSFunctionSpec* funs = clasp->specConstructorFunctions()) {
+      if (!JS_DefineFunctions(cx, ctor, funs)) {
+        return false;
+      }
     }
-  }
+    if (const JSPropertySpec* props = clasp->specConstructorProperties()) {
+      if (!JS_DefineProperties(cx, ctor, props)) {
+        return false;
+      }
+    }
 
-  // If the prototype exists, link it with the constructor.
-  if (proto && !commonErrorOrder && !LinkConstructorAndPrototype(cx, ctor, proto)) {
-    return false;
+    // If the prototype exists, link it with the constructor.
+    if (proto && !commonErrorOrder &&
+        !LinkConstructorAndPrototype(cx, ctor, proto)) {
+      return false;
+    }
   }
 
   // Call the post-initialization hook, if provided.

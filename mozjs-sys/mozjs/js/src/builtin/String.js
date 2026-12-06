@@ -728,11 +728,12 @@ function String_repeat(count) {
   var S = ToString(this);
 
   // Step 3.
-  var n = ToInteger(count);
+  var numberCount = ToNumber(count);
+  var n = ToInteger(numberCount);
 
   // Step 4.
-  if (n < 0) {
-    ThrowRangeError(JSMSG_NEGATIVE_REPETITION_COUNT);
+  if (n < 0 || !Number_isFinite(n)) {
+    ThrowInvalidStringRepeatCount(count, numberCount);
   }
 
   // Step 5.

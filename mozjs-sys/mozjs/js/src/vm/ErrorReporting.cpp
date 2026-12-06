@@ -84,6 +84,8 @@ bool js::ReportCompileWarning(FrontendContext* fc, ErrorMetadata&& metadata,
   return fc->reportWarning(std::move(err));
 }
 
+static void SelectNativeErrorFormat(JSContext* cx, JSErrorCallback* callback);
+
 static void ReportCompileErrorImpl(FrontendContext* fc,
                                    js::ErrorMetadata&& metadata,
                                    js::UniquePtr<JSErrorNotes> notes,
@@ -105,7 +107,11 @@ static void ReportCompileErrorImpl(FrontendContext* fc,
                          metadata.tokenOffset);
   }
 
-  if (!js::ExpandErrorArgumentsVA(fc, js::GetErrorMessage, nullptr, errorNumber,
+  JSErrorCallback callback = GetErrorMessage;
+  if (JSContext* cx = fc->maybeCurrentJSContext()) {
+    SelectNativeErrorFormat(cx, &callback);
+  }
+  if (!js::ExpandErrorArgumentsVA(fc, callback, nullptr, errorNumber,
                                   argumentsType, &err, *args)) {
     return;
   }
@@ -469,10 +475,106 @@ bool js::ExpandErrorArgumentsVA(FrontendContext* fc, JSErrorCallback callback,
                                     messageArgs, argumentsType, notep, ap);
 }
 
+// Select native diagnostic formats at construction time for a realm's engine
+// policy. Each entry below has an unambiguous semantic meaning at all of its
+// call sites. Context-dependent diagnostics (number methods, typed arrays,
+// BigInt binary operations, property receivers, etc.) keep dedicated call-site
+// handling so actual values and operation names cannot be lost here.
+static const JSErrorFormatString* ChromiumNativeErrorMessage(void* userRef,
+                                                             unsigned number) {
+  switch (number) {
+    case JSMSG_BAD_URI: {
+      static constexpr JSErrorFormatString format = {
+          "JSMSG_BAD_URI", "URI malformed", 0, JSEXN_URIERR};
+      return &format;
+    }
+    case JSMSG_INVALID_DATE: {
+      static constexpr JSErrorFormatString format = {
+          "JSMSG_INVALID_DATE", "Invalid time value", 0, JSEXN_RANGEERR};
+      return &format;
+    }
+    case JSMSG_INVALID_NORMALIZE_FORM: {
+      static constexpr JSErrorFormatString format = {
+          "JSMSG_INVALID_NORMALIZE_FORM",
+          "The normalization form should be one of NFC, NFD, NFKC, NFKD.", 0,
+          JSEXN_RANGEERR};
+      return &format;
+    }
+    case JSMSG_EMPTY_ARRAY_REDUCE: {
+      static constexpr JSErrorFormatString format = {
+          "JSMSG_EMPTY_ARRAY_REDUCE",
+          "Reduce of empty array with no initial value", 0, JSEXN_TYPEERR};
+      return &format;
+    }
+    case JSMSG_SYMBOL_TO_STRING: {
+      static constexpr JSErrorFormatString format = {
+          "JSMSG_SYMBOL_TO_STRING", "Cannot convert a Symbol value to a string",
+          0, JSEXN_TYPEERR};
+      return &format;
+    }
+    case JSMSG_NONINTEGER_NUMBER_TO_BIGINT: {
+      static constexpr JSErrorFormatString format = {
+          "JSMSG_NONINTEGER_NUMBER_TO_BIGINT",
+          "The number {0} cannot be converted to a BigInt because it is not an "
+          "integer",
+          1, JSEXN_RANGEERR};
+      return &format;
+    }
+    case JSMSG_BAD_WEAKMAP_KEY:
+    case JSMSG_WEAKMAP_KEY_CANT_BE_HELD_WEAKLY:
+    case JSMSG_WEAKMAP_KEY_MUST_BE_AN_OBJECT: {
+      static constexpr JSErrorFormatString format = {
+          "JSMSG_BAD_WEAKMAP_KEY", "Invalid value used as weak map key", 0,
+          JSEXN_TYPEERR};
+      return &format;
+    }
+    case JSMSG_RESULTING_STRING_TOO_LARGE: {
+      static constexpr JSErrorFormatString format = {
+          "JSMSG_RESULTING_STRING_TOO_LARGE", "Invalid string length", 0,
+          JSEXN_RANGEERR};
+      return &format;
+    }
+    case JSMSG_BAD_INSTANCEOF_RHS: {
+      static constexpr JSErrorFormatString format = {
+          "JSMSG_BAD_INSTANCEOF_RHS",
+          "Right-hand side of 'instanceof' is not an object", 0, JSEXN_TYPEERR};
+      return &format;
+    }
+    case JSMSG_OVER_RECURSED: {
+      static constexpr JSErrorFormatString format = {
+          "JSMSG_OVER_RECURSED", "Maximum call stack size exceeded", 0,
+          JSEXN_RANGEERR};
+      return &format;
+    }
+    case JSMSG_IDSTART_AFTER_NUMBER: {
+      static constexpr JSErrorFormatString format = {
+          "JSMSG_IDSTART_AFTER_NUMBER", "Invalid or unexpected token", 0,
+          JSEXN_SYNTAXERR};
+      return &format;
+    }
+    case JSMSG_BAD_CONST_ASSIGN: {
+      static constexpr JSErrorFormatString format = {
+          "JSMSG_BAD_CONST_ASSIGN", "Assignment to constant variable.", 0,
+          JSEXN_TYPEERR};
+      return &format;
+    }
+    default:
+      return GetErrorMessage(userRef, number);
+  }
+}
+
+static void SelectNativeErrorFormat(JSContext* cx, JSErrorCallback* callback) {
+  if (*callback == GetErrorMessage && cx->realm() &&
+      cx->realm()->creationOptions().compactNativeFunctionSource()) {
+    *callback = ChromiumNativeErrorMessage;
+  }
+}
+
 bool js::ReportErrorNumberVA(JSContext* cx, IsWarning isWarning,
                              JSErrorCallback callback, void* userRef,
                              const unsigned errorNumber,
                              ErrorArgumentsType argumentsType, va_list ap) {
+  SelectNativeErrorFormat(cx, &callback);
   JSErrorReport report;
   report.isWarning_ = isWarning == IsWarning::Yes;
   report.errorNumber = errorNumber;
@@ -516,6 +618,7 @@ static bool ReportErrorNumberArray(JSContext* cx, IsWarning isWarning,
           (argType != ArgumentsAreUnicode && std::is_same_v<CharT, char>),
       "Mismatch between character type and argument type");
 
+  SelectNativeErrorFormat(cx, &callback);
   JSErrorReport report;
   report.isWarning_ = isWarning == IsWarning::Yes;
   report.errorNumber = errorNumber;

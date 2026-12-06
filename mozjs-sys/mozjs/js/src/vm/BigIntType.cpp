@@ -115,6 +115,7 @@
 #include "gc/Nursery-inl.h"
 #include "vm/JSContext-inl.h"
 #include "vm/StringType-inl.h"
+#include "vm/Realm.h"
 
 using namespace js;
 
@@ -2990,8 +2991,11 @@ static bool ValidBigIntOperands(JSContext* cx, HandleValue lhs,
   MOZ_ASSERT(lhs.isBigInt() || rhs.isBigInt());
 
   if (!lhs.isBigInt() || !rhs.isBigInt()) {
-    JS_ReportErrorNumberASCII(cx, GetErrorMessage, nullptr,
-                              JSMSG_BIGINT_TO_NUMBER);
+    JS_ReportErrorNumberASCII(
+        cx, GetErrorMessage, nullptr,
+        cx->realm()->creationOptions().compactNativeFunctionSource()
+            ? JSMSG_CHROMIUM_BIGINT_MIX
+            : JSMSG_BIGINT_TO_NUMBER);
     return false;
   }
 

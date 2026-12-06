@@ -231,7 +231,7 @@ function ObjectGetOwnPropertyDescriptor(obj, propertyKey) {
 function ObjectOrReflectDefineProperty(obj, propertyKey, attributes, strict) {
   // Step 1.
   if (!IsObject(obj)) {
-    ThrowTypeError(JSMSG_OBJECT_REQUIRED, DecompileArg(0, obj));
+    ThrowInvalidDefinePropertyTarget(DecompileArg(0, obj), strict);
   }
 
   // Step 2.

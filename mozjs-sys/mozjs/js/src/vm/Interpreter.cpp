@@ -60,6 +60,7 @@
 #include "vm/Scope.h"
 #include "vm/Shape.h"
 #include "vm/SharedStencil.h"  // GCThingIndex
+#include "vm/SymbolType.h"
 #include "vm/StringType.h"
 #include "vm/ThrowMsgKind.h"     // ThrowMsgKind
 #include "vm/TypeofEqOperand.h"  // TypeofEqOperand
@@ -624,8 +625,22 @@ bool js::InternalCallOrConstruct(JSContext* cx, const CallArgs& args,
 
   // Calling class constructors throws an error from the callee's realm.
   if (construct != CONSTRUCT && fun->isClassConstructor()) {
-    JS_ReportErrorNumberASCII(cx, GetErrorMessage, nullptr,
-                              JSMSG_CANT_CALL_CLASS_CONSTRUCTOR);
+    if (cx->realm()->creationOptions().compactNativeFunctionSource()) {
+      Rooted<JSAtom*> name(cx, fun->fullExplicitOrInferredName());
+      if (name && name->length()) {
+        if (UniqueChars bytes = StringToNewUTF8CharsZ(cx, *name)) {
+          JS_ReportErrorNumberUTF8(cx, GetErrorMessage, nullptr,
+                                   JSMSG_CHROMIUM_CLASS_CALL_NAMED,
+                                   bytes.get());
+        }
+      } else {
+        JS_ReportErrorNumberASCII(cx, GetErrorMessage, nullptr,
+                                  JSMSG_CHROMIUM_CLASS_CALL_ANONYMOUS);
+      }
+    } else {
+      JS_ReportErrorNumberASCII(cx, GetErrorMessage, nullptr,
+                                JSMSG_CANT_CALL_CLASS_CONSTRUCTOR);
+    }
     return false;
   }
 
@@ -1596,6 +1611,39 @@ static MOZ_ALWAYS_INLINE bool SetObjectElementOperation(
 
 void js::ReportInNotObjectError(JSContext* cx, HandleValue lref,
                                 HandleValue rref) {
+  if (cx->realm()->creationOptions().compactNativeFunctionSource() &&
+      lref.isPrimitive()) {
+    RootedValue left(cx, lref), right(cx, rref);
+    if (left.isSymbol() &&
+        !SymbolDescriptiveString(cx, left.toSymbol(), &left)) {
+      return;
+    }
+    if (right.isSymbol() &&
+        !SymbolDescriptiveString(cx, right.toSymbol(), &right)) {
+      return;
+    }
+    RootedString leftString(cx, ToString<CanGC>(cx, left));
+    if (!leftString) {
+      return;
+    }
+    RootedString rightString(cx, ToString<CanGC>(cx, right));
+    if (!rightString) {
+      return;
+    }
+    UniqueChars leftBytes = StringToNewUTF8CharsZ(cx, *leftString);
+    if (!leftBytes) {
+      return;
+    }
+    UniqueChars rightBytes = StringToNewUTF8CharsZ(cx, *rightString);
+    if (!rightBytes) {
+      return;
+    }
+    JS_ReportErrorNumberUTF8(cx, GetErrorMessage, nullptr,
+                             JSMSG_CHROMIUM_IN_PRIMITIVE, leftBytes.get(),
+                             rightBytes.get());
+    return;
+  }
+
   auto uniqueCharsFromString = [](JSContext* cx,
                                   HandleValue ref) -> UniqueChars {
     static const size_t MaxStringLength = 16;

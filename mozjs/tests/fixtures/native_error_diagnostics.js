@@ -1,0 +1,103 @@
+(() => {
+    'use strict';
+    const compact = __COMPACT__;
+    const check = (ok, label) => { if (!ok) throw Error(label); };
+    const capture = fn => {
+        try { fn(); } catch (e) { return e.name + ': ' + e.message; }
+        throw Error('operation should throw');
+    };
+    const expect = (fn, chromium, gecko) => {
+        const actual = capture(fn), expected = compact ? chromium : gecko;
+        check(actual === expected, JSON.stringify({actual, expected}));
+    };
+    for (const count of [-2, -1.5, -Infinity, Infinity]) {
+        expect(() => 'ab'.repeat(count),
+               'RangeError: Invalid count value: ' + count,
+               count < 0 ? 'RangeError: repeat count must be non-negative'
+                         : 'RangeError: repeat count must be less than infinity and not overflow maximum string size');
+        expect(() => new Int16Array(count),
+               'RangeError: Invalid typed array length: ' + count,
+               'RangeError: invalid array length');
+    }
+    expect(() => 'a'.repeat(' -2.5 '),
+           'RangeError: Invalid count value:  -2.5 ',
+           'RangeError: repeat count must be non-negative');
+    let conversions = 0;
+    const count = {valueOf() { conversions++; return -2.5; },
+                   toString() { throw Error('diagnostics must not call toString'); }};
+    check(capture(() => 'a'.repeat(count)).startsWith('RangeError: '), 'object repeat count rejects');
+    check(conversions === 1, 'repeat converts once');
+    check('ab'.repeat(2.9) === 'abab' && 'a'.repeat(NaN) === '' && ''.repeat(10000) === '', 'valid repeat conversion');
+    check(new Uint8Array(-0.5).length === 0 && new Uint8Array('2.9').length === 2, 'valid typed array ToIndex');
+    const index = {valueOf() { conversions++; return -2.5; }};
+    expect(() => new DataView(new ArrayBuffer(8), index),
+           'RangeError: invalid or out-of-range index',
+           'RangeError: invalid or out-of-range index');
+    check(conversions === 2, 'non-typed-array ToIndex converts once');
+    for (const method of ['toFixed', 'toExponential']) {
+        expect(() => (1)[method](102),
+               'RangeError: ' + method + '()' + (method === 'toFixed' ? ' digits' : '') + ' argument must be between 0 and 100',
+               'RangeError: precision 102 out of range');
+    }
+    expect(() => (1).toPrecision(0),
+           'RangeError: toPrecision() argument must be between 1 and 100',
+           'RangeError: precision 0 out of range');
+    check((1).toFixed(2) === '1.00' && (1).toExponential(2) === '1.00e+0' && (1).toPrecision(2) === '1.0', 'valid precision');
+    expect(() => new Array(2.5), 'RangeError: Invalid array length', 'RangeError: invalid array length');
+    expect(() => { const a = []; a.length = -2; }, 'RangeError: Invalid array length', 'RangeError: invalid array length');
+    expect(() => BigInt(-2.5), 'RangeError: The number -2.5 cannot be converted to a BigInt because it is not an integer', "RangeError: -2.5 can't be converted to BigInt because it isn't an integer");
+    expect(() => 2n * 3, 'TypeError: Cannot mix BigInt and other types, use explicit conversions', "TypeError: can't convert BigInt to number");
+    expect(() => 2n ** 3, 'TypeError: Cannot mix BigInt and other types, use explicit conversions', "TypeError: can't convert BigInt to number");
+    check(2n ** 3n === 8n, 'valid BigInt arithmetic');
+    expect(() => '' + Symbol('key'), 'TypeError: Cannot convert a Symbol value to a string', "TypeError: can't convert symbol to string");
+    expect(() => [].reduceRight((a, b) => a + b), 'TypeError: Reduce of empty array with no initial value', 'TypeError: reduce of empty array with no initial value');
+    expect(() => decodeURIComponent('%FF'), 'URIError: URI malformed', 'URIError: malformed URI sequence');
+    expect(() => new Date(NaN).toISOString(), 'RangeError: Invalid time value', 'RangeError: invalid date');
+    expect(() => 'a'.normalize('other'), 'RangeError: The normalization form should be one of NFC, NFD, NFKC, NFKD.', "RangeError: form must be one of 'NFC', 'NFD', 'NFKC', or 'NFKD'");
+    expect(() => new Intl.DateTimeFormat('en-'), 'RangeError: Invalid language tag: en-', 'RangeError: invalid language tag: "en-"');
+    expect(() => new Intl.Locale('en-'), 'RangeError: Incorrect locale information provided', 'RangeError: invalid language tag: "en-"');
+    expect(() => new Intl.DateTimeFormat('en_Us'), 'RangeError: Incorrect locale information provided', 'RangeError: invalid language tag: "en_Us"');
+    let symbolicWeakKeys = false;
+    try { new WeakMap().set(Symbol(), 1); symbolicWeakKeys = true; } catch (_) {}
+    expect(() => new WeakMap().set(2, 0), 'TypeError: Invalid value used as weak map key',
+           'TypeError: WeakMap key 2 must be an object' + (symbolicWeakKeys ? ' or an unregistered symbol' : '')); 
+    expect(() => { const fixed = 1; fixed = 2; }, 'TypeError: Assignment to constant variable.', "TypeError: invalid assignment to const 'fixed'");
+    expect(() => 1 instanceof null, "TypeError: Right-hand side of 'instanceof' is not an object", "TypeError: invalid 'instanceof' operand null");
+    expect(() => new Proxy(2, {}), 'TypeError: Cannot create proxy with a non-object as target or handler', 'TypeError: `target` argument of Proxy must be an object, got the number 2');
+    expect(() => new Proxy({}, null), 'TypeError: Cannot create proxy with a non-object as target or handler', 'TypeError: `handler` argument of Proxy must be an object, got null');
+    expect(() => null['different key'], "TypeError: Cannot read properties of null (reading 'different key')", 'TypeError: can\'t access property "different key" of null');
+    expect(() => undefined[42], "TypeError: Cannot read properties of undefined (reading '42')", "TypeError: can't access property 42 of undefined");
+    expect(() => undefined[Symbol('named')], "TypeError: Cannot read properties of undefined (reading 'Symbol(named)')", 'TypeError: can\'t access property Symbol("named") of undefined');
+    expect(() => Object.defineProperty(2, 'x', {}), 'TypeError: Object.defineProperty called on non-object', 'TypeError: 2 is not a non-null object');
+    expect(() => Reflect.defineProperty(null, 'x', {}), 'TypeError: Reflect.defineProperty called on non-object', 'TypeError: null is not a non-null object');
+    expect(() => Object.defineProperty({}, 'x', 2), 'TypeError: Property descriptor must be an object, got 2', 'TypeError: Property descriptor must be an object, got 2');
+    const Original = class {};
+    Object.defineProperty(Original, 'name', {get() { throw Error('public name getter must not run'); }});
+    expect(() => Original(), "TypeError: Class constructor Original cannot be invoked without 'new'", "TypeError: class constructors must be invoked with 'new'");
+    expect(() => (class {})(), "TypeError: Class constructors cannot be invoked without 'new'", "TypeError: class constructors must be invoked with 'new'");
+    expect(() => new (class extends null {})(), 'TypeError: Super constructor null of anonymous class is not a constructor', 'TypeError: super is not a constructor');
+    expect(() => { class Child extends null {}; new Child(); }, 'TypeError: Super constructor null of Child is not a constructor', 'TypeError: super is not a constructor');
+    expect(() => new (() => {})(), 'TypeError: (intermediate value) is not a constructor', 'TypeError: () => {} is not a constructor');
+    expect(() => 'key' in 2, "TypeError: Cannot use 'in' operator to search for 'key' in 2", "TypeError: right-hand side of 'in' should be an object, got number");
+    expect(() => 'key' in 'text', "TypeError: Cannot use 'in' operator to search for 'key' in text", "TypeError: cannot use 'in' operator to search for \"key\" in \"text\"");
+    expect(() => { const [x] = null; }, 'TypeError: null is not iterable', "TypeError: can't access property Symbol.iterator of null");
+    expect(() => undefined[Symbol.iterator], 'TypeError: undefined is not iterable (cannot read property Symbol(Symbol.iterator))', "TypeError: can't access property Symbol.iterator of undefined");
+    expect(() => new RegExp('(', 'ig'), 'SyntaxError: Invalid regular expression: /(/gi: Unterminated group', 'SyntaxError: unterminated parenthetical');
+    expect(() => new RegExp('[z-a]'), 'SyntaxError: Invalid regular expression: /[z-a]/: Range out of order in character class', 'SyntaxError: invalid range in character class');
+    expect(() => new RegExp('text', 'zgi'), "SyntaxError: Invalid flags supplied to RegExp constructor 'zgi'", 'SyntaxError: invalid regular expression flag z');
+    expect(() => new RegExp('text', 'ii'), "SyntaxError: Invalid flags supplied to RegExp constructor 'ii'", 'SyntaxError: invalid regular expression flag i');
+    check(new RegExp('a', 'ig').test('A'), 'valid native regexp');
+    // Frontend diagnostics use the same policy before construction for a
+    // realm-local dynamic compilation, including expressions beyond the probe.
+    expect(() => new Function('return 8identifier'), 'SyntaxError: Invalid or unexpected token', 'SyntaxError: identifier starts immediately after numeric literal');
+    expect(() => JSON.parse(''), 'SyntaxError: Unexpected end of JSON input', 'SyntaxError: JSON.parse: unexpected end of data at line 1 column 1 of the JSON data');
+    expect(() => JSON.parse('{\n  '), "SyntaxError: Expected property name or '}' in JSON at position 4 (line 2 column 3)", 'SyntaxError: JSON.parse: end of data while reading object contents at line 2 column 3 of the JSON data');
+    expect(() => JSON.parse('{"different":2, }'), 'SyntaxError: Expected double-quoted property name in JSON at position 16 (line 1 column 17)', 'SyntaxError: JSON.parse: expected double-quoted property name at line 1 column 17 of the JSON data');
+    expect(() => JSON.parse('[1,,2]'), 'SyntaxError: Unexpected token \',\', "[1,,2]" is not valid JSON', 'SyntaxError: JSON.parse: unexpected character at line 1 column 4 of the JSON data');
+    expect(() => JSON.parse('["あ",]'), 'SyntaxError: Unexpected token \']\', "["あ",]" is not valid JSON', 'SyntaxError: JSON.parse: unexpected character at line 1 column 6 of the JSON data');
+    expect(() => JSON.parse(' '.repeat(20) + '?' + ' '.repeat(20)), 'SyntaxError: Unexpected token \'?\', ..."          ?         "... is not valid JSON', 'SyntaxError: JSON.parse: unexpected character at line 1 column 21 of the JSON data');
+    expect(() => JSON.parse('[2'), "SyntaxError: Expected ',' or ']' after array element in JSON at position 2 (line 1 column 3)", "SyntaxError: JSON.parse: end of data when ',' or ']' was expected at line 1 column 3 of the JSON data");
+    expect(() => JSON.parse('2 3'), 'SyntaxError: Unexpected non-whitespace character after JSON at position 2 (line 1 column 3)', 'SyntaxError: JSON.parse: unexpected non-whitespace character after JSON data at line 1 column 3 of the JSON data');
+    check(JSON.parse('{"x":[1,true,null]}').x[1] === true, 'valid native parser');
+    return true;
+})()

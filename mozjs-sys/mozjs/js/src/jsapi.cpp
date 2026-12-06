@@ -81,6 +81,7 @@
 #include "util/Text.h"
 #include "vm/BoundFunctionObject.h"
 #include "vm/EnvironmentObject.h"
+#include "vm/ArrayObject.h"
 #include "vm/ErrorObject.h"
 #include "vm/ErrorReporting.h"
 #include "vm/FunctionPrefixKind.h"
@@ -97,6 +98,7 @@
 #include "vm/Runtime.h"
 #include "vm/SavedStacks.h"
 #include "vm/StringType.h"
+#include "vm/SymbolType.h"
 #include "vm/Time.h"
 #include "vm/ToSource.h"
 #include "vm/Watchtower.h"
@@ -159,6 +161,74 @@ static bool ErrorTakesObjectArgument(unsigned msg) {
   return argCount == 2;
 }
 
+// Build the diagnostic from intrinsic data only. Accessors, proxies and public
+// constructor.name overrides must not run additional script after a failed
+// assignment. Ordinary data constructors retain their native inferred name.
+static JSString* ReadOnlyObjectDescription(JSContext* cx, HandleObject object) {
+  if (object->is<ArrayObject>()) {
+    return JS_NewStringCopyZ(cx, "[object Array]");
+  }
+  RootedObject cursor(cx, object);
+  RootedId constructor(cx, NameToId(cx->names().constructor));
+  while (cursor && cursor->is<PlainObject>()) {
+    Rooted<NativeObject*> native(cx, &cursor->as<NativeObject>());
+    Rooted<Maybe<PropertyDescriptor>> descriptor(cx);
+    if (!NativeGetOwnPropertyDescriptor(cx, native, constructor, &descriptor)) {
+      return nullptr;
+    }
+    if (descriptor.isSome()) {
+      if (descriptor.get().ref().isDataDescriptor() &&
+          descriptor.get().ref().value().isObject() &&
+          descriptor.get().ref().value().toObject().is<JSFunction>()) {
+        RootedString name(cx, descriptor.get().ref().value().toObject()
+                                  .as<JSFunction>().fullExplicitOrInferredName());
+        if (name && name->length()) {
+          JSStringBuilder description(cx);
+          if (!description.append("#<") || !description.append(name) ||
+              !description.append('>')) {
+            return nullptr;
+          }
+          return description.finishString();
+        }
+      }
+      break;
+    }
+    cursor = cursor->staticPrototype();
+  }
+  return JS_NewStringCopyZ(cx, "[object Object]");
+}
+
+static bool ReportProfileReadOnlyObject(JSContext* cx, HandleObject object,
+                                      HandleId id) {
+  RootedValue key(cx, IdToValue(id));
+  RootedString property(cx);
+  if (key.isSymbol()) {
+    RootedValue descriptive(cx);
+    if (!SymbolDescriptiveString(cx, key.toSymbol(), &descriptive)) {
+      return false;
+    }
+    property = descriptive.toString();
+  } else {
+    property = ToString<CanGC>(cx, key);
+  }
+  if (!property) {
+    return false;
+  }
+  RootedString description(cx, ReadOnlyObjectDescription(cx, object));
+  if (!description) {
+    return false;
+  }
+  UniqueChars propertyBytes = JS_EncodeStringToUTF8(cx, property);
+  UniqueChars objectBytes = JS_EncodeStringToUTF8(cx, description);
+  if (!propertyBytes || !objectBytes) {
+    return false;
+  }
+  JS_ReportErrorNumberUTF8(cx, GetErrorMessage, nullptr,
+                          JSMSG_PROFILE_READ_ONLY_OBJECT, propertyBytes.get(),
+                          objectBytes.get());
+  return false;
+}
+
 bool JS::ObjectOpResult::reportError(JSContext* cx, HandleObject obj,
                                      HandleId id) {
   static_assert(unsigned(OkCode) == unsigned(JSMSG_NOT_AN_ERROR),
@@ -166,6 +236,12 @@ bool JS::ObjectOpResult::reportError(JSContext* cx, HandleObject obj,
   MOZ_ASSERT(code_ != Uninitialized);
   MOZ_ASSERT(!ok());
   cx->check(obj);
+
+  if (code_ == JSMSG_READ_ONLY && cx->realm() &&
+      cx->realm()->creationOptions().compactNativeFunctionSource() &&
+      (obj->is<PlainObject>() || obj->is<ArrayObject>())) {
+    return ReportProfileReadOnlyObject(cx, obj, id);
+  }
 
   if (code_ == JSMSG_OBJECT_NOT_EXTENSIBLE) {
     RootedValue val(cx, ObjectValue(*obj));

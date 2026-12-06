@@ -974,3 +974,41 @@ MSG_DEF(JSMSG_SUMPRECISE_TOO_MANY_VALUES, 0, JSEXN_RANGEERR, "too many values pa
 MSG_DEF(JSMSG_SUMPRECISE_EXPECTED_NUMBER, 0, JSEXN_TYPEERR, "values passed to Math.sumPrecise must be numbers")
 
 //clang-format on
+
+// Native Chromium-compatible diagnostics with operation-specific arguments.
+MSG_DEF(JSMSG_CHROMIUM_INVALID_ARRAY_LENGTH, 0, JSEXN_RANGEERR, "Invalid array length")
+MSG_DEF(JSMSG_CHROMIUM_TYPED_ARRAY_LENGTH, 1, JSEXN_RANGEERR, "Invalid typed array length: {0}")
+MSG_DEF(JSMSG_CHROMIUM_FRACTION_DIGITS_RANGE, 1, JSEXN_RANGEERR, "{0}() digits argument must be between 0 and 100")
+MSG_DEF(JSMSG_CHROMIUM_PRECISION_RANGE, 0, JSEXN_RANGEERR, "toPrecision() argument must be between 1 and 100")
+MSG_DEF(JSMSG_CHROMIUM_INVALID_REPEAT_COUNT, 1, JSEXN_RANGEERR, "Invalid count value: {0}")
+
+MSG_DEF(JSMSG_CHROMIUM_JSON_END, 0, JSEXN_SYNTAXERR, "Unexpected end of JSON input")
+MSG_DEF(JSMSG_CHROMIUM_JSON_PROPERTY_OR_CLOSE, 3, JSEXN_SYNTAXERR, "Expected property name or '}' in JSON at position {0} (line {1} column {2})")
+MSG_DEF(JSMSG_CHROMIUM_JSON_QUOTED_PROPERTY, 3, JSEXN_SYNTAXERR, "Expected double-quoted property name in JSON at position {0} (line {1} column {2})")
+MSG_DEF(JSMSG_CHROMIUM_JSON_COLON, 3, JSEXN_SYNTAXERR, "Expected ':' after property name in JSON at position {0} (line {1} column {2})")
+MSG_DEF(JSMSG_CHROMIUM_JSON_OBJECT_SEPARATOR, 3, JSEXN_SYNTAXERR, "Expected ',' or '}' after property value in JSON at position {0} (line {1} column {2})")
+MSG_DEF(JSMSG_CHROMIUM_JSON_ARRAY_SEPARATOR, 3, JSEXN_SYNTAXERR, "Expected ',' or ']' after array element in JSON at position {0} (line {1} column {2})")
+MSG_DEF(JSMSG_CHROMIUM_JSON_TOKEN, 2, JSEXN_SYNTAXERR, "Unexpected token '{0}', {1} is not valid JSON")
+MSG_DEF(JSMSG_CHROMIUM_JSON_TRAILING, 3, JSEXN_SYNTAXERR, "Unexpected non-whitespace character after JSON at position {0} (line {1} column {2})")
+
+MSG_DEF(JSMSG_CHROMIUM_INVALID_LANGUAGE_TAG, 1, JSEXN_RANGEERR, "Invalid language tag: {0}")
+MSG_DEF(JSMSG_CHROMIUM_NULL_PROPERTY, 2, JSEXN_TYPEERR, "Cannot read properties of {0} (reading '{1}')")
+MSG_DEF(JSMSG_CHROMIUM_NULL_ITERATOR, 1, JSEXN_TYPEERR, "{0} is not iterable (cannot read property Symbol(Symbol.iterator))")
+MSG_DEF(JSMSG_CHROMIUM_BIGINT_MIX, 0, JSEXN_TYPEERR, "Cannot mix BigInt and other types, use explicit conversions")
+MSG_DEF(JSMSG_CHROMIUM_PROXY_OBJECT, 0, JSEXN_TYPEERR, "Cannot create proxy with a non-object as target or handler")
+
+MSG_DEF(JSMSG_CHROMIUM_EXPONENT_DIGITS_RANGE, 0, JSEXN_RANGEERR, "toExponential() argument must be between 0 and 100")
+MSG_DEF(JSMSG_CHROMIUM_INVALID_LOCALE, 0, JSEXN_RANGEERR, "Incorrect locale information provided")
+MSG_DEF(JSMSG_PROFILE_READ_ONLY_OBJECT, 2, JSEXN_TYPEERR, "Cannot assign to read only property '{0}' of object '{1}'")
+MSG_DEF(JSMSG_PROFILE_READ_ONLY_FUNCTION, 2, JSEXN_TYPEERR, "Cannot assign to read only property '{0}' of function '{1}'")
+
+MSG_DEF(JSMSG_CHROMIUM_DEFINE_PROPERTY_TARGET, 1, JSEXN_TYPEERR, "{0}.defineProperty called on non-object")
+MSG_DEF(JSMSG_CHROMIUM_CLASS_CALL_NAMED, 1, JSEXN_TYPEERR, "Class constructor {0} cannot be invoked without 'new'")
+MSG_DEF(JSMSG_CHROMIUM_CLASS_CALL_ANONYMOUS, 0, JSEXN_TYPEERR, "Class constructors cannot be invoked without 'new'")
+MSG_DEF(JSMSG_CHROMIUM_REGEXP_SYNTAX, 3, JSEXN_SYNTAXERR, "Invalid regular expression: /{0}/{1}: {2}")
+MSG_DEF(JSMSG_CHROMIUM_REGEXP_FLAGS, 1, JSEXN_SYNTAXERR, "Invalid flags supplied to RegExp constructor '{0}'")
+MSG_DEF(JSMSG_CHROMIUM_NOT_ITERABLE, 1, JSEXN_TYPEERR, "{0} is not iterable")
+MSG_DEF(JSMSG_CHROMIUM_IN_PRIMITIVE, 2, JSEXN_TYPEERR, "Cannot use 'in' operator to search for '{0}' in {1}")
+MSG_DEF(JSMSG_CHROMIUM_INTERMEDIATE_CONSTRUCTOR, 0, JSEXN_TYPEERR, "(intermediate value) is not a constructor")
+
+MSG_DEF(JSMSG_CHROMIUM_SUPER_CONSTRUCTOR, 2, JSEXN_TYPEERR, "Super constructor {0} of {1} is not a constructor")

@@ -23,6 +23,7 @@
 
 #include "vm/JSObject-inl.h"
 #include "vm/NativeObject-inl.h"
+#include "vm/Realm.h"
 
 using namespace js;
 
@@ -1499,6 +1500,13 @@ const ScriptedProxyHandler ScriptedProxyHandler::singleton;
 // 9.5.14 ProxyCreate.
 static bool ProxyCreate(JSContext* cx, CallArgs& args, const char* callerName) {
   if (!args.requireAtLeast(cx, callerName, 2)) {
+    return false;
+  }
+
+  if (cx->realm()->creationOptions().compactNativeFunctionSource() &&
+      (!args[0].isObject() || !args[1].isObject())) {
+    JS_ReportErrorNumberASCII(cx, GetErrorMessage, nullptr,
+                              JSMSG_CHROMIUM_PROXY_OBJECT);
     return false;
   }
 

@@ -8,16 +8,46 @@
 
 #include "mozilla/intl/Locale.h"
 #include "mozilla/Span.h"
+#include "mozilla/TextUtils.h"
 
 #include "builtin/intl/StringAsciiChars.h"
 #include "gc/Tracer.h"
 #include "vm/JSContext.h"
+#include "vm/Realm.h"
 
 namespace js {
 namespace intl {
 
+// Chromium distinguishes malformed language/subtag spellings from a
+// structurally plausible tag that ICU cannot accept. Keep this lexical check
+// independent of the locale parser so grammar failures retain their cause.
+static bool IsPlausibleLanguageTag(const JSLinearString* str) {
+  size_t start = 0;
+  for (size_t i = 0; i <= str->length(); i++) {
+    if (i < str->length() && str->latin1OrTwoByteChar(i) != '-') {
+      const char16_t ch = str->latin1OrTwoByteChar(i);
+      if (start == 0 ? !mozilla::IsAsciiAlpha(ch)
+                     : !mozilla::IsAsciiAlphanumeric(ch)) {
+        return false;
+      }
+      continue;
+    }
+    const size_t length = i - start;
+    if (start == 0) {
+      if (!((length >= 2 && length <= 3) || (length >= 5 && length <= 8))) {
+        return false;
+      }
+    } else if (length > 8 || (length == 0 && i != str->length())) {
+      return false;
+    }
+    start = i + 1;
+  }
+  return true;
+}
+
 [[nodiscard]] bool ParseLocale(JSContext* cx, Handle<JSLinearString*> str,
-                               mozilla::intl::Locale& result) {
+                               mozilla::intl::Locale& result,
+                               bool forLocaleConstructor) {
   if (StringIsAscii(str)) {
     intl::StringAsciiChars chars(str);
     if (!chars.init(cx)) {
@@ -27,6 +57,20 @@ namespace intl {
     if (mozilla::intl::LocaleParser::TryParse(chars, result).isOk()) {
       return true;
     }
+  }
+
+  if (cx->realm()->creationOptions().compactNativeFunctionSource()) {
+    if (forLocaleConstructor || !IsPlausibleLanguageTag(str)) {
+      JS_ReportErrorNumberASCII(cx, GetErrorMessage, nullptr,
+                                JSMSG_CHROMIUM_INVALID_LOCALE);
+      return false;
+    }
+    if (UniqueChars localeChars = StringToNewUTF8CharsZ(cx, *str)) {
+      JS_ReportErrorNumberUTF8(cx, GetErrorMessage, nullptr,
+                               JSMSG_CHROMIUM_INVALID_LANGUAGE_TAG,
+                               localeChars.get());
+    }
+    return false;
   }
 
   if (UniqueChars localeChars = QuoteString(cx, str, '"')) {

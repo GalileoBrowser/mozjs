@@ -357,6 +357,59 @@ static void ThrowErrorWithType(JSContext* cx, JSExnType type,
                            errorArgs[2].get());
 }
 
+// String.repeat retains both the original input and the single numeric
+// conversion. Formatting diagnostics must never call authored conversion hooks
+// a second time, including on objects with a user-provided valueOf/toString.
+static bool intrinsic_ThrowInvalidStringRepeatCount(JSContext* cx,
+                                                    unsigned argc, Value* vp) {
+  CallArgs args = CallArgsFromVp(argc, vp);
+  MOZ_ASSERT(args.length() == 2 && args[1].isNumber());
+  const double count = args[1].toNumber();
+  if (cx->realm()->creationOptions().compactNativeFunctionSource()) {
+    ToCStringBuf buffer;
+    UniqueChars originalString;
+    const char* text;
+    if (args[0].isString()) {
+      originalString = StringToNewUTF8CharsZ(cx, *args[0].toString());
+      if (!originalString) {
+        return false;
+      }
+      text = originalString.get();
+    } else if (args[0].isObject()) {
+      // This is the ordinary-object diagnostic spelling. Do not use ToString:
+      // user code must not run while formatting an already-failed operation.
+      text = "#<Object>";
+    } else {
+      text = NumberToCString(&buffer, count);
+    }
+    JS_ReportErrorNumberUTF8(cx, GetErrorMessage, nullptr,
+                             JSMSG_CHROMIUM_INVALID_REPEAT_COUNT, text);
+  } else {
+    JS_ReportErrorNumberASCII(cx, GetErrorMessage, nullptr,
+                              count < 0 ? JSMSG_NEGATIVE_REPETITION_COUNT
+                                        : JSMSG_RESULTING_STRING_TOO_LARGE);
+  }
+  return false;
+}
+
+// The method identity is supplied by the native self-hosted implementation,
+// while Gecko's original argument decompilation remains unchanged.
+static bool intrinsic_ThrowInvalidDefinePropertyTarget(JSContext* cx,
+                                                       unsigned argc,
+                                                       Value* vp) {
+  CallArgs args = CallArgsFromVp(argc, vp);
+  MOZ_ASSERT(args.length() == 2 && args[0].isString() && args[1].isBoolean());
+  if (cx->realm()->creationOptions().compactNativeFunctionSource()) {
+    JS_ReportErrorNumberASCII(cx, GetErrorMessage, nullptr,
+                              JSMSG_CHROMIUM_DEFINE_PROPERTY_TARGET,
+                              args[1].toBoolean() ? "Object" : "Reflect");
+  } else if (UniqueChars argument = QuoteString(cx, args[0].toString())) {
+    JS_ReportErrorNumberUTF8(cx, GetErrorMessage, nullptr,
+                             JSMSG_OBJECT_REQUIRED, argument.get());
+  }
+  return false;
+}
+
 static bool intrinsic_ThrowRangeError(JSContext* cx, unsigned argc, Value* vp) {
   CallArgs args = CallArgsFromVp(argc, vp);
   MOZ_ASSERT(args.length() >= 1);
@@ -2151,6 +2204,10 @@ static const JSFunctionSpec intrinsic_functions[] = {
                     IntrinsicThisTimeValue),
     JS_FN("ThrowAggregateError", intrinsic_ThrowAggregateError, 4, 0),
     JS_FN("ThrowInternalError", intrinsic_ThrowInternalError, 4, 0),
+    JS_FN("ThrowInvalidDefinePropertyTarget",
+          intrinsic_ThrowInvalidDefinePropertyTarget, 2, 0),
+    JS_FN("ThrowInvalidStringRepeatCount",
+          intrinsic_ThrowInvalidStringRepeatCount, 2, 0),
     JS_FN("ThrowRangeError", intrinsic_ThrowRangeError, 4, 0),
     JS_FN("ThrowTypeError", intrinsic_ThrowTypeError, 4, 0),
     JS_FN("ToBigInt", intrinsic_ToBigInt, 1, 0),

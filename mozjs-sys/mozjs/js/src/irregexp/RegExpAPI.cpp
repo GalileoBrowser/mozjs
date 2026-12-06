@@ -29,6 +29,7 @@
 #include "irregexp/RegExpNativeMacroAssembler.h"
 #include "irregexp/RegExpShim.h"
 #include "jit/JitCommon.h"
+#include "js/CharacterEncoding.h"
 #include "js/ColumnNumber.h"  // JS::ColumnNumberOneOrigin, JS::ColumnNumberOffset
 #include "js/friend/ErrorMessages.h"  // JSMSG_*
 #include "js/friend/StackLimits.h"    // js::ReportOverRecursed
@@ -36,6 +37,7 @@
 #include "vm/MatchPairs.h"
 #include "vm/PlainObject.h"
 #include "vm/RegExpShared.h"
+#include "vm/Realm.h"
 
 namespace js {
 namespace irregexp {
@@ -184,14 +186,28 @@ static JS::ColumnNumberOffset ComputeColumnOffset(const char16_t* begin,
       AssertedCast<uint32_t>(unicode::CountUTF16CodeUnits(begin, end)));
 }
 
+// Gecko's imported irregexp build omits regexp-error.cc. Build the native
+// diagnostic table from the same upstream enum/message definition, so this
+// policy remains complete when irregexp introduces a new grammar error.
+static const char* NativeRegExpErrorString(RegExpError error) {
+  static constexpr const char* messages[] = {
+#define NATIVE_REGEXP_MESSAGE(NAME, MESSAGE) MESSAGE,
+      REGEXP_ERROR_MESSAGES(NATIVE_REGEXP_MESSAGE)
+#undef NATIVE_REGEXP_MESSAGE
+  };
+  static_assert(std::size(messages) == size_t(RegExpError::NumErrors));
+  MOZ_RELEASE_ASSERT(size_t(error) < std::size(messages));
+  return messages[size_t(error)];
+}
+
 // This function is varargs purely so it can call ReportCompileErrorLatin1.
 // We never call it with additional arguments.
 template <typename CharT>
 static void ReportSyntaxError(TokenStreamAnyChars& ts,
                               mozilla::Maybe<uint32_t> line,
                               mozilla::Maybe<JS::ColumnNumberOneOrigin> column,
-                              RegExpCompileData& result, CharT* start,
-                              size_t length, ...) {
+                              RegExpCompileData& result, JS::RegExpFlags flags,
+                              CharT* start, size_t length, ...) {
   MOZ_ASSERT(line.isSome() == column.isSome());
 
   Maybe<gc::AutoSuppressGC> suppressGC;
@@ -276,6 +292,33 @@ static void ReportSyntaxError(TokenStreamAnyChars& ts,
   err.lineLength = windowLength;
   err.tokenOffset = offset - (windowStart - start);
 
+  if (JSContext* cx = ts.context()->maybeCurrentJSContext();
+      cx && cx->realm() &&
+      cx->realm()->creationOptions().compactNativeFunctionSource()) {
+    UniqueChars pattern(JS::CharsToNewUTF8CharsZ(
+                            ts.context()->getAllocator(), mozilla::Range<CharT>(start, length))
+                            .c_str());
+    if (!pattern) {
+      return;
+    }
+    char flagString[9];
+    size_t n = 0;
+    if (flags.hasIndices()) flagString[n++] = 'd';
+    if (flags.global()) flagString[n++] = 'g';
+    if (flags.ignoreCase()) flagString[n++] = 'i';
+    if (flags.multiline()) flagString[n++] = 'm';
+    if (flags.dotAll()) flagString[n++] = 's';
+    if (flags.unicode()) flagString[n++] = 'u';
+    if (flags.unicodeSets()) flagString[n++] = 'v';
+    if (flags.sticky()) flagString[n++] = 'y';
+    flagString[n] = '\0';
+    ReportCompileErrorUTF8(ts.context(), std::move(err), nullptr,
+                           JSMSG_CHROMIUM_REGEXP_SYNTAX, pattern.get(),
+                           flagString,
+                           NativeRegExpErrorString(result.error));
+    return;
+  }
+
   va_list args;
   va_start(args, length);
   ReportCompileErrorLatin1VA(ts.context(), std::move(err), nullptr, errorNumber,
@@ -285,13 +328,13 @@ static void ReportSyntaxError(TokenStreamAnyChars& ts,
 
 static void ReportSyntaxError(TokenStreamAnyChars& ts,
                               RegExpCompileData& result,
-                              Handle<JSAtom*> pattern) {
+                              Handle<JSAtom*> pattern, JS::RegExpFlags flags) {
   JS::AutoCheckCannotGC nogc_;
   if (pattern->hasLatin1Chars()) {
-    ReportSyntaxError(ts, Nothing(), Nothing(), result,
+    ReportSyntaxError(ts, Nothing(), Nothing(), result, flags,
                       pattern->latin1Chars(nogc_), pattern->length());
   } else {
-    ReportSyntaxError(ts, Nothing(), Nothing(), result,
+    ReportSyntaxError(ts, Nothing(), Nothing(), result, flags,
                       pattern->twoByteChars(nogc_), pattern->length());
   }
 }
@@ -319,7 +362,7 @@ bool CheckPatternSyntax(js::LifoAlloc& alloc, JS::NativeStackLimit stackLimit,
   JS::AutoAssertNoGC nogc;
   if (!CheckPatternSyntaxImpl(alloc, stackLimit, chars.begin().get(),
                               chars.length(), flags, &result, nogc)) {
-    ReportSyntaxError(ts, line, column, result, chars.begin().get(),
+    ReportSyntaxError(ts, line, column, result, flags, chars.begin().get(),
                       chars.length());
     return false;
   }
@@ -335,7 +378,7 @@ bool CheckPatternSyntax(JSContext* cx, JS::NativeStackLimit stackLimit,
     if (!CheckPatternSyntaxImpl(cx->tempLifoAlloc(), stackLimit,
                                 pattern->latin1Chars(nogc), pattern->length(),
                                 flags, &result, nogc)) {
-      ReportSyntaxError(ts, result, pattern);
+      ReportSyntaxError(ts, result, pattern, flags);
       return false;
     }
     return true;
@@ -343,7 +386,7 @@ bool CheckPatternSyntax(JSContext* cx, JS::NativeStackLimit stackLimit,
   if (!CheckPatternSyntaxImpl(cx->tempLifoAlloc(), stackLimit,
                               pattern->twoByteChars(nogc), pattern->length(),
                               flags, &result, nogc)) {
-    ReportSyntaxError(ts, result, pattern);
+    ReportSyntaxError(ts, result, pattern, flags);
     return false;
   }
   return true;
@@ -786,7 +829,7 @@ bool CompilePattern(JSContext* cx, MutableHandleRegExpShared re,
       AutoReportFrontendContext fc(cx);
       JS::CompileOptions options(cx);
       DummyTokenStream dummyTokenStream(&fc, options);
-      ReportSyntaxError(dummyTokenStream, data, pattern);
+      ReportSyntaxError(dummyTokenStream, data, pattern, flags);
       return false;
     }
   }

@@ -1602,7 +1602,7 @@ uint32_t GalileoMozjsGlueAbi_140_12_33() { return 0x008C0C21; }
 // The profile source and a compatible glue ABI must come from the same
 // archive. The build script checks this marker in both generated bindings and
 // the native archive before accepting a prebuilt dependency.
-uint32_t GalileoMozjsProfileSemantics_20261206_4() { return 1; }
+uint32_t GalileoMozjsProfileSemantics_20261206_5() { return 1; }
 
 // Query an object's immutable realm policy without invoking script or unwrapping it.
 bool Servo_UsesCompactNativeFunctionSource(JSObject* object);

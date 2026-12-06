@@ -15,7 +15,6 @@
 #include "mozilla/PodOperations.h"
 
 #include <algorithm>
-#include <iterator>
 #include <new>
 
 #include "jsapi.h"
@@ -614,93 +613,6 @@ static bool ProtoMayHaveEnumerableProperties(JSObject* obj) {
   return false;
 }
 
-// JSFunction objects materialize "length", "name" and "prototype" lazily via
-// their resolve hook, so those properties are appended to the shape after any
-// property that was defined before they were first observed (for example the
-// eagerly defined "prototype" and static methods of a class constructor). Per
-// spec they are created when the function is created, in the order "length"
-// (OrdinaryFunctionCreate / CreateBuiltinFunction), "name" (SetFunctionName),
-// "prototype" (MakeConstructor). A property that had not been materialized
-// before the enumerate hook ran has never been observed, deleted or redefined,
-// so it still holds its creation-time position.
-struct LazyFunctionProps {
-  bool length = false;
-  bool name = false;
-  bool prototype = false;
-  bool any() const { return length || name || prototype; }
-};
-
-static LazyFunctionProps PendingLazyFunctionProps(JSContext* cx,
-                                                  JSFunction* fun) {
-  LazyFunctionProps pending;
-  if (!fun->hasResolvedLength()) {
-    pending.length = !fun->containsPure(NameToId(cx->names().length));
-  }
-  if (!fun->hasResolvedName()) {
-    pending.name = !fun->containsPure(NameToId(cx->names().name));
-  }
-  if (fun->needsPrototypeProperty()) {
-    pending.prototype = !fun->containsPure(NameToId(cx->names().prototype));
-  }
-  return pending;
-}
-
-static void ReorderLazyFunctionProps(JSContext* cx,
-                                     const LazyFunctionProps& pending,
-                                     MutableHandleIdVector props,
-                                     size_t start) {
-  const jsid order[] = {NameToId(cx->names().length),
-                        NameToId(cx->names().name),
-                        NameToId(cx->names().prototype)};
-  const bool isPending[] = {pending.length, pending.name, pending.prototype};
-
-  jsid* ids = props.begin();
-  size_t end = props.length();
-
-  // Integer-indexed keys come first; string keys start after them.
-  size_t stringStart = start;
-  uint32_t dummy;
-  while (stringStart < end && IdIsIndex(ids[stringStart], &dummy)) {
-    stringStart++;
-  }
-
-  for (size_t k = 0; k < std::size(order); k++) {
-    if (!isPending[k]) {
-      continue;
-    }
-
-    // Find the key; it may be absent (e.g. filtered out as non-enumerable).
-    size_t pos = stringStart;
-    while (pos < end && ids[pos] != order[k]) {
-      pos++;
-    }
-    if (pos == end) {
-      continue;
-    }
-
-    // Insert it after the run of creation-time function keys that precede it
-    // in creation order.
-    size_t target = stringStart;
-    while (target < pos) {
-      bool earlier = false;
-      for (size_t j = 0; j < k; j++) {
-        if (ids[target] == order[j]) {
-          earlier = true;
-          break;
-        }
-      }
-      if (!earlier) {
-        break;
-      }
-      target++;
-    }
-
-    // Move ids[pos] to ids[target] (target <= pos), shifting the keys in
-    // between up by one.
-    std::rotate(ids + target, ids + pos, ids + pos + 1);
-  }
-}
-
 bool PropertyEnumerator::snapshot(JSContext* cx) {
   // If we're only interested in enumerable properties and the proto chain has
   // no enumerable properties (the common case), we can optimize this to ignore
@@ -736,17 +648,6 @@ bool PropertyEnumerator::snapshot(JSContext* cx) {
       }
 
     } else if (obj_->is<NativeObject>()) {
-      // Functions define their "length", "name" and (for constructors and
-      // generators) "prototype" properties lazily. Record which of them are
-      // still pending before the enumerate hook resolves them, so they can be
-      // reported at their creation-order position below.
-      LazyFunctionProps pendingFunProps;
-      if (obj_->is<JSFunction>()) {
-        markIndicesUnsupported();
-        pendingFunProps = PendingLazyFunctionProps(cx, &obj_->as<JSFunction>());
-      }
-      size_t objPropsStart = props_.length();
-
       // Give the object a chance to resolve all lazy properties
       if (JSEnumerateOp enumerateOp = obj_->getClass()->getEnumerate()) {
         markIndicesUnsupported();
@@ -758,10 +659,6 @@ bool PropertyEnumerator::snapshot(JSContext* cx) {
         return false;
       }
 
-      if (pendingFunProps.any()) {
-        MOZ_ASSERT(!allocatingIndices());
-        ReorderLazyFunctionProps(cx, pendingFunProps, props_, objPropsStart);
-      }
     } else if (obj_->is<ProxyObject>()) {
       markIndicesUnsupported();
       if (checkForDuplicates) {

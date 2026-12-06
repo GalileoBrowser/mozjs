@@ -8759,6 +8759,13 @@
   mirror: always
   set_spidermonkey_pref: startup
 
+# Iterator sequencing uses the existing self-hosted Iterator Helper machinery.
+- name: javascript.options.experimental.iterator_sequencing
+  type: bool
+  value: true
+  mirror: always
+  set_spidermonkey_pref: startup
+
 #ifdef NIGHTLY_BUILD
   # Experimental support for Async Iterator Helpers in JavaScript.
 -   name: javascript.options.experimental.async_iterator_helpers
@@ -8788,12 +8795,6 @@
     mirror: always
     set_spidermonkey_pref: startup
 
-  # Experimental support for Iterator Sequencing in JavaScript.
--   name: javascript.options.experimental.iterator_sequencing
-    type: bool
-    value: false
-    mirror: always
-    set_spidermonkey_pref: startup
 
 #endif  // NIGHTLY_BUILD
 

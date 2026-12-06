@@ -622,7 +622,7 @@ static bool Locale(JSContext* cx, unsigned argc, Value* vp) {
 
   // ApplyOptionsToTag, steps 2 and 9.
   mozilla::intl::Locale tag;
-  if (!intl::ParseLocale(cx, tagLinearStr, tag)) {
+  if (!intl::ParseLocale(cx, tagLinearStr, tag, true)) {
     return false;
   }
 

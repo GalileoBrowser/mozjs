@@ -5,10 +5,11 @@
  * file, You can obtain one at http://mozilla.org/MPL/2.0/. */
 
 #include "vm/GlobalObject.h"
-#include "vm/NativeBuiltinMetadata.h"
 
 #include "jsapi.h"
 #include "jsfriendapi.h"
+#include "vm/NativeBuiltinMetadata.h"
+#include "vm/NativeBuiltinOrder.h"
 
 #ifdef ENABLE_EXPLICIT_RESOURCE_MANAGEMENT
 #  include "builtin/AsyncDisposableStackObject.h"
@@ -268,6 +269,74 @@ static unsigned GetAttrsForResolvedGlobal(GlobalObject* global,
   return attrs;
 }
 
+static bool NativeOrderContains(mozilla::Span<const char* const> order,
+                                JSPropertySpec::Name name) {
+  if (name.isSymbol()) {
+    return false;
+  }
+  for (const char* wanted : order) {
+    if (strcmp(wanted, name.string()) == 0) {
+      return true;
+    }
+  }
+  return false;
+}
+
+static bool DefineOrderedNativeMembers(JSContext* cx, HandleObject object,
+                                       const JSFunctionSpec* functions,
+                                       const JSPropertySpec* properties,
+                                       mozilla::Span<const char* const> order) {
+  // This path runs only while a native standard class is being initialized.
+  // Install the original spec entry exactly once; do not delete properties,
+  // intercept enumeration, or replace a function/accessor with a wrapper.
+  for (const char* wanted : order) {
+    if (functions) {
+      for (const JSFunctionSpec* entry = functions; entry->name; ++entry) {
+        if (!entry->name.isSymbol() &&
+            strcmp(wanted, entry->name.string()) == 0) {
+          const JSFunctionSpec one[] = {*entry, JS_FS_END};
+          if (!JS_DefineFunctions(cx, object, one)) {
+            return false;
+          }
+        }
+      }
+    }
+    if (properties) {
+      for (const JSPropertySpec* entry = properties; entry->name; ++entry) {
+        if (!entry->name.isSymbol() &&
+            strcmp(wanted, entry->name.string()) == 0) {
+          const JSPropertySpec one[] = {*entry, JS_PS_END};
+          if (!JS_DefineProperties(cx, object, one)) {
+            return false;
+          }
+        }
+      }
+    }
+  }
+  // Preserve implemented extras and the original relative symbol order.
+  if (functions) {
+    for (const JSFunctionSpec* entry = functions; entry->name; ++entry) {
+      if (!NativeOrderContains(order, entry->name)) {
+        const JSFunctionSpec one[] = {*entry, JS_FS_END};
+        if (!JS_DefineFunctions(cx, object, one)) {
+          return false;
+        }
+      }
+    }
+  }
+  if (properties) {
+    for (const JSPropertySpec* entry = properties; entry->name; ++entry) {
+      if (!NativeOrderContains(order, entry->name)) {
+        const JSPropertySpec one[] = {*entry, JS_PS_END};
+        if (!JS_DefineProperties(cx, object, one)) {
+          return false;
+        }
+      }
+    }
+  }
+  return true;
+}
+
 /* static*/
 bool GlobalObject::resolveConstructor(JSContext* cx,
                                       Handle<GlobalObject*> global,
@@ -400,15 +469,20 @@ bool GlobalObject::resolveConstructor(JSContext* cx,
     global->setConstructor(key, ctor);
   }
 
+  const bool compactOrder =
+      cx->realm()->creationOptions().compactNativeFunctionSource();
+  const auto constructorOrder = NativeBuiltinInitializationOrder(key, false);
+  const auto prototypeOrder = NativeBuiltinInitializationOrder(key, true);
+  const bool orderedClass =
+      compactOrder && (!constructorOrder.empty() || !prototypeOrder.empty());
+
   // Error families in common compatibility realms initialize their actual
   // native prototype in constructor/name/message/method order. Other classes
   // and the explicit Gecko policy retain the existing class-spec sequence.
   const bool commonErrorOrder =
       cx->realm()->creationOptions().v8ErrorStackLimits() &&
       ErrorObject::isErrorClass(clasp);
-  const bool commonRegExpOrder =
-    key == JSProto_RegExp &&
-    cx->realm()->creationOptions().compactNativeFunctionSource();
+  const bool commonRegExpOrder = key == JSProto_RegExp && compactOrder;
   if (commonErrorOrder) {
     MOZ_ASSERT(proto);
     if (!LinkConstructorAndPrototype(cx, ctor, proto)) {
@@ -425,8 +499,6 @@ bool GlobalObject::resolveConstructor(JSContext* cx,
     }
   }
 
-  // Native RegExp constructors in Chromium-compatible realms link their
-  // prototype before installing legacy fields, and install escape last.
   if (commonRegExpOrder) {
     MOZ_ASSERT(proto);
     // Materialize the native function's genuine length/name properties before
@@ -437,13 +509,38 @@ bool GlobalObject::resolveConstructor(JSContext* cx,
         !JS_GetProperty(cx, ctor, "name", &ignored)) {
       return false;
     }
-    if (!LinkConstructorAndPrototype(cx, ctor, proto)) {
+    if (!LinkConstructorAndPrototype(cx, ctor, proto) ||
+        !InitChromiumRegExpPrototype(cx, proto)) {
       return false;
     }
-  }
-
-  if (commonRegExpOrder) {
-    if (!InitChromiumRegExpPrototype(cx, proto)) {
+    // Preserve RegExp's genuine Chromium legacy accessors, including their
+    // configurable attributes and setters, before installing escape. The
+    // generic class table contains Firefox's permanent legacy fields instead.
+    if (!JS_DefineProperties(cx, ctor, regexp_chromium_static_props)) {
+      return false;
+    }
+    if (const JSFunctionSpec* funs = clasp->specConstructorFunctions()) {
+      if (!JS_DefineFunctions(cx, ctor, funs)) {
+        return false;
+      }
+    }
+  } else if (orderedClass) {
+    // Lazy function metadata resolves length/name before the permanent
+    // prototype link. Prototype constructor links precede native members.
+    if (proto && !commonErrorOrder &&
+        !LinkConstructorAndPrototype(cx, ctor, proto)) {
+      return false;
+    }
+    if (proto &&
+        !DefineOrderedNativeMembers(
+            cx, proto, clasp->specPrototypeFunctions(),
+            commonErrorOrder ? nullptr : clasp->specPrototypeProperties(),
+            prototypeOrder)) {
+      return false;
+    }
+    if (!DefineOrderedNativeMembers(cx, ctor, clasp->specConstructorFunctions(),
+                                    clasp->specConstructorProperties(),
+                                    constructorOrder)) {
       return false;
     }
   } else {
@@ -459,29 +556,22 @@ bool GlobalObject::resolveConstructor(JSContext* cx,
         }
       }
     }
-  }
-  const JSPropertySpec* constructorProperties =
-    commonRegExpOrder ? regexp_chromium_static_props
-                      : clasp->specConstructorProperties();
-  if (commonRegExpOrder &&
-      !JS_DefineProperties(cx, ctor, constructorProperties)) {
-    return false;
-  }
-  if (const JSFunctionSpec* funs = clasp->specConstructorFunctions()) {
-    if (!JS_DefineFunctions(cx, ctor, funs)) {
-      return false;
+    if (const JSFunctionSpec* funs = clasp->specConstructorFunctions()) {
+      if (!JS_DefineFunctions(cx, ctor, funs)) {
+        return false;
+      }
     }
-  }
-  if (!commonRegExpOrder && constructorProperties) {
-    if (!JS_DefineProperties(cx, ctor, constructorProperties)) {
-      return false;
+    if (const JSPropertySpec* props = clasp->specConstructorProperties()) {
+      if (!JS_DefineProperties(cx, ctor, props)) {
+        return false;
+      }
     }
-  }
 
-  // If the prototype exists, link it with the constructor.
-  if (proto && !commonErrorOrder && !commonRegExpOrder &&
-      !LinkConstructorAndPrototype(cx, ctor, proto)) {
-    return false;
+    // If the prototype exists, link it with the constructor.
+    if (proto && !commonErrorOrder &&
+        !LinkConstructorAndPrototype(cx, ctor, proto)) {
+      return false;
+    }
   }
 
   // Call the post-initialization hook, if provided.

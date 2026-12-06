@@ -1584,6 +1584,13 @@ static bool ProxyCreate(JSContext* cx, CallArgs& args, const char* callerName) {
     return false;
   }
 
+  if (cx->realm()->creationOptions().compactNativeFunctionSource() &&
+      (!args[0].isObject() || !args[1].isObject())) {
+    JS_ReportErrorNumberASCII(cx, GetErrorMessage, nullptr,
+                              JSMSG_CHROMIUM_PROXY_OBJECT);
+    return false;
+  }
+
   // Step 1.
   RootedObject target(cx,
                       RequireObjectArg(cx, "`target`", callerName, args[0]));

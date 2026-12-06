@@ -5547,6 +5547,13 @@ bool SetPropIRGenerator::canAttachAddSlotStub(HandleObject obj, HandleId id) {
     // isNonBuiltinConstructor as a stronger condition that's easier to check
     // from JIT code.
     JSFunction* fun = &nobj->as<JSFunction>();
+    // The compact-source resolve hook also creates preceding length/name
+    // metadata. This shortcut only initializes a single prototype slot and
+    // guards the shape, not the function's lazy-metadata flags. Use the VM
+    // resolver for these functions so every advertised slot is initialized.
+    if (fun->realm()->creationOptions().compactNativeFunctionSource()) {
+      return false;
+    }
     if (!fun->isNonBuiltinConstructor()) {
       return false;
     }

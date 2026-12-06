@@ -539,7 +539,21 @@ void* JSFunction::wasmCheckedCallEntry() const {
   return codeRangeBase + codeRange->funcCheckedCallEntry();
 }
 
-static bool fun_mayResolve(const JSAtomState& names, jsid id, JSObject*) {
+static bool fun_mayResolve(const JSAtomState& names, jsid id,
+                           JSObject* maybeObj) {
+  // Compact-source functions reify their preceding intrinsic metadata while
+  // resolving any property, including symbols. Pure lookups and property-add
+  // ICs must not assume that those resolve calls have no effects. With no
+  // particular function, conservatively include either realm policy.
+  if (!maybeObj ||
+      (maybeObj->as<JSFunction>()
+           .realm()
+           ->creationOptions()
+           .compactNativeFunctionSource() &&
+       !IsInternalFunctionObject(maybeObj->as<JSFunction>()))) {
+    return true;
+  }
+
   if (!id.isAtom()) {
     return false;
   }

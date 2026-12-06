@@ -77,6 +77,26 @@ fn native_function_order_and_legacy_dates_follow_the_owning_realm() {
     Object.defineProperty(deleted,'name',{value:'Readded', configurable:true});
     check(deleted.name === 'Readded' && keys(deleted) === 'prototype,name',
         'authored redefinition retains ordinary insertion semantics');
+    function replacePrototype(target, value) { target.prototype = value; }
+    for (let iteration = 0; iteration < 256; iteration++) {
+        const target = function Target(argument) {};
+        const removedMetadata = (iteration & 1) === 0;
+        if (removedMetadata) {
+            delete target.length;
+            delete target.name;
+        }
+        const prototype = {iteration};
+        // Exercise one warm property-store site with functions whose shapes
+        // can match even though deleted lazy metadata has different history.
+        replacePrototype(target, prototype);
+        check(target.prototype === prototype, 'prototype assignment keeps its value');
+        check(keys(target) === (removedMetadata ? 'prototype' : compact
+              ? 'length,name,prototype' : 'prototype,length,name'),
+              'hot prototype stores retain metadata order and deletion history');
+        check(removedMetadata ? !Object.hasOwn(target,'length') &&
+              !Object.hasOwn(target,'name') : target.length === 1 && target.name === 'Target',
+              'hot prototype stores retain native metadata values');
+    }
     const inferred = { method: function() {}, nested: { another: () => 1 } };
     check(inferred.method.name === 'method' && inferred.nested.another.name === 'another',
         'inferred function names are retained');

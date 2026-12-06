@@ -44,6 +44,7 @@
 #include "js/friend/ErrorMessages.h"  // js::GetErrorMessage, JSMSG_*
 #include "js/LocaleSensitive.h"
 #include "js/Object.h"  // JS::GetBuiltinClass
+#include "js/Prefs.h"
 #include "js/PropertySpec.h"
 #include "js/Wrapper.h"
 #include "util/DifferentialTesting.h"
@@ -2022,6 +2023,12 @@ static bool ParseDate(JSContext* cx, DateTimeInfo::ForceUTC forceUTC,
     if (negativeYear) {
       year = -year;
     }
+  }
+
+  // Galileo: V8's legacy parser has no leap second; "23:59:60" is an invalid
+  // date there, while this parser lets it roll over into the next minute.
+  if (JS::Prefs::galileo_v8_date_parse() && sec > 59) {
+    return false;
   }
 
   mon -= 1; /* convert month to 0-based */

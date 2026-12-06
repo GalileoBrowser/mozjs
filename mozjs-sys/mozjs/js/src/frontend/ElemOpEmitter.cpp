@@ -76,6 +76,20 @@ bool ElemOpEmitter::emitGet() {
         return false;
       }
     } else {
+      // GetValue performs ToObject(base) before ToPropertyKey(key), so a
+      // null/undefined base must throw before the key is converted.
+      if (!bce_->emit1(JSOp::Swap)) {
+        //          [stack] KEY OBJ
+        return false;
+      }
+      if (!bce_->emit1(JSOp::CheckObjCoercible)) {
+        //          [stack] KEY OBJ
+        return false;
+      }
+      if (!bce_->emit1(JSOp::Swap)) {
+        //          [stack] OBJ KEY
+        return false;
+      }
       if (!bce_->emit1(JSOp::ToPropertyKey)) {
         //          [stack] OBJ KEY
         return false;

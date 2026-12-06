@@ -798,12 +798,17 @@ class IteratorHelperObject : public NativeObject {
     // Never null.
     GeneratorSlot,
 
+    // Underlying records for joint iterators before the first next call.
+    // Other helpers leave this slot undefined.
+    StartIteratorsSlot,
     SlotCount,
   };
 
   static_assert(GeneratorSlot == ITERATOR_HELPER_GENERATOR_SLOT,
                 "GeneratorSlot must match self-hosting define for generator "
                 "object slot.");
+  static_assert(StartIteratorsSlot == ITERATOR_HELPER_START_ITERATORS_SLOT,
+                "StartIteratorsSlot must match its self-hosting define.");
 };
 
 IteratorHelperObject* NewIteratorHelper(JSContext* cx);

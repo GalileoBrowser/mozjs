@@ -96,11 +96,10 @@ inline constexpr auto availableCalendars = {
     CalendarId::IslamicRGSA,
 #endif
     CalendarId::IslamicTabular,
-// See Bug 1950425, this calendar is only available on Nightly due to
-// inconsistencies between ICU4X and ICU4C.
-#ifdef NIGHTLY_BUILD
+    // islamic-umalqura is enabled for all builds: both reference browsers pass
+    // the Temporal islamic-umalqura checks (wpt-reference.json), so the
+    // Nightly-only gate from Bug 1950425 is lifted for this calendar.
     CalendarId::IslamicUmmAlQura,
-#endif
     CalendarId::Japanese,
     CalendarId::Persian,
     CalendarId::ROC,

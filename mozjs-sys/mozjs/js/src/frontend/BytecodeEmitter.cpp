@@ -12386,6 +12386,35 @@ bool BytecodeEmitter::emitTree(
     }
   }
 
+  // Statements whose completion value is UpdateEmpty(..., undefined) per
+  // spec (if, loops, switch, with, try) must not leak the completion value of
+  // an earlier statement:
+  //
+  //   eval("1; if (true) {}"); // undefined, not 1
+  //
+  // Reset the script's return value to undefined before evaluating them. Any
+  // non-empty completion inside the statement overwrites it again.
+  switch (pn->getKind()) {
+    case ParseNodeKind::IfStmt:
+    case ParseNodeKind::SwitchStmt:
+    case ParseNodeKind::WhileStmt:
+    case ParseNodeKind::DoWhileStmt:
+    case ParseNodeKind::ForStmt:
+    case ParseNodeKind::WithStmt:
+    case ParseNodeKind::TryStmt:
+      if (sc->isTopLevelContext() && !sc->noScriptRval()) {
+        if (!emit1(JSOp::Undefined)) {
+          return false;
+        }
+        if (!emit1(JSOp::SetRval)) {
+          return false;
+        }
+      }
+      break;
+    default:
+      break;
+  }
+
   switch (pn->getKind()) {
     case ParseNodeKind::Function:
       if (!emitFunction(&pn->as<FunctionNode>())) {
@@ -12990,13 +13019,20 @@ bool BytecodeEmitter::emitTree(
 
     case ParseNodeKind::CallImportExpr: {
       BinaryNode* spec = &pn->as<BinaryNode>().right()->as<BinaryNode>();
+      bool isSourcePhase =
+          pn->as<BinaryNode>().left()->isKind(ParseNodeKind::RawUndefinedExpr);
 
       if (!emitTree(spec->left())) {
         //          [stack] specifier
         return false;
       }
 
-      if (!spec->right()->isKind(ParseNodeKind::PosHolder)) {
+      if (isSourcePhase) {
+        //          [stack] specifier SOURCE-PHASE-MARKER
+        if (!emit1(JSOp::Uninitialized)) {
+          return false;
+        }
+      } else if (!spec->right()->isKind(ParseNodeKind::PosHolder)) {
         //          [stack] specifier options
         if (!emitTree(spec->right())) {
           return false;

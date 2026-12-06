@@ -11,6 +11,8 @@
 #include "mozilla/ArrayUtils.h"
 #include "mozilla/Assertions.h"
 #include "mozilla/intl/Locale.h"
+#include "mozilla/intl/Calendar.h"
+#include "mozilla/ScopeExit.h"
 #include "mozilla/Maybe.h"
 #include "mozilla/Span.h"
 #include "mozilla/TextUtils.h"
@@ -20,6 +22,15 @@
 #include <string.h>
 #include <utility>
 
+#include "unicode/ucal.h"
+#include "unicode/ucol.h"
+#include "unicode/udatpg.h"
+#include "unicode/uenum.h"
+#include "unicode/uloc.h"
+#include "unicode/unumsys.h"
+
+#include "builtin/Array.h"
+#include "util/Text.h"
 #include "builtin/Boolean.h"
 #include "builtin/intl/CommonFunctions.h"
 #include "builtin/intl/FormatBuffer.h"
@@ -300,6 +311,59 @@ static bool GetBooleanOption(JSContext* cx, HandleObject options,
 /**
  * ApplyOptionsToTag ( tag, options )
  */
+// A variants option replaces the entire variant sequence. Validate only
+// unicode_variant_id subtags here, so language/script/region and extensions
+// cannot be smuggled into the synthetic tag used by the shared parser.
+static bool ApplyVariantsOption(JSContext* cx, mozilla::intl::Locale& tag,
+                                Handle<JSLinearString*> option) {
+  bool valid = option->length() > 0;
+  size_t start = 0;
+  while (valid && start < option->length()) {
+    size_t end = start;
+    while (end < option->length() && option->latin1OrTwoByteChar(end) != '-') {
+      valid &= mozilla::IsAsciiAlphanumeric(option->latin1OrTwoByteChar(end));
+      end++;
+    }
+    size_t length = end - start;
+    valid &= (length >= 5 && length <= 8) ||
+             (length == 4 && mozilla::IsAsciiDigit(option->latin1OrTwoByteChar(start)));
+    valid &= end == option->length() || end + 1 < option->length();
+    start = end + 1;
+  }
+  if (!valid) {
+    if (UniqueChars str = QuoteString(cx, option, '"')) {
+      JS_ReportErrorNumberASCII(cx, GetErrorMessage, nullptr,
+                                JSMSG_INVALID_OPTION_VALUE, "variants", str.get());
+    }
+    return false;
+  }
+  Vector<char, 32> buffer(cx);
+  if (!buffer.append("und-", 4)) {
+    return false;
+  }
+  {
+    intl::StringAsciiChars chars(option);
+    if (!chars.init(cx)) {
+      return false;
+    }
+    mozilla::Span<const char> span = chars;
+    if (!buffer.append(span.data(), span.size())) {
+      return false;
+    }
+  }
+  Rooted<JSLinearString*> linear(
+      cx, NewStringCopyN<CanGC>(cx, buffer.begin(), buffer.length()));
+  if (!linear) {
+    return false;
+  }
+  mozilla::intl::Locale variants;
+  if (!intl::ParseLocale(cx, linear, variants)) {
+    return false;
+  }
+  tag.TakeVariantsFrom(std::move(variants));
+  return true;
+}
+
 static bool ApplyOptionsToTag(JSContext* cx, mozilla::intl::Locale& tag,
                               HandleObject options) {
   // Steps 1-2 (Already performed in caller).
@@ -354,10 +418,16 @@ static bool ApplyOptionsToTag(JSContext* cx, mozilla::intl::Locale& tag,
     return false;
   }
 
-  // Step 9 (Already performed in caller).
+  Rooted<JSLinearString*> variants(cx);
+  if (!GetStringOption(cx, options, cx->names().variants, &variants)) {
+    return false;
+  }
+  if (variants && !ApplyVariantsOption(cx, tag, variants)) {
+    return false;
+  }
 
-  // Skip steps 10-13 when no subtags were modified.
-  if (language.Present() || script.Present() || region.Present()) {
+  // Recanonicalize the modified base, including duplicate-variant validation.
+  if (language.Present() || script.Present() || region.Present() || variants) {
     // Step 10.
     if (language.Present()) {
       tag.SetLanguage(language);
@@ -632,6 +702,37 @@ static bool Locale(JSContext* cx, unsigned argc, Value* vp) {
       }
 
       if (!keywords.emplaceBack("co", collation)) {
+        return false;
+      }
+    }
+
+    Rooted<JSLinearString*> firstDay(cx);
+    if (!GetStringOption(cx, options, cx->names().firstDayOfWeek, &firstDay)) {
+      return false;
+    }
+    if (firstDay) {
+      if (firstDay->length() == 1) {
+        char16_t day = firstDay->latin1OrTwoByteChar(0);
+        if (day >= '0' && day <= '7') {
+          const char* days[] = {"sun", "mon", "tue", "wed", "thu", "fri", "sat", "sun"};
+          firstDay = NewStringCopyZ<CanGC>(cx, days[day - '0']);
+          if (!firstDay) {
+            return false;
+          }
+        }
+      }
+      bool valid;
+      if (!IsValidUnicodeExtensionValue(cx, firstDay, &valid)) {
+        return false;
+      }
+      if (!valid) {
+        if (UniqueChars str = QuoteString(cx, firstDay, '"')) {
+          JS_ReportErrorNumberASCII(cx, GetErrorMessage, nullptr,
+                                    JSMSG_INVALID_OPTION_VALUE, "firstDayOfWeek", str.get());
+        }
+        return false;
+      }
+      if (!keywords.emplaceBack("fw", firstDay)) {
         return false;
       }
     }
@@ -1279,7 +1380,423 @@ static bool Locale_toSource(JSContext* cx, unsigned argc, Value* vp) {
   return true;
 }
 
+// Native Intl.Locale information methods. Data comes from the same ICU used by
+// the engine's other Intl objects; each call returns fresh ordinary JS values.
+static bool LocaleICUError(JSContext* cx, UErrorCode status) {
+  if (status == U_MEMORY_ALLOCATION_ERROR) {
+    ReportOutOfMemory(cx);
+  } else {
+    intl::ReportInternalError(cx);
+  }
+  return false;
+}
+
+static UniqueChars LocaleInfoLocale(JSContext* cx, Handle<LocaleObject*> locale,
+                                   bool regional) {
+  Rooted<JSLinearString*> linear(cx, locale->languageTag()->ensureLinear(cx));
+  if (!linear) {
+    return nullptr;
+  }
+  if (!regional) {
+    return intl::EncodeLocale(cx, linear);
+  }
+
+  mozilla::intl::Locale tag;
+  if (!intl::ParseLocale(cx, linear, tag)) {
+    return nullptr;
+  }
+  // An explicit region takes precedence over the subdivision. Preserve the rg
+  // keyword so ICU can apply its override to the requested regional data.
+  if (tag.Region().Missing()) {
+    RootedValue subdivision(cx);
+    if (!GetUnicodeExtension(cx, locale, "sd", &subdivision)) {
+      return nullptr;
+    }
+    if (subdivision.isString()) {
+      UniqueChars chars = EncodeAscii(cx, subdivision.toString());
+      if (!chars) {
+        return nullptr;
+      }
+      size_t length = strlen(chars.get());
+      size_t regionLength = length && mozilla::IsAsciiDigit(chars[0]) ? 3 : 2;
+      auto region = mozilla::Span<const char>(chars.get(), std::min(length, regionLength));
+      bool valid = length > regionLength && length <= regionLength + 4 &&
+                   mozilla::intl::IsStructurallyValidRegionTag(region);
+      for (size_t i = regionLength; valid && i < length; i++) {
+        valid = mozilla::IsAsciiAlphanumeric(chars[i]);
+      }
+      if (valid) {
+        mozilla::intl::RegionSubtag subtag;
+        subtag.Set(region);
+        tag.SetRegion(subtag);
+        if (auto result = tag.CanonicalizeBaseName(); result.isErr()) {
+          intl::ReportInternalError(cx);
+          return nullptr;
+        }
+      }
+    }
+    if (tag.Region().Missing()) {
+      if (auto result = tag.AddLikelySubtags(); result.isErr()) {
+        intl::ReportInternalError(cx, result.unwrapErr());
+        return nullptr;
+      }
+      if (tag.Region().Missing()) {
+        tag.SetRegion("001");
+      }
+    }
+  }
+  intl::FormatBuffer<char, intl::INITIAL_CHAR_BUFFER_SIZE> buffer(cx);
+  if (auto result = tag.ToString(buffer); result.isErr()) {
+    intl::ReportInternalError(cx, result.unwrapErr());
+    return nullptr;
+  }
+  return DuplicateString(cx, buffer.data(), buffer.length());
+}
+
+static bool LocaleSingleValue(JSContext* cx, HandleValue value,
+                              MutableHandleValue result) {
+  Rooted<ArrayObject*> array(cx, NewDenseEmptyArray(cx));
+  if (!array || !NewbornArrayPush(cx, array, value)) {
+    return false;
+  }
+  result.setObject(*array);
+  return true;
+}
+
+static bool LocaleSingleString(JSContext* cx, const char* text,
+                               MutableHandleValue result) {
+  RootedString string(cx, NewStringCopyZ<CanGC>(cx, text));
+  if (!string) {
+    return false;
+  }
+  RootedValue value(cx, StringValue(string));
+  return LocaleSingleValue(cx, value, result);
+}
+
+// Takes ownership of the ICU enumeration. Copy strings before advancing it;
+// ICU's enumeration buffer is not stable across calls to uenum_next.
+static bool LocaleEnumeration(JSContext* cx, UEnumeration* enumeration,
+                              const char* key, bool sorted,
+                              MutableHandleValue result) {
+  auto close = mozilla::MakeScopeExit([&] { uenum_close(enumeration); });
+  Vector<UniqueChars, 8> values(cx);
+  UErrorCode status = U_ZERO_ERROR;
+  while (const char* value = uenum_next(enumeration, nullptr, &status)) {
+    if (key && strcmp(key, "co") == 0 &&
+        (strcmp(value, "standard") == 0 || strcmp(value, "search") == 0)) {
+      continue;
+    }
+    if (key) {
+      value = uloc_toUnicodeLocaleType(key, value);
+      if (!value) {
+        return LocaleICUError(cx, U_INTERNAL_PROGRAM_ERROR);
+      }
+    }
+    bool duplicate = false;
+    for (const auto& previous : values) {
+      if (strcmp(previous.get(), value) == 0) {
+        duplicate = true;
+        break;
+      }
+    }
+    if (!duplicate) {
+      UniqueChars copy = DuplicateString(cx, value);
+      if (!copy || !values.append(std::move(copy))) {
+        return false;
+      }
+    }
+  }
+  if (U_FAILURE(status)) {
+    return LocaleICUError(cx, status);
+  }
+  if (sorted) {
+    std::sort(values.begin(), values.end(),
+              [](const auto& a, const auto& b) {
+                return strcmp(a.get(), b.get()) < 0;
+              });
+  }
+  Rooted<ArrayObject*> array(cx, NewDenseEmptyArray(cx));
+  if (!array) {
+    return false;
+  }
+  RootedString string(cx);
+  for (const auto& value : values) {
+    string = NewStringCopyZ<CanGC>(cx, value.get());
+    if (!string || !NewbornArrayPush(cx, array, StringValue(string))) {
+      return false;
+    }
+  }
+  result.setObject(*array);
+  return true;
+}
+
+static bool Locale_getCalendars(JSContext* cx, const CallArgs& args) {
+  Rooted<LocaleObject*> locale(cx, &args.thisv().toObject().as<LocaleObject>());
+  RootedValue calendar(cx);
+  if (!GetUnicodeExtension(cx, locale, "ca", &calendar)) {
+    return false;
+  }
+  if (!calendar.isUndefined()) {
+    return LocaleSingleValue(cx, calendar, args.rval());
+  }
+  UniqueChars tag = LocaleInfoLocale(cx, locale, true);
+  if (!tag) {
+    return false;
+  }
+  UErrorCode status = U_ZERO_ERROR;
+  UEnumeration* values =
+      ucal_getKeywordValuesForLocale("calendar", tag.get(), true, &status);
+  if (U_FAILURE(status)) {
+    uenum_close(values);
+    return LocaleICUError(cx, status);
+  }
+  return LocaleEnumeration(cx, values, "ca", false, args.rval());
+}
+
+static bool Locale_getCollations(JSContext* cx, const CallArgs& args) {
+  Rooted<LocaleObject*> locale(cx, &args.thisv().toObject().as<LocaleObject>());
+  RootedValue collation(cx);
+  if (!GetUnicodeExtension(cx, locale, "co", &collation)) {
+    return false;
+  }
+  if (!collation.isUndefined()) {
+    return LocaleSingleValue(cx, collation, args.rval());
+  }
+  UniqueChars tag = LocaleInfoLocale(cx, locale, false);
+  if (!tag) {
+    return false;
+  }
+  UErrorCode status = U_ZERO_ERROR;
+  UEnumeration* values =
+      ucol_getKeywordValuesForLocale("collation", tag.get(), false, &status);
+  if (U_FAILURE(status)) {
+    uenum_close(values);
+    return LocaleICUError(cx, status);
+  }
+  return LocaleEnumeration(cx, values, "co", true, args.rval());
+}
+
+static bool Locale_getHourCycles(JSContext* cx, const CallArgs& args) {
+  Rooted<LocaleObject*> locale(cx, &args.thisv().toObject().as<LocaleObject>());
+  RootedValue hourCycle(cx);
+  if (!GetUnicodeExtension(cx, locale, "hc", &hourCycle)) {
+    return false;
+  }
+  if (!hourCycle.isUndefined()) {
+    return LocaleSingleValue(cx, hourCycle, args.rval());
+  }
+  UniqueChars tag = LocaleInfoLocale(cx, locale, true);
+  if (!tag) {
+    return false;
+  }
+  UErrorCode status = U_ZERO_ERROR;
+  UDateTimePatternGenerator* generator = udatpg_open(tag.get(), &status);
+  auto close = mozilla::MakeScopeExit([&] { udatpg_close(generator); });
+  if (U_FAILURE(status)) {
+    return LocaleICUError(cx, status);
+  }
+  auto hour = udatpg_getDefaultHourCycle(generator, &status);
+  if (U_FAILURE(status)) {
+    return LocaleICUError(cx, status);
+  }
+  const char* name;
+  switch (hour) {
+    case UDAT_HOUR_CYCLE_11: name = "h11"; break;
+    case UDAT_HOUR_CYCLE_12: name = "h12"; break;
+    case UDAT_HOUR_CYCLE_23: name = "h23"; break;
+    case UDAT_HOUR_CYCLE_24: name = "h24"; break;
+    default: return LocaleICUError(cx, U_INTERNAL_PROGRAM_ERROR);
+  }
+  return LocaleSingleString(cx, name, args.rval());
+}
+
+static bool Locale_getNumberingSystems(JSContext* cx, const CallArgs& args) {
+  Rooted<LocaleObject*> locale(cx, &args.thisv().toObject().as<LocaleObject>());
+  RootedValue numberingSystem(cx);
+  if (!GetUnicodeExtension(cx, locale, "nu", &numberingSystem)) {
+    return false;
+  }
+  if (!numberingSystem.isUndefined()) {
+    return LocaleSingleValue(cx, numberingSystem, args.rval());
+  }
+  UniqueChars tag = LocaleInfoLocale(cx, locale, true);
+  if (!tag) {
+    return false;
+  }
+  UErrorCode status = U_ZERO_ERROR;
+  UNumberingSystem* system = unumsys_open(tag.get(), &status);
+  auto close = mozilla::MakeScopeExit([&] { unumsys_close(system); });
+  if (U_FAILURE(status)) {
+    return LocaleICUError(cx, status);
+  }
+  return LocaleSingleString(cx, unumsys_getName(system), args.rval());
+}
+
+static bool Locale_getTimeZones(JSContext* cx, const CallArgs& args) {
+  Rooted<JSLinearString*> baseName(
+      cx, args.thisv().toObject().as<LocaleObject>().baseName()->ensureLinear(cx));
+  if (!baseName) {
+    return false;
+  }
+  auto region = BaseNameParts(baseName).region;
+  if (!region) {
+    args.rval().setUndefined();
+    return true;
+  }
+  char country[4] = {};
+  for (size_t i = 0; i < region->length; i++) {
+    country[i] = char(baseName->latin1OrTwoByteChar(region->index + i));
+  }
+  UErrorCode status = U_ZERO_ERROR;
+  UEnumeration* zones = ucal_openTimeZoneIDEnumeration(
+      UCAL_ZONE_TYPE_CANONICAL, country, nullptr, &status);
+  if (U_FAILURE(status)) {
+    uenum_close(zones);
+    return LocaleICUError(cx, status);
+  }
+  return LocaleEnumeration(cx, zones, nullptr, true, args.rval());
+}
+
+static bool Locale_getTextInfo(JSContext* cx, const CallArgs& args) {
+  Rooted<LocaleObject*> locale(cx, &args.thisv().toObject().as<LocaleObject>());
+  UniqueChars tag = LocaleInfoLocale(cx, locale, false);
+  if (!tag) {
+    return false;
+  }
+  UErrorCode status = U_ZERO_ERROR;
+  auto orientation = uloc_getCharacterOrientation(tag.get(), &status);
+  if (U_FAILURE(status)) {
+    return LocaleICUError(cx, status);
+  }
+  RootedObject info(cx, NewPlainObject(cx));
+  RootedString direction(cx, NewStringCopyZ<CanGC>(
+      cx, orientation == ULOC_LAYOUT_RTL ? "rtl" : "ltr"));
+  if (!info || !direction) {
+    return false;
+  }
+  RootedValue value(cx, StringValue(direction));
+  if (!DefineDataProperty(cx, info, cx->names().direction, value)) {
+    return false;
+  }
+  args.rval().setObject(*info);
+  return true;
+}
+
+static bool Locale_getWeekInfo(JSContext* cx, const CallArgs& args) {
+  Rooted<LocaleObject*> locale(cx, &args.thisv().toObject().as<LocaleObject>());
+  UniqueChars tag = LocaleInfoLocale(cx, locale, true);
+  if (!tag) {
+    return false;
+  }
+  auto result = mozilla::intl::Calendar::TryCreate(tag.get());
+  if (result.isErr()) {
+    intl::ReportInternalError(cx, result.unwrapErr());
+    return false;
+  }
+  auto calendar = result.unwrap();
+  int32_t firstDay = static_cast<int32_t>(calendar->GetFirstDayOfWeek());
+  RootedValue fw(cx);
+  if (!GetUnicodeExtension(cx, locale, "fw", &fw)) {
+    return false;
+  }
+  if (fw.isString()) {
+    JSLinearString* value = fw.toString()->ensureLinear(cx);
+    if (!value) {
+      return false;
+    }
+    const char* days[] = {"mon", "tue", "wed", "thu", "fri", "sat", "sun"};
+    for (size_t i = 0; i < std::size(days); i++) {
+      if (StringEqualsAscii(value, days[i])) {
+        firstDay = int32_t(i + 1);
+        break;
+      }
+    }
+  }
+  RootedObject info(cx, NewPlainObject(cx));
+  if (!info) {
+    return false;
+  }
+  RootedValue value(cx, Int32Value(firstDay));
+  if (!DefineDataProperty(cx, info, cx->names().firstDay, value)) {
+    return false;
+  }
+  auto weekend = calendar->GetWeekend();
+  if (weekend.isErr()) {
+    intl::ReportInternalError(cx, weekend.unwrapErr());
+    return false;
+  }
+  Rooted<ArrayObject*> days(cx, NewDenseEmptyArray(cx));
+  if (!days) {
+    return false;
+  }
+  for (auto day : weekend.unwrap()) {
+    if (!NewbornArrayPush(cx, days, Int32Value(static_cast<int32_t>(day)))) {
+      return false;
+    }
+  }
+  value.setObject(*days);
+  if (!DefineDataProperty(cx, info, cx->names().weekend, value)) {
+    return false;
+  }
+  args.rval().setObject(*info);
+  return true;
+}
+
+static bool Locale_variants(JSContext* cx, const CallArgs& args) {
+  Rooted<JSLinearString*> baseName(
+      cx, args.thisv().toObject().as<LocaleObject>().baseName()->ensureLinear(cx));
+  if (!baseName) {
+    return false;
+  }
+  auto parts = BaseNameParts(baseName);
+  auto last = parts.region ? *parts.region
+                          : parts.script ? *parts.script : parts.language;
+  size_t start = last.index + last.length;
+  if (start == baseName->length()) {
+    args.rval().setUndefined();
+    return true;
+  }
+  start++;
+  JSString* variants =
+      NewDependentString(cx, baseName, start, baseName->length() - start);
+  if (!variants) {
+    return false;
+  }
+  args.rval().setString(variants);
+  return true;
+}
+
+static bool Locale_firstDayOfWeek(JSContext* cx, const CallArgs& args) {
+  auto* locale = &args.thisv().toObject().as<LocaleObject>();
+  return GetUnicodeExtension(cx, locale, "fw", args.rval());
+}
+
+#define LOCALE_INFO_METHOD(name)                                              \
+  static bool Locale_##name(JSContext* cx, unsigned argc, Value* vp) {        \
+    CallArgs args = CallArgsFromVp(argc, vp);                                 \
+    return CallNonGenericMethod<IsLocale, Locale_##name>(cx, args);           \
+  }
+LOCALE_INFO_METHOD(getCalendars)
+LOCALE_INFO_METHOD(getCollations)
+LOCALE_INFO_METHOD(getHourCycles)
+LOCALE_INFO_METHOD(getNumberingSystems)
+LOCALE_INFO_METHOD(getTimeZones)
+LOCALE_INFO_METHOD(getTextInfo)
+LOCALE_INFO_METHOD(getWeekInfo)
+LOCALE_INFO_METHOD(variants)
+LOCALE_INFO_METHOD(firstDayOfWeek)
+#undef LOCALE_INFO_METHOD
+
+
 static const JSFunctionSpec locale_methods[] = {
+    JS_FN("getCalendars", Locale_getCalendars, 0, 0),
+    JS_FN("getCollations", Locale_getCollations, 0, 0),
+    JS_FN("getHourCycles", Locale_getHourCycles, 0, 0),
+    JS_FN("getNumberingSystems", Locale_getNumberingSystems, 0, 0),
+    JS_FN("getTextInfo", Locale_getTextInfo, 0, 0),
+    JS_FN("getTimeZones", Locale_getTimeZones, 0, 0),
+    JS_FN("getWeekInfo", Locale_getWeekInfo, 0, 0),
+
     JS_FN("maximize", Locale_maximize, 0, 0),
     JS_FN("minimize", Locale_minimize, 0, 0),
     JS_FN("toString", Locale_toString, 0, 0),
@@ -1288,6 +1805,8 @@ static const JSFunctionSpec locale_methods[] = {
 };
 
 static const JSPropertySpec locale_properties[] = {
+    JS_PSG("variants", Locale_variants, 0),
+    JS_PSG("firstDayOfWeek", Locale_firstDayOfWeek, 0),
     JS_PSG("baseName", Locale_baseName, 0),
     JS_PSG("calendar", Locale_calendar, 0),
     JS_PSG("caseFirst", Locale_caseFirst, 0),

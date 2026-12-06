@@ -138,6 +138,26 @@ static bool IsCallableNonCCW(const Value& v) {
   return IsCallable(v) && !IsCrossCompartmentWrapper(&v.toObject());
 }
 
+// Function imports additionally accept cross-compartment wrappers for plain
+// JS callables (e.g. a function from a same-origin window living in another
+// compartment). Such imports are always called through the generic import
+// exit, which calls the wrapper (entering the target realm) like any other JS
+// callable. Wrappers for wasm exported functions are still rejected, because
+// those need unwrapping for signature checks and function identity.
+static bool IsCallableImport(const Value& v) {
+  if (IsCallableNonCCW(v)) {
+    return true;
+  }
+  if (!IsCallable(v)) {
+    return false;
+  }
+  JSObject* unwrapped = UncheckedUnwrap(&v.toObject());
+  if (!unwrapped->is<JSFunction>()) {
+    return !js::IsWasmSuspendingObject(unwrapped);
+  }
+  return !unwrapped->as<JSFunction>().isWasm();
+}
+
 static bool IsWasmSuspendingWrapper(const Value& v) {
   return v.isObject() && js::IsWasmSuspendingObject(&v.toObject());
 }
@@ -230,7 +250,7 @@ bool js::wasm::GetImports(JSContext* cx, const Module& module,
 
     switch (import.kind) {
       case DefinitionKind::Function: {
-        if (!IsCallableNonCCW(importFieldValue) &&
+        if (!IsCallableImport(importFieldValue) &&
             !IsWasmSuspendingWrapper(importFieldValue)) {
           return ThrowBadImportType(cx, import.field, "Function");
         }
@@ -835,7 +855,9 @@ static JSObject* CreateWasmConstructor(JSContext* cx, JSProtoKey key) {
     return nullptr;
   }
 
-  return NewNativeConstructor(cx, Class::construct, 1, className);
+  // WebAssembly.Exception(tag, payload, options) takes two required arguments.
+  unsigned nargs = std::is_same_v<Class, WasmExceptionObject> ? 2 : 1;
+  return NewNativeConstructor(cx, Class::construct, nargs, className);
 }
 
 static JSObject* GetWasmConstructorPrototype(JSContext* cx,
@@ -3359,10 +3381,7 @@ bool WasmGlobalObject::valueGetter(JSContext* cx, unsigned argc, Value* vp) {
 
 /* static */
 bool WasmGlobalObject::valueSetterImpl(JSContext* cx, const CallArgs& args) {
-  if (!args.requireAtLeast(cx, "WebAssembly.Global setter", 1)) {
-    return false;
-  }
-
+  // A missing argument is undefined for attribute setters, as in WebIDL.
   Rooted<WasmGlobalObject*> global(
       cx, &args.thisv().toObject().as<WasmGlobalObject>());
   if (!global->isMutable()) {

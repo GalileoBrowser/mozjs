@@ -449,8 +449,11 @@ static bool ToTemporalZonedDateTime(JSContext* cx, Handle<Value> item,
     }
   }
 
-  // Step 5.l.
-  matchBehaviour = MatchBehaviour::MatchMinutes;
+  // Step 5.l. An offset string with seconds must match exactly; only offsets
+  // without seconds may match after rounding to the minute.
+  matchBehaviour = parsed.offsetSubMinutePrecision()
+                       ? MatchBehaviour::MatchExactly
+                       : MatchBehaviour::MatchMinutes;
 
   // Steps 5.m-p.
   ZonedDateTimeOptions resolvedOptions;
@@ -2707,28 +2710,28 @@ static bool ZonedDateTime_toString(JSContext* cx, const CallArgs& args) {
     // Step 9.
     auto smallestUnit = TemporalUnit::Auto;
     if (!GetTemporalUnitValuedOption(cx, options, TemporalUnitKey::SmallestUnit,
-                                     TemporalUnitGroup::Time, &smallestUnit)) {
+                                     TemporalUnitGroup::DateTime, &smallestUnit)) {
       return false;
     }
 
-    // Step 10.
-    if (smallestUnit == TemporalUnit::Hour) {
-      JS_ReportErrorNumberASCII(cx, GetErrorMessage, nullptr,
-                                JSMSG_TEMPORAL_INVALID_UNIT_OPTION, "hour",
-                                "smallestUnit");
-      return false;
-    }
-
-    // Step 11.
+    // Step 10. Finish observing the options before validating unit compatibility.
     if (!GetTemporalShowTimeZoneNameOption(cx, options, &showTimeZone)) {
       return false;
     }
 
-    // Step 12.
+    // Steps 11-12. Date units and hours are not supported for serialization.
+    if (smallestUnit != TemporalUnit::Auto && smallestUnit <= TemporalUnit::Hour) {
+      JS_ReportErrorNumberASCII(cx, GetErrorMessage, nullptr,
+                               JSMSG_TEMPORAL_INVALID_UNIT_OPTION,
+                               TemporalUnitToString(smallestUnit), "smallestUnit");
+      return false;
+    }
+
+    // Step 13.
     precision = ToSecondsStringPrecision(smallestUnit, digits);
   }
 
-  // Step 13.
+  // Step 14.
   JSString* str = TemporalZonedDateTimeToString(
       cx, zonedDateTime, precision.precision, showCalendar, showTimeZone,
       showOffset, precision.increment, precision.unit, roundingMode);

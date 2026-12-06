@@ -155,7 +155,8 @@ class SegmentsObject : public NativeObject {
   static constexpr uint32_t INDEX_SLOT = 3;
   static constexpr uint32_t GRANULARITY_SLOT = 4;
   static constexpr uint32_t BREAK_ITERATOR_SLOT = 5;
-  static constexpr uint32_t SLOT_COUNT = 6;
+  static constexpr uint32_t BREAK_ITERATOR_OFFSET_SLOT = 6;
+  static constexpr uint32_t SLOT_COUNT = 7;
 
   static_assert(STRING_SLOT == INTL_SEGMENTS_STRING_SLOT,
                 "STRING_SLOT must match self-hosting define for string slot");
@@ -238,6 +239,15 @@ class SegmentsObject : public NativeObject {
     setFixedSlot(BREAK_ITERATOR_SLOT, PrivateValue(brk));
   }
 
+  int32_t getBreakIteratorOffset() const {
+    const auto& slot = getFixedSlot(BREAK_ITERATOR_OFFSET_SLOT);
+    return slot.isUndefined() ? 0 : slot.toInt32();
+  }
+
+  void setBreakIteratorOffset(int32_t offset) {
+    setFixedSlot(BREAK_ITERATOR_OFFSET_SLOT, Int32Value(offset));
+  }
+
  private:
   static const JSClassOps classOps_;
 
@@ -254,7 +264,8 @@ class SegmentIteratorObject : public NativeObject {
   static constexpr uint32_t INDEX_SLOT = 3;
   static constexpr uint32_t GRANULARITY_SLOT = 4;
   static constexpr uint32_t BREAK_ITERATOR_SLOT = 5;
-  static constexpr uint32_t SLOT_COUNT = 6;
+  static constexpr uint32_t BREAK_ITERATOR_OFFSET_SLOT = 6;
+  static constexpr uint32_t SLOT_COUNT = 7;
 
   static_assert(STRING_SLOT == INTL_SEGMENT_ITERATOR_STRING_SLOT,
                 "STRING_SLOT must match self-hosting define for string slot");
@@ -338,6 +349,15 @@ class SegmentIteratorObject : public NativeObject {
 
   void setBreakIterator(void* brk) {
     setFixedSlot(BREAK_ITERATOR_SLOT, PrivateValue(brk));
+  }
+
+  int32_t getBreakIteratorOffset() const {
+    const auto& slot = getFixedSlot(BREAK_ITERATOR_OFFSET_SLOT);
+    return slot.isUndefined() ? 0 : slot.toInt32();
+  }
+
+  void setBreakIteratorOffset(int32_t offset) {
+    setFixedSlot(BREAK_ITERATOR_OFFSET_SLOT, Int32Value(offset));
   }
 
  private:

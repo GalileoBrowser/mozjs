@@ -212,10 +212,7 @@ function String_replace(searchValue, replaceValue) {
   }
 
   // Step 2.
-  if (
-    !(typeof searchValue === "string" && CanOptimizeStringProtoSymbolLookup()) &&
-    !IsNullOrUndefined(searchValue)
-  ) {
+  if (IsObject(searchValue)) {
     // Fast path for regular expressions with the original
     // RegExp.prototype[@@replace] function.
     if (IsObject(searchValue) && IsOptimizableRegExpObject(searchValue)) {
@@ -227,9 +224,6 @@ function String_replace(searchValue, replaceValue) {
 
     // Step 2.b.
     if (replacer !== undefined) {
-      if (!IsObject(searchValue)) {
-        RegExpSymbolProtocolOnPrimitiveCounter();
-      }
       return callContentFunction(replacer, searchValue, this, replaceValue);
     }
   }
@@ -294,7 +288,7 @@ function String_replaceAll(searchValue, replaceValue) {
   }
 
   // Step 2.
-  if (!IsNullOrUndefined(searchValue)) {
+  if (IsObject(searchValue)) {
     // Steps 2.a-b.
     if (IsRegExp(searchValue)) {
       // Step 2.b.i.
@@ -322,9 +316,6 @@ function String_replaceAll(searchValue, replaceValue) {
 
     // Step 2.b.
     if (replacer !== undefined) {
-      if (!IsObject(searchValue)) {
-        RegExpSymbolProtocolOnPrimitiveCounter();
-      }
       return callContentFunction(replacer, searchValue, this, replaceValue);
     }
   }

@@ -202,7 +202,7 @@ static mozilla::EnumSet<CalendarField> CalendarExtraFields(
 
   // "era" and "eraYear" are relevant for calendars with multiple eras when
   // "year" is present.
-  if (fields.contains(CalendarField::Year) && CalendarEraRelevant(calendar)) {
+  if (fields.contains(CalendarField::Year) && CalendarSupportsEra(calendar)) {
     return {CalendarField::Era, CalendarField::EraYear};
   }
   return {};
@@ -604,7 +604,7 @@ static auto CalendarFieldKeysToIgnore(CalendarId calendar,
 
   // "era", "eraYear", and "year" are mutually exclusive in non-single era
   // calendar systems.
-  if (CalendarEraRelevant(calendar) && !(keys & eraOrAnyYear).isEmpty()) {
+  if (CalendarSupportsEra(calendar) && !(keys & eraOrAnyYear).isEmpty()) {
     result += eraOrAnyYear;
   }
 

@@ -1243,6 +1243,27 @@ AdjustDateTimeStyleFormat(mozilla::intl::DateTimeFormat* baseFormat,
   return formatOptions;
 }
 
+/**
+ * Plain Temporal objects (PlainDate, PlainTime, PlainDateTime,
+ * PlainYearMonth, PlainMonthDay) are formatted without a time zone, which is
+ * implemented by formatting them in UTC.
+ */
+static bool IsPlainTemporalKind(DateTimeValueKind kind) {
+  switch (kind) {
+    case DateTimeValueKind::TemporalDate:
+    case DateTimeValueKind::TemporalTime:
+    case DateTimeValueKind::TemporalDateTime:
+    case DateTimeValueKind::TemporalYearMonth:
+    case DateTimeValueKind::TemporalMonthDay:
+      return true;
+    case DateTimeValueKind::Number:
+    case DateTimeValueKind::TemporalZonedDateTime:
+    case DateTimeValueKind::TemporalInstant:
+      return false;
+  }
+  MOZ_CRASH("invalid date-time value kind");
+}
+
 static const char* DateTimeValueKindToString(DateTimeValueKind kind) {
   switch (kind) {
     case DateTimeValueKind::Number:
@@ -1375,7 +1396,10 @@ static mozilla::intl::DateTimeFormat* NewDateTimeFormat(
   mozilla::Span<const char16_t> timeZoneChars{};
 
   auto timeZoneOffset = TimeZoneOffsetString::from(timeZoneString);
-  if (timeZoneOffset) {
+  if (IsPlainTemporalKind(kind)) {
+    // Plain Temporal objects are formatted in UTC, ignoring the time zone.
+    timeZoneChars = mozilla::MakeStringSpan(u"UTC");
+  } else if (timeZoneOffset) {
     timeZoneChars = *timeZoneOffset;
   } else {
     if (!timeZone.initTwoByte(cx, timeZoneString)) {
@@ -1917,9 +1941,13 @@ static bool HandleDateTimeTemporalDate(
   auto isoDateTime = ISODateTime{isoDate, {12, 0, 0}};
 
   // Step 3.
-  EpochNanoseconds epochNs;
-  if (!GetEpochNanosecondsFor(cx, timeZone, isoDateTime,
-                              TemporalDisambiguation::Compatible, &epochNs)) {
+  //
+  // Plain Temporal objects are formatted as if in the UTC time zone, so the
+  // time zone of the DateTimeFormat is ignored.
+  EpochNanoseconds epochNs = GetUTCEpochNanoseconds(isoDateTime);
+  if (!IsValidEpochNanoseconds(epochNs)) {
+    JS_ReportErrorNumberASCII(cx, GetErrorMessage, nullptr,
+                              JSMSG_TEMPORAL_INSTANT_INVALID);
     return false;
   }
 
@@ -1967,9 +1995,13 @@ static bool HandleDateTimeTemporalYearMonth(
   auto isoDateTime = ISODateTime{isoDate, {12, 0, 0}};
 
   // Step 3.
-  EpochNanoseconds epochNs;
-  if (!GetEpochNanosecondsFor(cx, timeZone, isoDateTime,
-                              TemporalDisambiguation::Compatible, &epochNs)) {
+  //
+  // Plain Temporal objects are formatted as if in the UTC time zone, so the
+  // time zone of the DateTimeFormat is ignored.
+  EpochNanoseconds epochNs = GetUTCEpochNanoseconds(isoDateTime);
+  if (!IsValidEpochNanoseconds(epochNs)) {
+    JS_ReportErrorNumberASCII(cx, GetErrorMessage, nullptr,
+                              JSMSG_TEMPORAL_INSTANT_INVALID);
     return false;
   }
 
@@ -2017,9 +2049,13 @@ static bool HandleDateTimeTemporalMonthDay(
   auto isoDateTime = ISODateTime{isoDate, {12, 0, 0}};
 
   // Step 3.
-  EpochNanoseconds epochNs;
-  if (!GetEpochNanosecondsFor(cx, timeZone, isoDateTime,
-                              TemporalDisambiguation::Compatible, &epochNs)) {
+  //
+  // Plain Temporal objects are formatted as if in the UTC time zone, so the
+  // time zone of the DateTimeFormat is ignored.
+  EpochNanoseconds epochNs = GetUTCEpochNanoseconds(isoDateTime);
+  if (!IsValidEpochNanoseconds(epochNs)) {
+    JS_ReportErrorNumberASCII(cx, GetErrorMessage, nullptr,
+                              JSMSG_TEMPORAL_INSTANT_INVALID);
     return false;
   }
 
@@ -2054,9 +2090,13 @@ static bool HandleDateTimeTemporalTime(
   auto isoDateTime = ISODateTime{{1970, 1, 1}, time};
 
   // Step 3.
-  EpochNanoseconds epochNs;
-  if (!GetEpochNanosecondsFor(cx, timeZone, isoDateTime,
-                              TemporalDisambiguation::Compatible, &epochNs)) {
+  //
+  // Plain Temporal objects are formatted as if in the UTC time zone, so the
+  // time zone of the DateTimeFormat is ignored.
+  EpochNanoseconds epochNs = GetUTCEpochNanoseconds(isoDateTime);
+  if (!IsValidEpochNanoseconds(epochNs)) {
+    JS_ReportErrorNumberASCII(cx, GetErrorMessage, nullptr,
+                              JSMSG_TEMPORAL_INSTANT_INVALID);
     return false;
   }
 
@@ -2101,9 +2141,13 @@ static bool HandleDateTimeTemporalDateTime(
   }
 
   // Step 2.
-  EpochNanoseconds epochNs;
-  if (!GetEpochNanosecondsFor(cx, timeZone, isoDateTime,
-                              TemporalDisambiguation::Compatible, &epochNs)) {
+  //
+  // Plain Temporal objects are formatted as if in the UTC time zone, so the
+  // time zone of the DateTimeFormat is ignored.
+  EpochNanoseconds epochNs = GetUTCEpochNanoseconds(isoDateTime);
+  if (!IsValidEpochNanoseconds(epochNs)) {
+    JS_ReportErrorNumberASCII(cx, GetErrorMessage, nullptr,
+                              JSMSG_TEMPORAL_INSTANT_INVALID);
     return false;
   }
 
@@ -2475,7 +2519,7 @@ bool js::intl_FormatDateTime(JSContext* cx, unsigned argc, Value* vp) {
  */
 static mozilla::intl::DateIntervalFormat* NewDateIntervalFormat(
     JSContext* cx, Handle<DateTimeFormatObject*> dateTimeFormat,
-    mozilla::intl::DateTimeFormat& mozDtf) {
+    mozilla::intl::DateTimeFormat& mozDtf, DateTimeValueKind kind) {
   RootedValue value(cx);
   RootedObject internals(cx, intl::GetInternalsObject(cx, dateTimeFormat));
   if (!internals) {
@@ -2512,7 +2556,10 @@ static mozilla::intl::DateIntervalFormat* NewDateIntervalFormat(
   mozilla::Span<const char16_t> timeZoneChars{};
 
   auto timeZoneOffset = TimeZoneOffsetString::from(timeZoneString);
-  if (timeZoneOffset) {
+  if (IsPlainTemporalKind(kind)) {
+    // Plain Temporal objects are formatted in UTC, ignoring the time zone.
+    timeZoneChars = mozilla::MakeStringSpan(u"UTC");
+  } else if (timeZoneOffset) {
     timeZoneChars = *timeZoneOffset;
   } else {
     if (!timeZone.initTwoByte(cx, timeZoneString)) {
@@ -2551,7 +2598,7 @@ static mozilla::intl::DateIntervalFormat* GetOrCreateDateIntervalFormat(
     return dif;
   }
 
-  dif = NewDateIntervalFormat(cx, dateTimeFormat, mozDtf);
+  dif = NewDateIntervalFormat(cx, dateTimeFormat, mozDtf, kind);
   if (!dif) {
     return nullptr;
   }

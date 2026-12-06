@@ -136,6 +136,8 @@ struct MOZ_STACK_CLASS PluralRulesOptions {
     options.mRoundingPriority =
         NumberFormatOptions::RoundingPriority(mRoundingPriority);
 
+    options.mNotation = mNotation;
+
     return options;
   }
   /**
@@ -168,6 +170,8 @@ struct MOZ_STACK_CLASS PluralRulesOptions {
 
     options.mRoundingPriority =
         NumberFormatOptions::RoundingPriority(mRoundingPriority);
+
+    options.mNotation = mNotation;
 
     return options;
   }
@@ -226,6 +230,12 @@ struct MOZ_STACK_CLASS PluralRulesOptions {
    */
   using RoundingPriority = NumberFormatOptions::RoundingPriority;
   RoundingPriority mRoundingPriority = RoundingPriority::Auto;
+
+  /**
+   * Set the notation style used to compute the plural operands.
+   */
+  using Notation = NumberFormatOptions::Notation;
+  Notation mNotation = Notation::Standard;
 };
 
 }  // namespace mozilla::intl

@@ -3219,7 +3219,8 @@ bool ASTSerializer::expression(ParseNode* pn, MutableHandleValue dst) {
     case ParseNodeKind::CallImportExpr: {
       BinaryNode* node = &pn->as<BinaryNode>();
       ParseNode* identNode = node->left();
-      MOZ_ASSERT(identNode->isKind(ParseNodeKind::PosHolder));
+      MOZ_ASSERT(identNode->isKind(ParseNodeKind::PosHolder) ||
+                 identNode->isKind(ParseNodeKind::RawUndefinedExpr));
       MOZ_ASSERT(identNode->pn_pos.encloses(identNode->pn_pos));
 
       ParseNode* specNode = node->right();

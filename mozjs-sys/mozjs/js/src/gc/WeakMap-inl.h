@@ -364,16 +364,15 @@ bool WeakMap<K, V>::findSweepGroupEdges(Zone* atomsZone) {
   }
 #endif
 
-#ifdef NIGHTLY_BUILD
+  // Symbols live in the atoms zone. Mark its outgoing ephemeron values
+  // before sweeping the collection's zone, including in release builds.
   if (mayHaveSymbolKeys) {
-    MOZ_ASSERT(JS::Prefs::experimental_symbols_as_weakmap_keys());
     if (atomsZone->isGCMarking()) {
       if (!atomsZone->addSweepGroupEdgeTo(zone())) {
         return false;
       }
     }
   }
-#endif
 
   if (mayHaveKeyDelegates) {
     for (Range r = all(); !r.empty(); r.popFront()) {

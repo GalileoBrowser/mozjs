@@ -83,8 +83,14 @@ class MOZ_RAII AutoNativeOperationRealm {
   AutoNativeOperationRealm(const AutoNativeOperationRealm&) = delete;
   AutoNativeOperationRealm& operator=(const AutoNativeOperationRealm&) = delete;
 
-  friend JSObject* NativeOperationErrorGlobal(JSContext* cx);
+  friend JSObject* NativeOperationGlobal(JSContext* cx);
 };
+
+// Return the active native operation's originating global. Cross-compartment
+// forwarding does not establish a new script execution context; entering
+// authored script does. This lets built-in operations allocate spec-mandated
+// values in the same realm as the initiating operation.
+JSObject* NativeOperationGlobal(JSContext* cx);
 
 // Only used while creating an engine-owned failure. This must not copy,
 // replace, reformat or otherwise alter an exception thrown by authored code.

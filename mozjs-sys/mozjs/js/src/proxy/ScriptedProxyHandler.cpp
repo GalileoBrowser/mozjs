@@ -1400,9 +1400,30 @@ bool ScriptedProxyHandler::call(JSContext* cx, HandleObject proxy,
   }
 
   // Step 7.
-  RootedObject argArray(cx,
-                        NewDenseCopiedArray(cx, args.length(), args.array()));
+  RootedObject arrayGlobal(cx, NativeOperationGlobal(cx));
+  if (!arrayGlobal) {
+    arrayGlobal = cx->global();
+  }
+  RootedObject argArray(cx);
+  RootedValueVector arrayArgs(cx);
+  if (!arrayArgs.reserve(args.length())) {
+    return false;
+  }
+  {
+    AutoRealm arrayRealm(cx, arrayGlobal);
+    for (size_t n = 0; n < args.length(); n++) {
+      RootedValue argument(cx, args[n]);
+      if (!cx->compartment()->wrap(cx, &argument) ||
+          !arrayArgs.append(argument)) {
+        return false;
+      }
+    }
+    argArray = NewDenseCopiedArray(cx, arrayArgs.length(), arrayArgs.begin());
+  }
   if (!argArray) {
+    return false;
+  }
+  if (!cx->compartment()->wrap(cx, &argArray)) {
     return false;
   }
 

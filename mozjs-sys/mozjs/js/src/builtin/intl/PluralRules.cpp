@@ -210,6 +210,46 @@ static mozilla::intl::PluralRules* NewPluralRules(
     }
   }
 
+  if (!GetProperty(cx, internals, internals, cx->names().notation, &value)) {
+    return nullptr;
+  }
+
+  {
+    JSLinearString* notation = value.toString()->ensureLinear(cx);
+    if (!notation) {
+      return nullptr;
+    }
+
+    using Notation = mozilla::intl::NumberFormatOptions::Notation;
+
+    if (StringEqualsLiteral(notation, "standard")) {
+      options.mNotation = Notation::Standard;
+    } else if (StringEqualsLiteral(notation, "scientific")) {
+      options.mNotation = Notation::Scientific;
+    } else if (StringEqualsLiteral(notation, "engineering")) {
+      options.mNotation = Notation::Engineering;
+    } else {
+      MOZ_ASSERT(StringEqualsLiteral(notation, "compact"));
+
+      if (!GetProperty(cx, internals, internals, cx->names().compactDisplay,
+                       &value)) {
+        return nullptr;
+      }
+
+      JSLinearString* compactDisplay = value.toString()->ensureLinear(cx);
+      if (!compactDisplay) {
+        return nullptr;
+      }
+
+      if (StringEqualsLiteral(compactDisplay, "short")) {
+        options.mNotation = Notation::CompactShort;
+      } else {
+        MOZ_ASSERT(StringEqualsLiteral(compactDisplay, "long"));
+        options.mNotation = Notation::CompactLong;
+      }
+    }
+  }
+
   bool hasMinimumSignificantDigits;
   if (!HasProperty(cx, internals, cx->names().minimumSignificantDigits,
                    &hasMinimumSignificantDigits)) {

@@ -7,6 +7,7 @@
 /* Intl.Segmenter implementation. */
 
 #include "builtin/intl/Segmenter.h"
+#include "builtin/intl/IndicConjunctBreakData.h"
 
 #include "mozilla/Assertions.h"
 #include "mozilla/IntegerTypeTraits.h"
@@ -639,7 +640,233 @@ static Boundaries FindBoundaryFrom(Handle<T*> segments, int32_t index) {
   MOZ_ASSERT(0 <= index && uint32_t(index) < segments->getString()->length());
 
   Iterator iter(segments->getBreakIterator());
-  return FindBoundaryFrom(iter, segments->getIndex(), index);
+  const int32_t offset = segments->getBreakIteratorOffset();
+  MOZ_ASSERT(offset <= segments->getIndex());
+  MOZ_ASSERT(offset <= index);
+  Boundaries boundaries = FindBoundaryFrom(
+      iter, segments->getIndex() - offset, index - offset);
+  boundaries.startIndex += offset;
+  boundaries.endIndex += offset;
+  return boundaries;
+}
+
+static bool IsUnicode17RemovedExtendedPictographic(uint32_t codePoint) {
+  struct CodePointRange {
+    uint32_t first;
+    uint32_t last;
+  };
+  // ICU4X 1.5 carries Unicode 16 grapheme properties. Unicode 17 narrows the
+  // Extended_Pictographic property for these reserved and text-presentation
+  // ranges. Keep this sorted table as the version delta so the existing ICU4X
+  // state machine can be corrected without changing word or sentence breaks.
+  static constexpr CodePointRange removed[] = {
+      {0x2388, 0x2388}, {0x2605, 0x2605}, {0x2607, 0x260D},
+      {0x260F, 0x2610}, {0x2612, 0x2612}, {0x2616, 0x2617},
+      {0x2619, 0x261C}, {0x261E, 0x261F}, {0x2621, 0x2621},
+      {0x2624, 0x2625}, {0x2627, 0x2629}, {0x262B, 0x262D},
+      {0x2630, 0x2637}, {0x263B, 0x263F}, {0x2641, 0x2641},
+      {0x2643, 0x2647}, {0x2654, 0x265E}, {0x2661, 0x2662},
+      {0x2664, 0x2664}, {0x2667, 0x2667}, {0x2669, 0x267A},
+      {0x267C, 0x267D}, {0x2680, 0x2685}, {0x2690, 0x2691},
+      {0x2698, 0x2698}, {0x269A, 0x269A}, {0x269D, 0x269F},
+      {0x26A2, 0x26A6}, {0x26A8, 0x26A9}, {0x26AC, 0x26AF},
+      {0x26B2, 0x26BC}, {0x26BF, 0x26C3}, {0x26C6, 0x26C7},
+      {0x26C9, 0x26CD}, {0x26D0, 0x26D0}, {0x26D2, 0x26D2},
+      {0x26D5, 0x26E8}, {0x26EB, 0x26EF}, {0x26F6, 0x26F6},
+      {0x26FB, 0x26FC}, {0x26FE, 0x2701}, {0x2703, 0x2704},
+      {0x270E, 0x270E}, {0x2710, 0x2711}, {0x2765, 0x2767},
+      {0x1F000, 0x1F003}, {0x1F005, 0x1F02B}, {0x1F030, 0x1F093},
+      {0x1F0A0, 0x1F0AE}, {0x1F0B1, 0x1F0BF}, {0x1F0C1, 0x1F0CE},
+      {0x1F0D1, 0x1F0F5}, {0x1F10D, 0x1F10F}, {0x1F12F, 0x1F12F},
+      {0x1F16C, 0x1F16F}, {0x1F1AD, 0x1F1AD}, {0x1F260, 0x1F265},
+      {0x1F322, 0x1F323}, {0x1F394, 0x1F395}, {0x1F398, 0x1F398},
+      {0x1F39C, 0x1F39D}, {0x1F3F1, 0x1F3F2}, {0x1F3F6, 0x1F3F6},
+      {0x1F4FE, 0x1F4FE}, {0x1F546, 0x1F548}, {0x1F54F, 0x1F54F},
+      {0x1F568, 0x1F56E}, {0x1F571, 0x1F572}, {0x1F57B, 0x1F586},
+      {0x1F588, 0x1F589}, {0x1F58E, 0x1F58F}, {0x1F591, 0x1F594},
+      {0x1F597, 0x1F5A3}, {0x1F5A6, 0x1F5A7}, {0x1F5A9, 0x1F5B0},
+      {0x1F5B3, 0x1F5BB}, {0x1F5BD, 0x1F5C1}, {0x1F5C5, 0x1F5D0},
+      {0x1F5D4, 0x1F5DB}, {0x1F5DF, 0x1F5E0}, {0x1F5E2, 0x1F5E2},
+      {0x1F5E4, 0x1F5E7}, {0x1F5E9, 0x1F5EE}, {0x1F5F0, 0x1F5F2},
+      {0x1F5F4, 0x1F5F9}, {0x1F6C6, 0x1F6CA}, {0x1F6D3, 0x1F6D4},
+      {0x1F6E6, 0x1F6E8}, {0x1F6EA, 0x1F6EA}, {0x1F6F1, 0x1F6F2},
+      {0x1F774, 0x1F77F}, {0x1F7D5, 0x1F7D9}, {0x1F8B0, 0x1F8BB},
+      {0x1F8C0, 0x1F8C1}, {0x1F8D0, 0x1F8D8}, {0x1FA00, 0x1FA57},
+      {0x1FA60, 0x1FA6D},
+  };
+
+  if (codePoint < removed[0].first) {
+    return false;
+  }
+
+  size_t low = 0;
+  size_t high = sizeof(removed) / sizeof(removed[0]);
+  while (low < high) {
+    const size_t middle = low + (high - low) / 2;
+    if (codePoint < removed[middle].first) {
+      high = middle;
+    } else if (codePoint > removed[middle].last) {
+      low = middle + 1;
+    } else {
+      return true;
+    }
+  }
+  return false;
+}
+
+static uint32_t CodePointAt(const char16_t* text, int32_t length,
+                            int32_t position) {
+  MOZ_ASSERT(0 <= position && position < length);
+  uint32_t codePoint = text[position++];
+  if (codePoint >= 0xD800 && codePoint <= 0xDBFF && position < length &&
+      text[position] >= 0xDC00 && text[position] <= 0xDFFF) {
+    codePoint = 0x10000 + ((codePoint - 0xD800) << 10) +
+                (text[position] - 0xDC00);
+  }
+  return codePoint;
+}
+
+static uint32_t CodePointBefore(const char16_t* text, int32_t position,
+                               int32_t* codePointStart) {
+  MOZ_ASSERT(position > 0);
+  int32_t start = position - 1;
+  uint32_t codePoint = text[start];
+  if (codePoint >= 0xDC00 && codePoint <= 0xDFFF && start > 0 &&
+      text[start - 1] >= 0xD800 && text[start - 1] <= 0xDBFF) {
+    --start;
+    codePoint = 0x10000 + ((text[start] - 0xD800) << 10) +
+                (text[start + 1] - 0xDC00);
+  }
+  *codePointStart = start;
+  return codePoint;
+}
+
+// Unicode 17 GB9c: do not break before a consonant when the preceding run is
+// Consonant (Extend|Linker)* Linker (Extend|Linker)*.
+static bool IsUnicode17IndicConjunctBreakBoundary(const char16_t* text,
+                                                   int32_t length,
+                                                   int32_t boundary) {
+  if (boundary <= 0 || boundary >= length ||
+      GetIndicConjunctBreak(CodePointAt(text, length, boundary)) !=
+          IndicConjunctBreak::Consonant) {
+    return false;
+  }
+
+  bool hasLinker = false;
+  int32_t position = boundary;
+  while (position > 0) {
+    int32_t codePointStart;
+    uint32_t codePoint = CodePointBefore(text, position, &codePointStart);
+    switch (GetIndicConjunctBreak(codePoint)) {
+      case IndicConjunctBreak::Consonant:
+        return hasLinker;
+      case IndicConjunctBreak::Extend:
+        position = codePointStart;
+        break;
+      case IndicConjunctBreak::Linker:
+        hasLinker = true;
+        position = codePointStart;
+        break;
+      case IndicConjunctBreak::None:
+        return false;
+    }
+  }
+  return false;
+}
+
+template <typename Interface, typename T>
+static Boundaries FindPreviousGraphemeBoundary(Handle<T*> segments,
+                                               int32_t boundary);
+
+template <typename T>
+static Boundaries ApplyUnicode17IndicConjunctBreakDelta(
+    Handle<T*> segments, Boundaries boundaries) {
+  if (segments->hasLatin1StringChars()) {
+    return boundaries;
+  }
+
+  const auto chars = segments->getStringChars();
+  MOZ_ASSERT(chars);
+  const char16_t* text = chars.template data<char16_t>();
+  const int32_t length = static_cast<int32_t>(segments->getString()->length());
+  int32_t start = boundaries.startIndex;
+  int32_t end = boundaries.endIndex;
+
+  // A random-access containing() request can land on the consonant after a
+  // break ICU4X did not remove. Walk back through the base iterator's clusters
+  // until the entire corrected cluster start is known.
+  while (start > 0 &&
+         IsUnicode17IndicConjunctBreakBoundary(text, length, start)) {
+    Boundaries previous = FindPreviousGraphemeBoundary<
+        GraphemeClusterSegmenterBreakIteratorTwoByte>(segments, start);
+    start = previous.startIndex;
+  }
+
+  // Forward iteration already consumed the original cluster end. Consume
+  // additional ICU4X clusters while each boundary is removed by GB9c, keeping
+  // the cached iterator synchronized with the corrected end position.
+  if (segments->getBreakIterator()) {
+    GraphemeClusterSegmenter::BreakIteratorTwoByte iter(
+        segments->getBreakIterator());
+    const int32_t offset = segments->getBreakIteratorOffset();
+    while (end < length &&
+           IsUnicode17IndicConjunctBreakBoundary(text, length, end)) {
+      const int32_t next = iter.next();
+      if (next < 0) {
+        break;
+      }
+      MOZ_ASSERT(next + offset > end);
+      end = next + offset;
+    }
+  }
+  return {start, end, boundaries.isWordLike};
+}
+
+template <typename T>
+static Boundaries ApplyUnicode17GraphemePropertyDelta(Handle<T*> segments,
+                                                       int32_t index,
+                                                       Boundaries boundaries) {
+  if (segments->hasLatin1StringChars()) {
+    return boundaries;
+  }
+
+  const auto chars = segments->getStringChars();
+  MOZ_ASSERT(chars);
+  const char16_t* text = chars.template data<char16_t>();
+  int32_t position = boundaries.startIndex;
+  int32_t start = boundaries.startIndex;
+  int32_t end = boundaries.endIndex;
+  while (position < boundaries.endIndex) {
+    const int32_t codePointStart = position;
+    uint32_t codePoint = text[position++];
+    if (codePoint >= 0xD800 && codePoint <= 0xDBFF &&
+        position < boundaries.endIndex && text[position] >= 0xDC00 &&
+        text[position] <= 0xDFFF) {
+      codePoint = 0x10000 + ((codePoint - 0xD800) << 10) +
+                  (text[position++] - 0xDC00);
+    }
+
+    // GB11 no longer joins a Unicode 17 non-pictograph immediately after ZWJ
+    // to the preceding emoji cluster. The preceding ICU4X result contains
+    // both sides only when the older property table joined them.
+    if (codePointStart > boundaries.startIndex &&
+        text[codePointStart - 1] == 0x200D &&
+        IsUnicode17RemovedExtendedPictographic(codePoint)) {
+      if (codePointStart <= index) {
+        start = codePointStart;
+      } else {
+        end = codePointStart;
+        // ICU4X already advanced past its unsplit boundary. Restart its
+        // iterator at the corrected boundary so the next segment request
+        // remains in sync, scanning only the unconsumed suffix.
+        DestroyBreakIterator(segments.get());
+        segments->setBreakIterator(nullptr);
+        segments->setBreakIteratorOffset(end);
+        break;
+      }
+    }
+  }
+  return {start, end, boundaries.isWordLike};
 }
 
 template <typename T>
@@ -648,8 +875,10 @@ static Boundaries GraphemeBoundaries(Handle<T*> segments, int32_t index) {
     return FindBoundaryFrom<GraphemeClusterSegmenter::BreakIteratorLatin1>(
         segments, index);
   }
-  return FindBoundaryFrom<GraphemeClusterSegmenter::BreakIteratorTwoByte>(
-      segments, index);
+  Boundaries boundaries = FindBoundaryFrom<
+      GraphemeClusterSegmenter::BreakIteratorTwoByte>(segments, index);
+  boundaries = ApplyUnicode17IndicConjunctBreakDelta(segments, boundaries);
+  return ApplyUnicode17GraphemePropertyDelta(segments, index, boundaries);
 }
 
 template <typename T>
@@ -713,7 +942,7 @@ static bool EnsureStringChars(JSContext* cx, Handle<T*> segments) {
  * Create a new ICU4X break iterator instance.
  */
 template <typename Interface, typename T>
-static auto* CreateBreakIterator(Handle<T*> segments) {
+static auto* CreateBreakIterator(Handle<T*> segments, size_t offset) {
   void* segmenter = segments->getSegmenter()->getSegmenter();
   MOZ_ASSERT(segmenter);
 
@@ -721,10 +950,28 @@ static auto* CreateBreakIterator(Handle<T*> segments) {
   MOZ_ASSERT(chars);
 
   size_t length = segments->getString()->length();
+  MOZ_ASSERT(offset < length);
 
   auto* seg = static_cast<const typename Interface::Segmenter*>(segmenter);
-  auto* ch = chars.template data<typename Interface::Char>();
-  return Interface::create(seg, ch, length);
+  auto* ch = chars.template data<typename Interface::Char>() + offset;
+  return Interface::create(seg, ch, length - offset);
+}
+
+template <typename Interface, typename T>
+static Boundaries FindPreviousGraphemeBoundary(Handle<T*> segments,
+                                               int32_t boundary) {
+  const int32_t offset = segments->getBreakIteratorOffset();
+  MOZ_ASSERT(boundary > offset);
+
+  auto* brk = CreateBreakIterator<Interface>(segments, offset);
+  SegmenterBreakIteratorType<Interface> iter(brk);
+  Boundaries previous =
+      FindBoundaryFrom(iter, 0, boundary - offset - 1);
+  DestroyBreakIterator<Interface>(brk);
+  previous.startIndex += offset;
+  previous.endIndex += offset;
+  MOZ_ASSERT(previous.endIndex == boundary);
+  return previous;
 }
 
 /**
@@ -747,6 +994,12 @@ static bool EnsureBreakIterator(JSContext* cx, Handle<T*> segments,
     // Reset internal state.
     segments->setBreakIterator(nullptr);
     segments->setIndex(0);
+    segments->setBreakIteratorOffset(0);
+  } else if (index < segments->getIndex()) {
+    // A corrected grapheme boundary can discard an iterator after splitting
+    // one ICU4X segment. A backwards request must restart at the string start.
+    segments->setIndex(0);
+    segments->setBreakIteratorOffset(0);
   }
 
   // Ensure the string characters can be passed to ICU4X.
@@ -762,28 +1015,31 @@ static bool EnsureBreakIterator(JSContext* cx, Handle<T*> segments,
     case SegmenterGranularity::Grapheme: {
       if (isLatin1) {
         brk = CreateBreakIterator<GraphemeClusterSegmenterBreakIteratorLatin1>(
-            segments);
+            segments, segments->getBreakIteratorOffset());
       } else {
         brk = CreateBreakIterator<GraphemeClusterSegmenterBreakIteratorTwoByte>(
-            segments);
+            segments, segments->getBreakIteratorOffset());
       }
       break;
     }
     case SegmenterGranularity::Word: {
       if (isLatin1) {
-        brk = CreateBreakIterator<WordSegmenterBreakIteratorLatin1>(segments);
+        brk = CreateBreakIterator<WordSegmenterBreakIteratorLatin1>(
+            segments, segments->getBreakIteratorOffset());
       } else {
-        brk = CreateBreakIterator<WordSegmenterBreakIteratorTwoByte>(segments);
+        brk = CreateBreakIterator<WordSegmenterBreakIteratorTwoByte>(
+            segments, segments->getBreakIteratorOffset());
       }
       break;
     }
     case SegmenterGranularity::Sentence: {
       if (isLatin1) {
         brk =
-            CreateBreakIterator<SentenceSegmenterBreakIteratorLatin1>(segments);
+            CreateBreakIterator<SentenceSegmenterBreakIteratorLatin1>(
+                segments, segments->getBreakIteratorOffset());
       } else {
         brk = CreateBreakIterator<SentenceSegmenterBreakIteratorTwoByte>(
-            segments);
+            segments, segments->getBreakIteratorOffset());
       }
       break;
     }
@@ -792,7 +1048,8 @@ static bool EnsureBreakIterator(JSContext* cx, Handle<T*> segments,
   MOZ_RELEASE_ASSERT(brk);
   segments->setBreakIterator(brk);
 
-  MOZ_ASSERT(segments->getIndex() == 0, "index is initially zero");
+  MOZ_ASSERT(segments->getIndex() == segments->getBreakIteratorOffset(),
+             "a new break iterator starts at its stored offset");
 
   return true;
 }

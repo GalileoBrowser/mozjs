@@ -1822,8 +1822,10 @@ static bool GetTemporalRelativeToOption(
         offsetBehaviour = OffsetBehaviour::Wall;
       }
 
-      // Step 6.f.iv.
-      matchBehaviour = MatchBehaviour::MatchMinutes;
+      // Step 6.f.iv. An offset string with seconds must match exactly.
+      matchBehaviour = parsed.offsetSubMinutePrecision()
+                           ? MatchBehaviour::MatchExactly
+                           : MatchBehaviour::MatchMinutes;
     } else {
       MOZ_ASSERT(!timeZone);
     }
@@ -1878,6 +1880,15 @@ static bool GetTemporalRelativeToOption(
   // Steps 11-12.
   zonedRelativeTo.set(ZonedDateTime{epochNanoseconds, timeZone, calendar});
   return true;
+}
+
+// Duration algorithms may use midnight as an internal representation of a
+// PlainDate relativeTo. The minimum PlainDate is valid even though its
+// midnight sentinel is one millisecond below the PlainDateTime limit.
+static bool ISODateTimeWithinLimitsForPlainDateRelativeTo(
+    const ISODateTime& dateTime) {
+  return ISODateTimeWithinLimits(dateTime) ||
+         (dateTime.date == ISODate::min() && dateTime.time == Time{});
 }
 
 /**
@@ -3639,8 +3650,8 @@ static bool Duration_round(JSContext* cx, const CallArgs& args) {
     auto targetDateTime = ISODateTime{targetDate, targetTime.time};
 
     // DifferencePlainDateTimeWithRounding, step 2.
-    if (!ISODateTimeWithinLimits(isoDateTime) ||
-        !ISODateTimeWithinLimits(targetDateTime)) {
+    if (!ISODateTimeWithinLimitsForPlainDateRelativeTo(isoDateTime) ||
+        !ISODateTimeWithinLimitsForPlainDateRelativeTo(targetDateTime)) {
       JS_ReportErrorNumberASCII(cx, GetErrorMessage, nullptr,
                                 JSMSG_TEMPORAL_PLAIN_DATE_TIME_INVALID);
       return false;
@@ -3855,8 +3866,8 @@ static bool Duration_total(JSContext* cx, const CallArgs& args) {
     auto targetDateTime = ISODateTime{targetDate, targetTime.time};
 
     // DifferencePlainDateTimeWithTotal, step 2.
-    if (!ISODateTimeWithinLimits(isoDateTime) ||
-        !ISODateTimeWithinLimits(targetDateTime)) {
+    if (!ISODateTimeWithinLimitsForPlainDateRelativeTo(isoDateTime) ||
+        !ISODateTimeWithinLimitsForPlainDateRelativeTo(targetDateTime)) {
       JS_ReportErrorNumberASCII(cx, GetErrorMessage, nullptr,
                                 JSMSG_TEMPORAL_PLAIN_DATE_TIME_INVALID);
       return false;

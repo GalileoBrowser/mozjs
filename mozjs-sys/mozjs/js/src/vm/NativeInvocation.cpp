@@ -66,13 +66,17 @@ void AutoNativeOperationRealm::resetForFunctionEntry() {
   boundary_ = CurrentOperationBoundary(context_);
 }
 
-JSObject* js::NativeOperationErrorGlobal(JSContext* cx) {
+JSObject* js::NativeOperationGlobal(JSContext* cx) {
   auto* scope = operationRealmTop;
   if (scope && scope->context_ == cx && scope->originGlobal_ &&
       scope->boundary_ == CurrentOperationBoundary(cx)) {
     return scope->originGlobal_;
   }
   return cx->global();
+}
+
+JSObject* js::NativeOperationErrorGlobal(JSContext* cx) {
+  return NativeOperationGlobal(cx);
 }
 
 AutoNativeConstructorRealm::AutoNativeConstructorRealm(JSContext* cx)

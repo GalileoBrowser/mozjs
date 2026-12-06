@@ -42,8 +42,9 @@ enum class ModuleType : uint32_t {
   Unknown = 0,
   JavaScript,
   JSON,
+  Text,
 
-  Limit = JSON,
+  Limit = Text,
 };
 
 /**
@@ -195,6 +196,13 @@ extern JS_PUBLIC_API JSObject* CompileJsonModule(
 extern JS_PUBLIC_API JSObject* CompileJsonModule(
     JSContext* cx, const ReadOnlyCompileOptions& options,
     SourceText<mozilla::Utf8Unit>& srcBuf);
+
+/**
+ * Create a synthetic module record whose default export is |text|, for an
+ * import with the attribute `type: "text"`.
+ */
+extern JS_PUBLIC_API JSObject* CreateTextModule(JSContext* cx,
+                                                Handle<JSString*> text);
 
 /**
  * Set a private value associated with a source text module record.

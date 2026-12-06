@@ -768,9 +768,43 @@ class ICU4XDateDeleter {
 
 using UniqueICU4XDate = mozilla::UniquePtr<capi::ICU4XDate, ICU4XDateDeleter>;
 
+/**
+ * Whether the Umm al-Qura calendar uses its published month data for the
+ * given extended (AH) year. Other years follow the tabular civil calendar.
+ */
+static constexpr bool UmmAlQuraYearHasData(int32_t hijriYear) {
+  return 1300 <= hijriYear && hijriYear <= 1600;
+}
+
+static bool CalendarDateYear(JSContext* cx, CalendarId calendar,
+                             const capi::ICU4XDate* date, int32_t* result);
+
 static UniqueICU4XDate CreateICU4XDate(JSContext* cx, const ISODate& date,
                                        CalendarId calendarId,
                                        const capi::ICU4XCalendar* calendar) {
+  // Outside the years covered by its published data (1300-1600 AH), the Umm
+  // al-Qura calendar is the tabular civil Islamic calendar, as in current ICU4X.
+  if (calendarId == CalendarId::IslamicUmmAlQura &&
+      mozilla::Abs(date.year) <= MaximumISOYear(CalendarId::IslamicCivil)) {
+    auto civil = CreateICU4XCalendar(cx, CalendarId::IslamicCivil);
+    if (!civil) {
+      return nullptr;
+    }
+    auto civilDate =
+        CreateICU4XDate(cx, date, CalendarId::IslamicCivil, civil.get());
+    if (!civilDate) {
+      return nullptr;
+    }
+    int32_t hijriYear;
+    if (!CalendarDateYear(cx, CalendarId::IslamicCivil, civilDate.get(),
+                          &hijriYear)) {
+      return nullptr;
+    }
+    if (!UmmAlQuraYearHasData(hijriYear)) {
+      return civilDate;
+    }
+  }
+
   if (mozilla::Abs(date.year) > MaximumISOYear(calendarId)) {
     ReportCalendarFieldOverflow(cx, "year", date.year);
     return nullptr;
@@ -832,7 +866,7 @@ static UniqueICU4XWeekCalculator CreateICU4WeekCalculator(JSContext* cx,
 static constexpr size_t EraNameMaxLength() {
   size_t length = 0;
   for (auto calendar : AvailableCalendars()) {
-    for (auto era : CalendarEras(calendar)) {
+    for (auto era : CalendarPublicEras(calendar)) {
       for (auto name : CalendarEraNames(calendar, era)) {
         length = std::max(length, name.length());
       }
@@ -844,7 +878,7 @@ static constexpr size_t EraNameMaxLength() {
 
 static mozilla::Maybe<EraCode> EraForString(CalendarId calendar,
                                             JSLinearString* string) {
-  MOZ_ASSERT(CalendarEraRelevant(calendar));
+  MOZ_ASSERT(CalendarSupportsEra(calendar));
 
   // Note: Assigning MaxLength to EraNameMaxLength() breaks the CDT indexer.
   constexpr size_t MaxLength = 24;
@@ -862,7 +896,7 @@ static mozilla::Maybe<EraCode> EraForString(CalendarId calendar,
 
   auto stringView = std::string_view{chars, string->length()};
 
-  for (auto era : CalendarEras(calendar)) {
+  for (auto era : CalendarPublicEras(calendar)) {
     for (auto name : CalendarEraNames(calendar, era)) {
       if (name == stringView) {
         return mozilla::Some(era);
@@ -1011,6 +1045,22 @@ static auto CalendarErasAsEnumSet(CalendarId calendarId) {
 }
 #endif
 
+/**
+ * Temporal's Chinese and Dangi years are the related ISO years, but ICU4X counts
+ * them from the Huangdi and Dangun epochs. Returns the amount to add to a
+ * Temporal year to get the ICU4X year, and to subtract from an ICU4X year.
+ */
+static int32_t ICU4XYearOffset(CalendarId calendarId) {
+  switch (calendarId) {
+    case CalendarId::Chinese:
+      return 2637;
+    case CalendarId::Dangi:
+      return 2333;
+    default:
+      return 0;
+  }
+}
+
 static mozilla::Result<UniqueICU4XDate, CalendarError> CreateDateFromCodes(
     CalendarId calendarId, const capi::ICU4XCalendar* calendar, EraYear eraYear,
     MonthCode monthCode, int32_t day) {
@@ -1027,8 +1077,8 @@ static mozilla::Result<UniqueICU4XDate, CalendarError> CreateDateFromCodes(
   auto era = IcuEraName(calendarId, eraYear.era);
   auto monthCodeView = std::string_view{monthCode};
   auto date = capi::ICU4XDate_create_from_codes_in_calendar(
-      era.data(), era.length(), eraYear.year, monthCodeView.data(),
-      monthCodeView.length(), day, calendar);
+      era.data(), era.length(), eraYear.year + ICU4XYearOffset(calendarId),
+      monthCodeView.data(), monthCodeView.length(), day, calendar);
   if (date.is_ok) {
     return UniqueICU4XDate{date.ok};
   }
@@ -1124,6 +1174,18 @@ static UniqueICU4XDate CreateDateFromCodes(JSContext* cx, CalendarId calendarId,
                                            EraYear eraYear, MonthCode monthCode,
                                            int32_t day,
                                            TemporalOverflow overflow) {
+  if (calendarId == CalendarId::IslamicUmmAlQura) {
+    int32_t hijriYear = eraYear.era == EraCode::Inverse ? -(eraYear.year - 1)
+                                                        : eraYear.year;
+    if (!UmmAlQuraYearHasData(hijriYear)) {
+      auto civil = CreateICU4XCalendar(cx, CalendarId::IslamicCivil);
+      if (!civil) {
+        return nullptr;
+      }
+      return CreateDateFromCodes(cx, CalendarId::IslamicCivil, civil.get(),
+                                 eraYear, monthCode, day, overflow);
+    }
+  }
   MOZ_ASSERT(CalendarMonthCodes(calendarId).contains(monthCode));
   MOZ_ASSERT(day > 0);
   MOZ_ASSERT(day <= CalendarDaysInMonth(calendarId).second);
@@ -1189,15 +1251,14 @@ static UniqueICU4XDate CreateDateFromCodes(JSContext* cx, CalendarId calendarId,
       // Replace Adar I (M05L) with Adar (M06).
       //
       // Chinese/Dangi calendar:
-      // Pick the next month, for example M03L -> M04, except for M12L, because
-      // we don't want to switch over to the next year.
-
-      // TODO: Temporal spec polyfill replaces M03L with M03 for Chinese/Dangi.
-      // No idea what are the "cultural conventions" for these two calendars...
+      // Use the regular month with the same number, for example M03L -> M03,
+      // as in the Temporal reference polyfill.
       //
       // https://github.com/tc39/proposal-intl-era-monthcode/issues/32
 
-      int32_t nonLeapMonth = std::min(monthCode.ordinal() + 1, 12);
+      int32_t nonLeapMonth = calendarId == CalendarId::Hebrew
+                                 ? std::min(monthCode.ordinal() + 1, 12)
+                                 : monthCode.ordinal();
       auto nonLeapMonthCode = MonthCode{nonLeapMonth};
       return CreateDateFromCodes(cx, calendarId, calendar, eraYear,
                                  nonLeapMonthCode, day, overflow);
@@ -1312,19 +1373,20 @@ static UniqueICU4XDate CreateDateFrom(JSContext* cx, CalendarId calendarId,
 
       MOZ_ASSERT(1 <= month && month <= 13);
 
-      // Create date with month number replaced by month-code.
+      // Resolve the month number with day 1: |day| may not exist in the month
+      // that the month number refers to, and the date is only created with the
+      // requested day once the month is known.
       auto monthCode = MonthCode{std::min(month, 12)};
-      auto date = CreateDateFromCodes(cx, calendarId, calendar, eraYear,
-                                      monthCode, day, overflow);
-      if (!date) {
+      auto probe = CreateDateFromCodes(cx, calendarId, calendar, eraYear,
+                                       monthCode, 1, overflow);
+      if (!probe) {
         return nullptr;
       }
 
-      // If the ordinal month of |date| matches the input month, no additional
-      // changes are necessary and we can directly return |date|.
-      int32_t ordinal = OrdinalMonth(calendarId, date.get());
+      int32_t ordinal = OrdinalMonth(calendarId, probe.get());
       if (ordinal == month) {
-        return date;
+        return CreateDateFromCodes(cx, calendarId, calendar, eraYear, monthCode,
+                                   day, overflow);
       }
 
       // Otherwise we need to handle three cases:
@@ -1336,7 +1398,7 @@ static UniqueICU4XDate CreateDateFrom(JSContext* cx, CalendarId calendarId,
         MOZ_ASSERT(1 < month && month <= 12);
 
         // This case can only happen in leap years.
-        MOZ_ASSERT(MonthsInYear(date.get()) == 13);
+        MOZ_ASSERT(MonthsInYear(probe.get()) == 13);
 
         // Leap months can occur after any month in the Chinese calendar.
         //
@@ -1353,15 +1415,16 @@ static UniqueICU4XDate CreateDateFrom(JSContext* cx, CalendarId calendarId,
         // "M01L" is the correct answer.
         if (month > 2) {
           auto previousMonthCode = MonthCode{month - 1};
-          date = CreateDateFromCodes(cx, calendarId, calendar, eraYear,
-                                     previousMonthCode, day, overflow);
-          if (!date) {
+          auto previous = CreateDateFromCodes(cx, calendarId, calendar,
+                                              eraYear, previousMonthCode, 1,
+                                              overflow);
+          if (!previous) {
             return nullptr;
           }
 
-          int32_t ordinal = OrdinalMonth(calendarId, date.get());
-          if (ordinal == month) {
-            return date;
+          if (OrdinalMonth(calendarId, previous.get()) == month) {
+            return CreateDateFromCodes(cx, calendarId, calendar, eraYear,
+                                       previousMonthCode, day, overflow);
           }
         }
 
@@ -1371,12 +1434,13 @@ static UniqueICU4XDate CreateDateFrom(JSContext* cx, CalendarId calendarId,
         MOZ_ASSERT(ordinal == 12);
 
         // Years with leap months contain thirteen months.
-        if (MonthsInYear(date.get()) != 13) {
+        if (MonthsInYear(probe.get()) != 13) {
           if (overflow == TemporalOverflow::Reject) {
             ReportCalendarFieldOverflow(cx, "month", month);
             return nullptr;
           }
-          return date;
+          return CreateDateFromCodes(cx, calendarId, calendar, eraYear,
+                                     monthCode, day, overflow);
         }
 
         // Fall-through to return leap month "M12L" at the end of the year.
@@ -1384,8 +1448,8 @@ static UniqueICU4XDate CreateDateFrom(JSContext* cx, CalendarId calendarId,
 
       // Finally handle the case when the previous month is a leap month.
       auto leapMonthCode = MonthCode{month - 1, /* isLeapMonth= */ true};
-      date = CreateDateFromCodes(cx, calendarId, calendar, eraYear,
-                                 leapMonthCode, day, overflow);
+      auto date = CreateDateFromCodes(cx, calendarId, calendar, eraYear,
+                                      leapMonthCode, day, overflow);
       if (!date) {
         return nullptr;
       }
@@ -1400,19 +1464,18 @@ static UniqueICU4XDate CreateDateFrom(JSContext* cx, CalendarId calendarId,
 
       MOZ_ASSERT(1 <= month && month <= 13);
 
-      // Create date with month number replaced by month-code.
+      // Resolve the month number with day 1, as for Chinese and Dangi above.
       auto monthCode = MonthCode{std::min(month, 12)};
-      auto date = CreateDateFromCodes(cx, calendarId, calendar, eraYear,
-                                      monthCode, day, overflow);
-      if (!date) {
+      auto probe = CreateDateFromCodes(cx, calendarId, calendar, eraYear,
+                                       monthCode, 1, overflow);
+      if (!probe) {
         return nullptr;
       }
 
-      // If the ordinal month of |date| matches the input month, no additional
-      // changes are necessary and we can directly return |date|.
-      int32_t ordinal = OrdinalMonth(calendarId, date.get());
+      int32_t ordinal = OrdinalMonth(calendarId, probe.get());
       if (ordinal == month) {
-        return date;
+        return CreateDateFromCodes(cx, calendarId, calendar, eraYear, monthCode,
+                                   day, overflow);
       }
 
       // Otherwise we need to handle two cases:
@@ -1423,7 +1486,7 @@ static UniqueICU4XDate CreateDateFrom(JSContext* cx, CalendarId calendarId,
         MOZ_ASSERT(1 < month && month <= 12);
 
         // This case can only happen in leap years.
-        MOZ_ASSERT(MonthsInYear(date.get()) == 13);
+        MOZ_ASSERT(MonthsInYear(probe.get()) == 13);
 
         // Leap months can occur between M05 and M06 in the Hebrew calendar.
         //
@@ -1440,14 +1503,15 @@ static UniqueICU4XDate CreateDateFrom(JSContext* cx, CalendarId calendarId,
           ReportCalendarFieldOverflow(cx, "month", month);
           return nullptr;
         }
-        return date;
+        return CreateDateFromCodes(cx, calendarId, calendar, eraYear, monthCode,
+                                   day, overflow);
       }
 
       // The previous month is the leap month Adar I iff |month| is six.
       bool isLeapMonth = month == 6;
       auto previousMonthCode = MonthCode{month - 1, isLeapMonth};
-      date = CreateDateFromCodes(cx, calendarId, calendar, eraYear,
-                                 previousMonthCode, day, overflow);
+      auto date = CreateDateFromCodes(cx, calendarId, calendar, eraYear,
+                                      previousMonthCode, day, overflow);
       if (!date) {
         return nullptr;
       }
@@ -1513,7 +1577,16 @@ static bool CalendarDateEra(JSContext* cx, CalendarId calendar,
 
   auto dateEra = std::string_view{writable.buf, writable.len};
 
-  // Map to era name to era code.
+  // ICU4X 1.5 accepts the public aliases am/ah when constructing dates,
+  // but returns its historical hebrew/islamic identifiers when reading them.
+  // Keep those backend identifiers separate from the public Temporal eras.
+  if ((calendar == CalendarId::Hebrew && dateEra == "hebrew") ||
+      (CalendarIsIslamic(calendar) && dateEra == "islamic")) {
+    *result = EraCode::Standard;
+    return true;
+  }
+
+  // Map the era name to an era code.
   for (auto era : CalendarEras(calendar)) {
     if (IcuEraName(calendar, era) == dateEra) {
       *result = era;
@@ -1541,7 +1614,7 @@ static bool CalendarDateYear(JSContext* cx, CalendarId calendar,
 
   if (!CalendarEraRelevant(calendar)) {
     int32_t year = capi::ICU4XDate_year_in_era(date);
-    *result = year;
+    *result = year - ICU4XYearOffset(calendar);
     return true;
   }
 
@@ -1723,8 +1796,35 @@ struct EraYears {
 
 static bool CalendarEraYear(JSContext* cx, CalendarId calendarId,
                             EraYear eraYear, EraYear* result) {
-  MOZ_ASSERT(CalendarEraRelevant(calendarId));
+  MOZ_ASSERT(CalendarSupportsEra(calendarId));
   MOZ_ASSERT(mozilla::Abs(eraYear.year) <= MaximumCalendarYear(calendarId));
+
+  // Translate public era years to the established ICU4X representation.
+  if (CalendarIsIslamic(calendarId)) {
+    if (eraYear.year <= 0) {
+      ReportCalendarFieldOverflow(cx, "eraYear", eraYear.year);
+      return false;
+    }
+    *result = {EraCode::Standard,
+               eraYear.era == EraCode::Inverse ? 1 - eraYear.year : eraYear.year};
+    return true;
+  }
+  if (calendarId == CalendarId::Ethiopian && eraYear.era == EraCode::Inverse) {
+    if (eraYear.year > 5500 || 5501 - int64_t(eraYear.year) > MaximumCalendarYear(calendarId)) {
+      ReportCalendarFieldOverflow(cx, "eraYear", eraYear.year);
+      return false;
+    }
+    *result = {EraCode::Inverse, 5501 - eraYear.year};
+    return true;
+  }
+  if (!CalendarEraRelevant(calendarId)) {
+    *result = eraYear;
+    return true;
+  }
+  if (calendarId != CalendarId::Coptic && eraYear.year <= 0) {
+    ReportCalendarFieldOverflow(cx, "eraYear", eraYear.year);
+    return false;
+  }
 
   if (eraYear.year > 0) {
     *result = eraYear;
@@ -1786,8 +1886,8 @@ static bool CalendarFieldYear(JSContext* cx, CalendarId calendar,
   // |eraYear| is to be ignored when not relevant for |calendar| per
   // CalendarResolveFields.
   bool hasRelevantEra =
-      fields.has(CalendarField::Era) && CalendarEraRelevant(calendar);
-  MOZ_ASSERT_IF(fields.has(CalendarField::Era), CalendarEraRelevant(calendar));
+      fields.has(CalendarField::Era) && CalendarSupportsEra(calendar);
+  MOZ_ASSERT_IF(fields.has(CalendarField::Era), CalendarSupportsEra(calendar));
 
   // Case 1: |year| field is present.
   mozilla::Maybe<EraYear> fromEpoch;
@@ -2206,6 +2306,36 @@ static bool CalendarDateToISO(JSContext* cx, CalendarId calendar,
 }
 
 /**
+ * Whether a Chinese or Dangi leap month-day occurs in a historical year. The
+ * reference years are Temporal's monthDayISOReferenceYears table: the latest
+ * such year before 1972 for each leap month and day 29 or 30.
+ */
+static bool HasHistoricalLeapMonthDay(MonthCode monthCode, int32_t day) {
+  // Indexed by ordinal month - 1, as [day 29, day 30]. A zero entry means that
+  // no historical year is known for that leap month-day.
+  static constexpr int32_t referenceYears[12][2] = {
+      {0, 0},        // M01L
+      {1947, 0},     // M02L
+      {1966, 1955},  // M03L
+      {1963, 1944},  // M04L
+      {1971, 1952},  // M05L
+      {1960, 1941},  // M06L
+      {1968, 1938},  // M07L
+      {1957, 0},     // M08L
+      {2014, 0},     // M09L
+      {1984, 0},     // M10L
+      {2034, 0},     // M11L
+      {0, 0},        // M12L
+  };
+
+  const auto& years = referenceYears[monthCode.ordinal() - 1];
+  if (years[0] == 0) {
+    return false;
+  }
+  return day < 30 || years[1] != 0;
+}
+
+/**
  * CalendarMonthDayToISOReferenceDate ( calendar, fields, overflow )
  */
 static bool CalendarMonthDayToISOReferenceDate(JSContext* cx,
@@ -2327,6 +2457,20 @@ static bool CalendarMonthDayToISOReferenceDate(JSContext* cx,
         return false;
       }
     }
+  }
+
+  // A Chinese or Dangi leap month-day must occur in a historical year. Reject
+  // other leap month-days, and constrain them to the regular month.
+  if (monthCode.isLeapMonth() &&
+      (calendar == CalendarId::Chinese || calendar == CalendarId::Dangi) &&
+      !HasHistoricalLeapMonthDay(monthCode, day)) {
+    if (overflow == TemporalOverflow::Reject) {
+      JS_ReportErrorNumberUTF8(cx, GetErrorMessage, nullptr,
+                               JSMSG_TEMPORAL_CALENDAR_INVALID_MONTHCODE,
+                               MonthCodeString{monthCode}.toCString());
+      return false;
+    }
+    monthCode = MonthCode{monthCode.ordinal()};
   }
 
   // Try years starting from 31 December, 1972.
@@ -2484,7 +2628,7 @@ static bool CalendarResolveFields(JSContext* cx, CalendarId calendar,
     missingField = "monthCode";
   } else if (requireDay && !fields.has(CalendarField::Day)) {
     missingField = "day";
-  } else if (!CalendarEraRelevant(calendar)) {
+  } else if (!CalendarSupportsEra(calendar)) {
     if (requireYear && !fields.has(CalendarField::Year)) {
       missingField = "year";
     }
@@ -2525,7 +2669,7 @@ bool js::temporal::CalendarEra(JSContext* cx, Handle<CalendarValue> calendar,
   }
 
   // Step 2.
-  if (!CalendarEraRelevant(calendarId)) {
+  if (!CalendarSupportsEra(calendarId)) {
     result.setUndefined();
     return true;
   }
@@ -2543,6 +2687,10 @@ bool js::temporal::CalendarEra(JSContext* cx, Handle<CalendarValue> calendar,
   EraCode era;
   if (!CalendarDateEra(cx, calendarId, dt.get(), &era)) {
     return false;
+  }
+
+  if (CalendarIsIslamic(calendarId) && capi::ICU4XDate_year_in_era(dt.get()) <= 0) {
+    era = EraCode::Inverse;
   }
 
   auto* str = NewStringCopy<CanGC>(cx, CalendarEraName(calendarId, era));
@@ -2572,7 +2720,7 @@ bool js::temporal::CalendarEraYear(JSContext* cx,
   }
 
   // Step 2.
-  if (!CalendarEraRelevant(calendarId)) {
+  if (!CalendarSupportsEra(calendarId)) {
     result.setUndefined();
     return true;
   }
@@ -2588,6 +2736,24 @@ bool js::temporal::CalendarEraYear(JSContext* cx,
   }
 
   int32_t year = capi::ICU4XDate_year_in_era(dt.get());
+  if (calendarId == CalendarId::Coptic) {
+    if (!CalendarDateYear(cx, calendarId, dt.get(), &year)) {
+      return false;
+    }
+  } else if (CalendarIsIslamic(calendarId) && year <= 0) {
+    year = 1 - year;
+  } else if (calendarId == CalendarId::Chinese ||
+             calendarId == CalendarId::Dangi) {
+    year -= ICU4XYearOffset(calendarId);
+  } else if (calendarId == CalendarId::Ethiopian) {
+    EraCode era;
+    if (!CalendarDateEra(cx, calendarId, dt.get(), &era)) {
+      return false;
+    }
+    if (era == EraCode::Inverse) {
+      year = 5501 - year;
+    }
+  }
   result.setInt32(year);
   return true;
 }
@@ -3608,10 +3774,22 @@ static bool AddYearMonthDuration(JSContext* cx, CalendarId calendarId,
   return true;
 }
 
+// The regular month that replaces a leap month which doesn't occur in a year.
+// Hebrew Adar I (M05L) is replaced by Adar (M06); Chinese and Dangi leap months
+// are replaced by the regular month with the same number.
+static MonthCode RegularMonthForMissingLeap(CalendarId calendarId,
+                                            MonthCode leapMonth) {
+  if (calendarId == CalendarId::Hebrew) {
+    return MonthCode{std::min(leapMonth.ordinal() + 1, 12)};
+  }
+  return MonthCode{leapMonth.ordinal()};
+}
+
 static bool AddYearMonthDuration(JSContext* cx, CalendarId calendarId,
                                  const capi::ICU4XCalendar* calendar,
                                  const CalendarDate& calendarDate,
                                  const DateDuration& duration,
+                                 TemporalOverflow overflow,
                                  CalendarDate* result) {
   MOZ_ASSERT(CalendarHasLeapMonths(calendarId));
   MOZ_ASSERT(IsValidDuration(duration));
@@ -3626,6 +3804,30 @@ static bool AddYearMonthDuration(JSContext* cx, CalendarId calendarId,
     return false;
   }
   year = durationYear.value();
+
+  // Adding years first: a leap month that doesn't occur in the resulting year
+  // is rejected, or constrained to the regular month with the same number.
+  if (monthCode.isLeapMonth()) {
+    auto probeEraYear = CalendarEraYear(calendarId, year);
+    auto probe = CreateDateFromCodes(cx, calendarId, calendar, probeEraYear,
+                                     monthCode, day, TemporalOverflow::Constrain);
+    if (!probe) {
+      return false;
+    }
+    MonthCode probedCode;
+    if (!CalendarDateMonthCode(cx, calendarId, probe.get(), &probedCode)) {
+      return false;
+    }
+    if (probedCode != monthCode) {
+      if (overflow == TemporalOverflow::Reject) {
+        JS_ReportErrorNumberUTF8(cx, GetErrorMessage, nullptr,
+                                 JSMSG_TEMPORAL_CALENDAR_INVALID_MONTHCODE,
+                                 MonthCodeString{monthCode}.toCString());
+        return false;
+      }
+      monthCode = RegularMonthForMissingLeap(calendarId, monthCode);
+    }
+  }
 
   // Months per year are variable, so we have construct a new date for each
   // year to balance the years and months.
@@ -3734,7 +3936,7 @@ static bool AddNonISODate(JSContext* cx, CalendarId calendarId,
       return false;
     }
     if (!AddYearMonthDuration(cx, calendarId, cal.get(), date, duration,
-                              &calendarDate)) {
+                              overflow, &calendarDate)) {
       return false;
     }
   }
@@ -3937,14 +4139,227 @@ static DateDuration DifferenceISODate(const ISODate& one, const ISODate& two,
   return result;
 }
 
+// The following implements Temporal's CalendarDateUntil for non-ISO calendars,
+// following the reference polyfill's untilCalendar. Calendar dates are compared
+// by year, then month position (a leap month follows the regular month with the
+// same number), then day.
+
+static int32_t SpecMonthOrder(MonthCode monthCode) {
+  return 2 * monthCode.ordinal() + (monthCode.isLeapMonth() ? 1 : 0);
+}
+
+static int32_t SpecCompareCalendarDate(const CalendarDate& one,
+                                       const CalendarDate& two) {
+  if (one.year != two.year) {
+    return one.year < two.year ? -1 : 1;
+  }
+  int32_t oneMonth = SpecMonthOrder(one.monthCode);
+  int32_t twoMonth = SpecMonthOrder(two.monthCode);
+  if (oneMonth != twoMonth) {
+    return oneMonth < twoMonth ? -1 : 1;
+  }
+  if (one.day != two.day) {
+    return one.day < two.day ? -1 : 1;
+  }
+  return 0;
+}
+
+// CompareSurpasses in the polyfill: whether |date| lies beyond |target| in
+// direction |sign|.
+static bool SpecSurpasses(int32_t sign, const CalendarDate& date,
+                          const CalendarDate& target) {
+  if (date.year != target.year) {
+    return sign * (date.year - target.year) > 0;
+  }
+  int32_t dateMonth = SpecMonthOrder(date.monthCode);
+  int32_t targetMonth = SpecMonthOrder(target.monthCode);
+  if (dateMonth != targetMonth) {
+    return sign * (dateMonth - targetMonth) > 0;
+  }
+  if (date.day != target.day) {
+    return sign * (date.day - target.day) > 0;
+  }
+  return false;
+}
+
+// calendarToIsoDate(date, "constrain").
+static bool SpecToISO(JSContext* cx, CalendarId calendarId,
+                      const capi::ICU4XCalendar* cal, const CalendarDate& date,
+                      ISODate* result) {
+  auto eraYear = CalendarEraYear(calendarId, date.year);
+  auto icu = CreateDateFromCodes(cx, calendarId, cal, eraYear, date.monthCode,
+                                 date.day, TemporalOverflow::Constrain);
+  if (!icu) {
+    return false;
+  }
+  *result = ToISODate(icu.get());
+  return true;
+}
+
+// isoToCalendarDate(iso).
+static bool SpecFromISO(JSContext* cx, CalendarId calendarId,
+                        const capi::ICU4XCalendar* cal, const ISODate& iso,
+                        CalendarDate* result) {
+  auto icu = CreateICU4XDate(cx, iso, calendarId, cal);
+  if (!icu) {
+    return false;
+  }
+  return ToCalendarDate(cx, calendarId, icu.get(), result);
+}
+
+// regulateDate(date, "constrain"): the same month-day, constrained to exist.
+static bool SpecRegulate(JSContext* cx, CalendarId calendarId,
+                         const capi::ICU4XCalendar* cal, CalendarDate* date) {
+  ISODate iso;
+  if (!SpecToISO(cx, calendarId, cal, *date, &iso)) {
+    return false;
+  }
+  return SpecFromISO(cx, calendarId, cal, iso, date);
+}
+
+// addMonthsCalendar(date, months, "constrain") for |months| single-month steps.
+static bool SpecAddMonths(JSContext* cx, CalendarId calendarId,
+                          const capi::ICU4XCalendar* cal, CalendarDate* date,
+                          int32_t months) {
+  const int32_t day = date->day;
+  const int32_t absMonths = months < 0 ? -months : months;
+  for (int32_t i = 0; i < absMonths; i++) {
+    ISODate isoDate;
+    if (!SpecToISO(cx, calendarId, cal, *date, &isoDate)) {
+      return false;
+    }
+    auto oldIcu = CreateICU4XDate(cx, isoDate, calendarId, cal);
+    if (!oldIcu) {
+      return false;
+    }
+    int32_t oldPosition = capi::ICU4XDate_ordinal_month(oldIcu.get());
+    int32_t monthsInOldYear = MonthsInYear(oldIcu.get());
+
+    int32_t days;
+    if (months < 0) {
+      // Step back over the previous month, or over the current day if the
+      // previous month is shorter.
+      int32_t dayOfMonth = capi::ICU4XDate_day_of_month(oldIcu.get());
+      ISODate firstOfMonth = BalanceISODate(isoDate, -(dayOfMonth - 1));
+      ISODate lastOfPrevious = BalanceISODate(firstOfMonth, -1);
+      auto prevIcu = CreateICU4XDate(cx, lastOfPrevious, calendarId, cal);
+      if (!prevIcu) {
+        return false;
+      }
+      days = -std::max(day, DaysInMonth(prevIcu.get()));
+    } else {
+      days = DaysInMonth(oldIcu.get());
+    }
+
+    ISODate addedIso = BalanceISODate(isoDate, days);
+    auto addedIcu = CreateICU4XDate(cx, addedIso, calendarId, cal);
+    if (!addedIcu) {
+      return false;
+    }
+    if (months > 0) {
+      // Back up to the requested month if the next month rolled over.
+      while (capi::ICU4XDate_ordinal_month(addedIcu.get()) - 1 !=
+             oldPosition % monthsInOldYear) {
+        addedIso = BalanceISODate(addedIso, -1);
+        addedIcu = CreateICU4XDate(cx, addedIso, calendarId, cal);
+        if (!addedIcu) {
+          return false;
+        }
+      }
+    }
+
+    if (!ToCalendarDate(cx, calendarId, addedIcu.get(), date)) {
+      return false;
+    }
+    if (date->day != day) {
+      // Retain the original day of the month, if possible.
+      date->day = day;
+      if (!SpecRegulate(cx, calendarId, cal, date)) {
+        return false;
+      }
+    }
+  }
+  return true;
+}
+
+// Cycle lengths in the polyfill's monthCodeInfo, if the calendar has one.
+struct SpecMonthCycle {
+  int64_t years;
+  int64_t months;
+};
+
+static bool SpecMonthCycleOf(CalendarId calendarId, SpecMonthCycle* cycle) {
+  switch (calendarId) {
+    case CalendarId::Chinese:
+    case CalendarId::Dangi:
+      // The polyfill defines no cycle for these calendars.
+      return false;
+    case CalendarId::Hebrew:
+      *cycle = {19, 19 * 12 + 7};
+      return true;
+    case CalendarId::Coptic:
+    case CalendarId::Ethiopian:
+    case CalendarId::EthiopianAmeteAlem:
+      *cycle = {1, 13};
+      return true;
+    default:
+      *cycle = {1, 12};
+      return true;
+  }
+}
+
+// addCalendar(date, { years, months }, "constrain") in the polyfill.
+static bool SpecAddYearsMonths(JSContext* cx, CalendarId calendarId,
+                               const capi::ICU4XCalendar* cal,
+                               const CalendarDate& date, int64_t years,
+                               int64_t months, CalendarDate* result) {
+  SpecMonthCycle cycle;
+  if (SpecMonthCycleOf(calendarId, &cycle)) {
+    int64_t absMonths = months < 0 ? -months : months;
+    if (absMonths > cycle.months) {
+      int64_t cycleCount = months / cycle.months;
+      years += cycleCount * cycle.years;
+      months %= cycle.months;
+    }
+  }
+
+  CalendarDate added = date;
+  added.year = date.year + int32_t(years);
+
+  // A leap month that doesn't occur in the target year becomes the regular
+  // month with the same number.
+  if (date.monthCode.isLeapMonth()) {
+    CalendarDate probe{added.year, date.monthCode, date.day};
+    ISODate probeIso;
+    if (!SpecToISO(cx, calendarId, cal, probe, &probeIso)) {
+      return false;
+    }
+    CalendarDate probed;
+    if (!SpecFromISO(cx, calendarId, cal, probeIso, &probed)) {
+      return false;
+    }
+    if (probed.monthCode != date.monthCode) {
+      added.monthCode = RegularMonthForMissingLeap(calendarId, date.monthCode);
+    }
+  }
+
+  if (!SpecAddMonths(cx, calendarId, cal, &added, int32_t(months))) {
+    return false;
+  }
+  // addDaysCalendar(added, 0): regulate the day.
+  if (!SpecRegulate(cx, calendarId, cal, &added)) {
+    return false;
+  }
+  *result = added;
+  return true;
+}
+
 static bool DifferenceNonISODate(JSContext* cx, CalendarId calendarId,
                                  const ISODate& one, const ISODate& two,
                                  TemporalUnit largestUnit,
                                  DateDuration* result) {
-  // Both inputs are also within the date limits.
   MOZ_ASSERT(ISODateWithinLimits(one));
   MOZ_ASSERT(ISODateWithinLimits(two));
-
   MOZ_ASSERT(TemporalUnit::Year <= largestUnit &&
              largestUnit <= TemporalUnit::Month);
 
@@ -3958,212 +4373,101 @@ static bool DifferenceNonISODate(JSContext* cx, CalendarId calendarId,
     return false;
   }
 
-  auto dtOne = CreateICU4XDate(cx, one, calendarId, cal.get());
-  if (!dtOne) {
+  CalendarDate calendarOne;
+  if (!SpecFromISO(cx, calendarId, cal.get(), one, &calendarOne)) {
+    return false;
+  }
+  CalendarDate calendarTwo;
+  if (!SpecFromISO(cx, calendarId, cal.get(), two, &calendarTwo)) {
     return false;
   }
 
-  auto dtTwo = CreateICU4XDate(cx, two, calendarId, cal.get());
-  if (!dtTwo) {
+  // Sign is -1 if calendarTwo < calendarOne, 1 if calendarTwo > calendarOne.
+  int32_t sign = SpecCompareCalendarDate(calendarTwo, calendarOne);
+  MOZ_ASSERT(sign != 0);
+
+  int64_t years = 0;
+  int64_t months = 0;
+
+  // Difference between the years of the two dates.
+  int64_t diffYears = int64_t(calendarTwo.year) - calendarOne.year;
+  int32_t diffDays = calendarTwo.day - calendarOne.day;
+
+  SpecMonthCycle cycle;
+  bool hasCycle = SpecMonthCycleOf(calendarId, &cycle);
+
+  if (diffYears != 0 && (largestUnit == TemporalUnit::Year || hasCycle)) {
+    // Compare the month-day of the two dates in the forwards direction.
+    int32_t diffInYearSign = 0;
+    int32_t twoOrder = SpecMonthOrder(calendarTwo.monthCode);
+    int32_t oneOrder = SpecMonthOrder(calendarOne.monthCode);
+    if (twoOrder > oneOrder) {
+      diffInYearSign = 1;
+    }
+    if (twoOrder < oneOrder) {
+      diffInYearSign = -1;
+    }
+    if (diffInYearSign == 0) {
+      diffInYearSign = (diffDays > 0) - (diffDays < 0);
+    }
+    bool isCalendarOneFurtherInYear = diffInYearSign * sign < 0;
+    years = isCalendarOneFurtherInYear ? diffYears - sign : diffYears;
+  }
+
+  if (largestUnit == TemporalUnit::Month) {
+    if (hasCycle && (years < 0 ? -years : years) >= cycle.years) {
+      int64_t cycleCount = years / cycle.years;
+      months = cycleCount * cycle.months;
+    }
+    years = 0;
+  }
+
+  // An intermediate date between calendarOne and calendarTwo, within a year
+  // of calendarTwo.
+  CalendarDate intermediate = calendarOne;
+  if (years != 0 || months != 0) {
+    if (!SpecAddYearsMonths(cx, calendarId, cal.get(), calendarOne, years,
+                            months, &intermediate)) {
+      return false;
+    }
+  }
+  CalendarDate intermediateAtDay = intermediate;
+  intermediateAtDay.day = calendarOne.day;
+  if (SpecSurpasses(sign, intermediateAtDay, calendarTwo)) {
+    years -= sign;
+  }
+
+  // Add months one at a time until we go past calendarTwo.
+  CalendarDate current;
+  CalendarDate next = calendarOne;
+  if (years != 0 || months != 0) {
+    if (!SpecAddYearsMonths(cx, calendarId, cal.get(), calendarOne, years,
+                            months, &next)) {
+      return false;
+    }
+  }
+  next.day = calendarOne.day;
+  do {
+    months += sign;
+    current = next;
+    next = current;
+    if (!SpecAddMonths(cx, calendarId, cal.get(), &next, sign)) {
+      return false;
+    }
+    next.day = calendarOne.day;
+  } while (!SpecSurpasses(sign, next, calendarTwo));
+  months -= sign;
+
+  ISODate currentIso;
+  if (!SpecToISO(cx, calendarId, cal.get(), current, &currentIso)) {
     return false;
   }
+  int64_t days = MakeDay(two) - MakeDay(currentIso);
 
-  int32_t years = 0;
-  int32_t months = 0;
-
-  ISODate constrainedIso;
-  if (!CalendarHasLeapMonths(calendarId)) {
-    // If the months per year are fixed, we can use a modified DifferenceISODate
-    // implementation to compute the date duration.
-    int32_t monthsPerYear = CalendarMonthsPerYear(calendarId);
-
-    ISODate oneDate;
-    if (!ToCalendarDate(cx, calendarId, dtOne.get(), &oneDate)) {
-      return false;
-    }
-
-    ISODate twoDate;
-    if (!ToCalendarDate(cx, calendarId, dtTwo.get(), &twoDate)) {
-      return false;
-    }
-
-    int32_t sign = -CompareISODate(oneDate, twoDate);
-    MOZ_ASSERT(sign != 0);
-
-    years = twoDate.year - oneDate.year;
-    months = twoDate.month - oneDate.month;
-
-    // If |oneDate + years| surpasses |twoDate|, reduce |years| by one and add
-    // |monthsPerYear| to |months|. The next step will balance the intermediate
-    // result.
-    auto intermediate =
-        ISODate{oneDate.year + years, oneDate.month, oneDate.day};
-    if (CompareISODate(intermediate, twoDate) * sign > 0) {
-      years -= sign;
-      months += monthsPerYear * sign;
-    }
-
-    // Add both |years| and |months| and then balance the intermediate result to
-    // ensure its month is within the valid bounds.
-    intermediate =
-        ISODate{oneDate.year + years, oneDate.month + months, oneDate.day};
-    if (intermediate.month > monthsPerYear) {
-      intermediate.month -= monthsPerYear;
-      intermediate.year += 1;
-    } else if (intermediate.month < 1) {
-      intermediate.month += monthsPerYear;
-      intermediate.year -= 1;
-    }
-
-    // If |intermediate| surpasses |twoDate|, reduce |month| by one.
-    if (CompareISODate(intermediate, twoDate) * sign > 0) {
-      months -= sign;
-    }
-
-    // Convert years to months if necessary.
-    if (largestUnit == TemporalUnit::Month) {
-      months += years * monthsPerYear;
-      years = 0;
-    }
-
-    // Constrain to a proper date.
-    auto balanced = BalanceYearMonth(oneDate.year + years,
-                                     oneDate.month + months, monthsPerYear);
-
-    auto eraYear = CalendarEraYear(calendarId, balanced.year);
-    auto constrained =
-        CreateDateFrom(cx, calendarId, cal.get(), eraYear, balanced.month,
-                       oneDate.day, TemporalOverflow::Constrain);
-    if (!constrained) {
-      return false;
-    }
-    constrainedIso = ToISODate(constrained.get());
-
-    MOZ_ASSERT(CompareISODate(constrainedIso, two) * sign <= 0,
-               "constrained doesn't surpass two");
-  } else {
-    CalendarDate oneDate;
-    if (!ToCalendarDate(cx, calendarId, dtOne.get(), &oneDate)) {
-      return false;
-    }
-
-    CalendarDate twoDate;
-    if (!ToCalendarDate(cx, calendarId, dtTwo.get(), &twoDate)) {
-      return false;
-    }
-
-    int32_t sign = -CompareCalendarDate(oneDate, twoDate);
-    MOZ_ASSERT(sign != 0);
-
-    years = twoDate.year - oneDate.year;
-
-    // If |oneDate + years| surpasses |twoDate|, reduce |years| by one and add
-    // |monthsPerYear| to |months|. The next step will balance the intermediate
-    // result.
-    auto eraYear = CalendarEraYear(calendarId, oneDate.year + years);
-    auto constrained = CreateDateFromCodes(cx, calendarId, cal.get(), eraYear,
-                                           oneDate.monthCode, oneDate.day,
-                                           TemporalOverflow::Constrain);
-    if (!constrained) {
-      return false;
-    }
-
-    CalendarDate constrainedDate;
-    if (!ToCalendarDate(cx, calendarId, constrained.get(), &constrainedDate)) {
-      return false;
-    }
-
-    if (CompareCalendarDate(constrainedDate, twoDate) * sign > 0) {
-      years -= sign;
-    }
-
-    // Add as many months as possible without surpassing |twoDate|.
-    while (true) {
-      CalendarDate intermediateDate;
-      if (!AddYearMonthDuration(cx, calendarId, cal.get(), oneDate,
-                                {years, months + sign}, &intermediateDate)) {
-        return false;
-      }
-      if (CompareCalendarDate(intermediateDate, twoDate) * sign > 0) {
-        break;
-      }
-      months += sign;
-      constrainedDate = intermediateDate;
-    }
-    MOZ_ASSERT(std::abs(months) < CalendarMonthsPerYear(calendarId));
-
-    // Convert years to months if necessary.
-    if (largestUnit == TemporalUnit::Month && years != 0) {
-      auto monthsUntilEndOfYear = [calendarId](const capi::ICU4XDate* date) {
-        int32_t month = OrdinalMonth(calendarId, date);
-        int32_t monthsInYear = MonthsInYear(date);
-        MOZ_ASSERT(1 <= month && month <= monthsInYear);
-
-        return monthsInYear - month + 1;
-      };
-
-      auto monthsSinceStartOfYear = [calendarId](const capi::ICU4XDate* date) {
-        return OrdinalMonth(calendarId, date) - 1;
-      };
-
-      // Add months until end of year resp. since start of year.
-      if (sign > 0) {
-        months += monthsUntilEndOfYear(dtOne.get());
-      } else {
-        months -= monthsSinceStartOfYear(dtOne.get());
-      }
-
-      // Months in full year.
-      for (int32_t y = sign; y != years; y += sign) {
-        auto eraYear = CalendarEraYear(calendarId, oneDate.year + y);
-        auto dt =
-            CreateDateFromCodes(cx, calendarId, cal.get(), eraYear,
-                                MonthCode{1}, 1, TemporalOverflow::Constrain);
-        if (!dt) {
-          return false;
-        }
-        months += MonthsInYear(dt.get()) * sign;
-      }
-
-      // Add months since start of year resp. until end of year.
-      auto eraYear = CalendarEraYear(calendarId, oneDate.year + years);
-      auto dt = CreateDateFromCodes(cx, calendarId, cal.get(), eraYear,
-                                    oneDate.monthCode, 1,
-                                    TemporalOverflow::Constrain);
-      if (!dt) {
-        return false;
-      }
-      if (sign > 0) {
-        months += monthsSinceStartOfYear(dt.get());
-      } else {
-        months -= monthsUntilEndOfYear(dt.get());
-      }
-
-      years = 0;
-    }
-
-    eraYear = CalendarEraYear(calendarId, constrainedDate.year);
-    constrained = CreateDateFromCodes(
-        cx, calendarId, cal.get(), eraYear, constrainedDate.monthCode,
-        constrainedDate.day, TemporalOverflow::Constrain);
-    if (!constrained) {
-      return false;
-    }
-    constrainedIso = ToISODate(constrained.get());
-
-    MOZ_ASSERT(CompareISODate(constrainedIso, two) * sign <= 0,
-               "constrained doesn't surpass two");
-  }
-
-  int64_t days = MakeDay(two) - MakeDay(constrainedIso);
-
-  *result = DateDuration{
-      int64_t(years),
-      int64_t(months),
-      0,
-      int64_t(days),
-  };
-  MOZ_ASSERT(IsValidDuration(*result));
+  *result = {};
+  result->years = years;
+  result->months = months;
+  result->days = days;
   return true;
 }
 

@@ -37,6 +37,7 @@
 #include "js/ForOfIterator.h"
 #include "js/friend/ErrorMessages.h"  // js::GetErrorMessage, JSMSG_*
 #include "js/Stack.h"                 // JS::NativeStackLimitMin
+#include "js/Wrapper.h"               // js::IsCrossCompartmentWrapper
 #include "util/StringBuilder.h"
 #include "util/Text.h"
 #include "util/Unicode.h"
@@ -311,7 +312,10 @@ bool Instance::callImport(JSContext* cx, uint32_t funcImportIndex,
 
   FuncImportInstanceData& import = funcImportInstanceData(funcImportIndex);
   Rooted<JSObject*> importCallable(cx, import.callable);
-  MOZ_ASSERT(cx->realm() == importCallable->nonCCWRealm());
+  MOZ_ASSERT_IF(!IsCrossCompartmentWrapper(importCallable),
+                cx->realm() == importCallable->nonCCWRealm());
+  MOZ_ASSERT_IF(IsCrossCompartmentWrapper(importCallable),
+                cx->compartment() == importCallable->compartment());
 
   RootedValue fval(cx, ObjectValue(*importCallable));
   RootedValue thisv(cx, UndefinedValue());
@@ -2475,7 +2479,9 @@ bool Instance::init(JSContext* cx, const JSObjectVector& funcImports,
       }
     } else {
       import.instance = this;
-      import.realm = f->nonCCWRealm();
+      // Cross-compartment wrappers don't have a realm; call them from the
+      // instance's realm and let the wrapper enter the target realm.
+      import.realm = IsCrossCompartmentWrapper(f) ? realm() : f->nonCCWRealm();
       import.code = code().sharedStubs().base() + fi.interpExitCodeOffset();
     }
   }

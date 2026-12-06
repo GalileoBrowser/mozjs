@@ -8739,12 +8739,19 @@
 # Support for Atomics.waitAsync in JavaScript.
 - name: javascript.options.atomics_wait_async
   type: bool
-  value: false
+  value: true
   mirror: always
   set_spidermonkey_pref: startup
 
   # Native Map/WeakMap insertion methods shipped by Firefox 144.
 - name: javascript.options.experimental.upsert
+  type: bool
+  value: true
+  mirror: always
+  set_spidermonkey_pref: startup
+
+# Iterator sequencing uses the existing self-hosted Iterator Helper machinery.
+- name: javascript.options.experimental.iterator_sequencing
   type: bool
   value: true
   mirror: always
@@ -8779,12 +8786,6 @@
     mirror: always
     set_spidermonkey_pref: startup
 
-  # Experimental support for Iterator Sequencing in JavaScript.
--   name: javascript.options.experimental.iterator_sequencing
-    type: bool
-    value: false
-    mirror: always
-    set_spidermonkey_pref: startup
 
 #endif  // NIGHTLY_BUILD
 

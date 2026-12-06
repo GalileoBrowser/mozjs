@@ -2224,6 +2224,14 @@ JS_PUBLIC_API bool js::ShouldIgnorePropertyDefinition(JSContext* cx,
   }
 #endif
 
+  // Iterator constructor functions inherit from Function.prototype. Keep
+  // sequencing's startup preference effective in release builds as well.
+  if (key == JSProto_Function &&
+      !JS::Prefs::experimental_iterator_sequencing() &&
+      id == NameToId(cx->names().concat)) {
+    return true;
+  }
+
 #ifdef NIGHTLY_BUILD
   // It's gently surprising that this is JSProto_Function, but the trick
   // to realize is that this is a -constructor function-, not a function
@@ -2236,10 +2244,6 @@ JS_PUBLIC_API bool js::ShouldIgnorePropertyDefinition(JSContext* cx,
     if (!JS::Prefs::experimental_joint_iteration() &&
         (id == NameToId(cx->names().zip) ||
          id == NameToId(cx->names().zipKeyed))) {
-      return true;
-    }
-    if (!JS::Prefs::experimental_iterator_sequencing() &&
-        id == NameToId(cx->names().concat)) {
       return true;
     }
   }

@@ -53,89 +53,28 @@ inline constexpr auto Japanese = {
 
 // https://tc39.es/proposal-intl-era-monthcode/#table-eras
 //
-// Calendars which don't use eras were omitted.
+// Public Temporal names are independent of ICU4X internal era codes.
 namespace names {
 using namespace std::literals;
-
-// Empty placeholder.
-inline constexpr auto Empty = {
-    ""sv,
-};
-
-inline constexpr auto Coptic = {
-    "coptic"sv,
-};
-
-inline constexpr auto CopticInverse = {
-    "coptic-inverse"sv,
-};
-
-inline constexpr auto Ethiopian = {
-    "ethiopic"sv,
-    "incar"sv,
-};
-
-inline constexpr auto EthiopianInverse = {
-    "ethioaa"sv,
-    "ethiopic-amete-alem"sv,
-    "mundi"sv,
-};
-
-inline constexpr auto Gregorian = {
-    "gregory"sv,
-    "ce"sv,
-    "ad"sv,
-};
-
-inline constexpr auto GregorianInverse = {
-    "gregory-inverse"sv,
-    "bc"sv,
-    "bce"sv,
-};
-
-inline constexpr auto Japanese = {
-    "japanese"sv,
-    "gregory"sv,
-    "ad"sv,
-    "ce"sv,
-};
-
-inline constexpr auto JapaneseInverse = {
-    "japanese-inverse"sv,
-    "gregory-inverse"sv,
-    "bc"sv,
-    "bce"sv,
-};
-
-inline constexpr auto JapaneseMeiji = {
-    "meiji"sv,
-};
-
-inline constexpr auto JapaneseTaisho = {
-    "taisho"sv,
-};
-
-inline constexpr auto JapaneseShowa = {
-    "showa"sv,
-};
-
-inline constexpr auto JapaneseHeisei = {
-    "heisei"sv,
-};
-
-inline constexpr auto JapaneseReiwa = {
-    "reiwa"sv,
-};
-
-inline constexpr auto ROC = {
-    "roc"sv,
-    "minguo"sv,
-};
-
-inline constexpr auto ROCInverse = {
-    "roc-inverse"sv,
-    "before-roc"sv,
-};
+inline constexpr auto Empty = { ""sv };
+inline constexpr auto Buddhist = { "be"sv };
+inline constexpr auto Coptic = { "am"sv };
+inline constexpr auto Ethiopian = { "am"sv };
+inline constexpr auto EthiopianInverse = { "aa"sv };
+inline constexpr auto Gregorian = { "ce"sv, "ad"sv };
+inline constexpr auto GregorianInverse = { "bce"sv, "bc"sv };
+inline constexpr auto Hebrew = { "am"sv };
+inline constexpr auto Indian = { "shaka"sv };
+inline constexpr auto Islamic = { "ah"sv };
+inline constexpr auto IslamicInverse = { "bh"sv };
+inline constexpr auto Persian = { "ap"sv };
+inline constexpr auto JapaneseMeiji = { "meiji"sv };
+inline constexpr auto JapaneseTaisho = { "taisho"sv };
+inline constexpr auto JapaneseShowa = { "showa"sv };
+inline constexpr auto JapaneseHeisei = { "heisei"sv };
+inline constexpr auto JapaneseReiwa = { "reiwa"sv };
+inline constexpr auto ROC = { "roc"sv };
+inline constexpr auto ROCInverse = { "broc"sv };
 }  // namespace names
 }  // namespace eras
 
@@ -168,6 +107,29 @@ constexpr auto& CalendarEras(CalendarId id) {
   JS_CONSTEXPR_CRASH("invalid calendar id");
 }
 
+// ICU4X 1.5 has two internal Coptic eras, but signed years in one
+// Islamic era. Keep those arithmetic representations separate from the API.
+constexpr bool CalendarSupportsEra(CalendarId calendar) {
+  return calendar != CalendarId::ISO8601 && calendar != CalendarId::Chinese &&
+         calendar != CalendarId::Dangi;
+}
+
+constexpr bool CalendarIsIslamic(CalendarId calendar) {
+  return calendar == CalendarId::Islamic || calendar == CalendarId::IslamicCivil ||
+         calendar == CalendarId::IslamicRGSA || calendar == CalendarId::IslamicTabular ||
+         calendar == CalendarId::IslamicUmmAlQura;
+}
+
+constexpr auto& CalendarPublicEras(CalendarId calendar) {
+  if (calendar == CalendarId::Coptic) {
+    return eras::Standard;
+  }
+  if (CalendarIsIslamic(calendar)) {
+    return eras::StandardInverse;
+  }
+  return CalendarEras(calendar);
+}
+
 constexpr bool CalendarEraRelevant(CalendarId calendar) {
   return CalendarEras(calendar).size() > 1;
 }
@@ -175,25 +137,28 @@ constexpr bool CalendarEraRelevant(CalendarId calendar) {
 constexpr auto& CalendarEraNames(CalendarId calendar, EraCode era) {
   switch (calendar) {
     case CalendarId::ISO8601:
-    case CalendarId::Buddhist:
     case CalendarId::Chinese:
     case CalendarId::Dangi:
+      return eras::names::Empty;
+    case CalendarId::Buddhist:
+      return eras::names::Buddhist;
+    case CalendarId::Coptic:
+      return eras::names::Coptic;
     case CalendarId::EthiopianAmeteAlem:
+      return eras::names::EthiopianInverse;
     case CalendarId::Hebrew:
+      return eras::names::Hebrew;
     case CalendarId::Indian:
+      return eras::names::Indian;
     case CalendarId::Islamic:
     case CalendarId::IslamicCivil:
     case CalendarId::IslamicRGSA:
     case CalendarId::IslamicTabular:
     case CalendarId::IslamicUmmAlQura:
+      return era == EraCode::Standard ? eras::names::Islamic
+                                      : eras::names::IslamicInverse;
     case CalendarId::Persian:
-      return eras::names::Empty;
-
-    case CalendarId::Coptic: {
-      MOZ_ASSERT(era == EraCode::Standard || era == EraCode::Inverse);
-      return era == EraCode::Standard ? eras::names::Coptic
-                                      : eras::names::CopticInverse;
-    }
+      return eras::names::Persian;
 
     case CalendarId::Ethiopian: {
       MOZ_ASSERT(era == EraCode::Standard || era == EraCode::Inverse);
@@ -210,9 +175,9 @@ constexpr auto& CalendarEraNames(CalendarId calendar, EraCode era) {
     case CalendarId::Japanese: {
       switch (era) {
         case EraCode::Standard:
-          return eras::names::Japanese;
+          return eras::names::Gregorian;
         case EraCode::Inverse:
-          return eras::names::JapaneseInverse;
+          return eras::names::GregorianInverse;
         case EraCode::Meiji:
           return eras::names::JapaneseMeiji;
         case EraCode::Taisho:

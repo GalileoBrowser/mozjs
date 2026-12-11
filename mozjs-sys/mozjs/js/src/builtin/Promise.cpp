@@ -5222,73 +5222,50 @@ PromiseObject* PromiseObject::unforgeableResolveWithNonPromise(
  */
 static bool Promise_static_try(JSContext* cx, unsigned argc, Value* vp) {
   CallArgs args = CallArgsFromVp(argc, vp);
-
-  // 1. Let C be the this value.
   RootedValue cVal(cx, args.thisv());
-
-  // 2. If C is not an Object, throw a TypeError exception.
   if (!cVal.isObject()) {
     JS_ReportErrorNumberASCII(cx, GetErrorMessage, nullptr,
-                              JSMSG_OBJECT_REQUIRED,
-                              "Receiver of Promise.try call");
+                             JSMSG_OBJECT_REQUIRED,
+                             "Receiver of Promise.try call");
     return false;
   }
 
-  // 3. Let promiseCapability be ? NewPromiseCapability(C).
-  RootedObject c(cx, &cVal.toObject());
-  Rooted<PromiseCapability> promiseCapability(cx);
-  if (!NewPromiseCapability(cx, c, &promiseCapability, false)) {
-    return false;
-  }
-  HandleObject promiseObject = promiseCapability.promise();
-
-  // 4. Let status be Completion(Call(callbackfn, undefined, args)).
-  size_t argCount = args.length();
-  if (argCount > 0) {
-    argCount--;
-  }
-
+  // Invoke the callback before constructing a capability. A successful
+  // same-constructor Promise result retains its identity through PromiseResolve.
+  size_t argCount = args.length() ? args.length() - 1 : 0;
   InvokeArgs iargs(cx);
   if (!iargs.init(cx, argCount)) {
     return false;
   }
-
   for (size_t i = 0; i < argCount; i++) {
     iargs[i].set(args[i + 1]);
   }
-
-  HandleValue callbackfn = args.get(0);
-  RootedValue rval(cx);
-  bool ok = Call(cx, callbackfn, UndefinedHandleValue, iargs, &rval);
-
-  // 5. If status is an abrupt completion, then
-  if (!ok) {
-    RootedValue reason(cx);
-    Rooted<SavedFrame*> stack(cx);
-
-    if (!MaybeGetAndClearExceptionAndStack(cx, &reason, &stack)) {
+  RootedValue result(cx);
+  if (Call(cx, args.get(0), UndefinedHandleValue, iargs, &result)) {
+    JSObject* promise = CommonStaticResolveRejectImpl(cx, cVal, result, ResolveMode);
+    if (!promise) {
       return false;
     }
-
-    // 5.a. Perform ? Call(promiseCapability.[[Reject]], undefined, «
-    // status.[[Value]] »).
-    if (!CallPromiseRejectFunction(cx, promiseCapability.reject(), reason,
-                                   promiseObject, stack,
-                                   UnhandledRejectionBehavior::Report)) {
-      return false;
-    }
-  } else {
-    // 6. Else,
-    // 6.a. Perform ? Call(promiseCapability.[[Resolve]], undefined, «
-    // status.[[Value]] »).
-    if (!CallPromiseResolveFunction(cx, promiseCapability.resolve(), rval,
-                                    promiseObject)) {
-      return false;
-    }
+    args.rval().setObject(*promise);
+    return true;
   }
 
-  // 7. Return promiseCapability.[[Promise]].
-  args.rval().setObject(*promiseObject);
+  RootedValue reason(cx);
+  Rooted<SavedFrame*> stack(cx);
+  if (!MaybeGetAndClearExceptionAndStack(cx, &reason, &stack)) {
+    return false;
+  }
+  RootedObject constructor(cx, &cVal.toObject());
+  Rooted<PromiseCapability> capability(cx);
+  if (!NewPromiseCapability(cx, constructor, &capability, false)) {
+    return false;
+  }
+  if (!CallPromiseRejectFunction(cx, capability.reject(), reason,
+                                 capability.promise(), stack,
+                                 UnhandledRejectionBehavior::Report)) {
+    return false;
+  }
+  args.rval().setObject(*capability.promise());
   return true;
 }
 
@@ -5993,6 +5970,36 @@ template <typename T>
  * AsyncFromSyncIteratorContinuation ( result, promiseCapability )
  * https://tc39.es/ecma262/#sec-asyncfromsynciteratorcontinuation
  */
+// IteratorClose with a throw completion preserves that completion even when
+// looking up or invoking return throws. Keep the original stack as well.
+static bool CloseAsyncFromSyncIteratorOnException(JSContext* cx,
+                                                HandleObject iterator) {
+  MOZ_ASSERT(cx->isExceptionPending());
+  JS::AutoSaveExceptionState original(cx);
+  RootedValue returnMethod(cx);
+  bool ok = GetProperty(cx, iterator, iterator, cx->names().return_, &returnMethod);
+  if (ok && !returnMethod.isNullOrUndefined() && IsCallable(returnMethod)) {
+    RootedValue ignored(cx);
+    ok = Call(cx, returnMethod, iterator, &ignored);
+  }
+  if (!ok && !cx->isExceptionPending()) {
+    // An uncatchable engine termination cannot become an ordinary rejection.
+    original.drop();
+    return false;
+  }
+  original.restore();
+  return false;
+}
+
+static bool AsyncFromSyncIteratorCloseOnRejection(JSContext* cx, unsigned argc,
+                                                 Value* vp) {
+  CallArgs args = CallArgsFromVp(argc, vp);
+  RootedObject iterator(cx, &args.callee().as<JSFunction>()
+                                .getExtendedSlot(0).toObject());
+  cx->setPendingException(args.get(0), ShouldCaptureStack::Maybe);
+  return CloseAsyncFromSyncIteratorOnException(cx, iterator);
+}
+
 bool js::AsyncFromSyncIteratorMethod(JSContext* cx, CallArgs& args,
                                      CompletionKind completionKind) {
   // Step 1. Let O be the this value.
@@ -6070,15 +6077,22 @@ bool js::AsyncFromSyncIteratorMethod(JSContext* cx, CallArgs& args,
     // (Note: GetMethod contains a step that changes `null` to `undefined`;
     // we omit that step above, and check for `null` here instead.)
     if (func.isNullOrUndefined()) {
-      // Step 7.a. Perform ! Call(promiseCapability.[[Reject]], undefined,
-      //                          « value »).
-      if (!RejectPromiseInternal(cx, resultPromise, args.get(0))) {
+      RootedValue returnMethod(cx);
+      if (!GetProperty(cx, iter, iter, cx->names().return_, &returnMethod)) {
         return AbruptRejectPromise(cx, args, resultPromise, nullptr);
       }
-
-      // Step 7.b. Return promiseCapability.[[Promise]].
-      args.rval().setObject(*resultPromise);
-      return true;
+      if (!returnMethod.isNullOrUndefined()) {
+        RootedValue closeResult(cx);
+        if (!Call(cx, returnMethod, iter, &closeResult)) {
+          return AbruptRejectPromise(cx, args, resultPromise, nullptr);
+        }
+        if (!closeResult.isObject()) {
+          MOZ_ALWAYS_FALSE(ThrowCheckIsObject(cx, CheckIsObjectKind::IteratorReturn));
+          return AbruptRejectPromise(cx, args, resultPromise, nullptr);
+        }
+      }
+      JS_ReportErrorNumberASCII(cx, GetErrorMessage, nullptr, JSMSG_ITERATOR_NO_THROW);
+      return AbruptRejectPromise(cx, args, resultPromise, nullptr);
     }
   }
 
@@ -6191,18 +6205,40 @@ bool js::AsyncFromSyncIteratorMethod(JSContext* cx, CallArgs& args,
   PromiseHandler onFulfilled =
       done ? PromiseHandler::AsyncFromSyncIteratorValueUnwrapDone
            : PromiseHandler::AsyncFromSyncIteratorValueUnwrapNotDone;
-  PromiseHandler onRejected = PromiseHandler::Thrower;
+  bool closeOnRejection = !done && completionKind != CompletionKind::Return;
 
-  // Steps 6-7 and 11 are identical to some steps in Await; we have a utility
-  // function InternalAwait() that implements the idiom.
-  //
-  // Step 6. Let valueWrapper be Completion(PromiseResolve(%Promise%, value)).
-  // Step 7. IfAbruptRejectPromise(valueWrapper, promiseCapability).
-  // Step 11. Perform PerformPromiseThen(valueWrapper, onFulfilled,
-  //                                     undefined, promiseCapability).
-  auto extra = [](Handle<PromiseReactionRecord*> reaction) {};
-  if (!InternalAwait(cx, value, resultPromise, onFulfilled, onRejected,
-                     extra)) {
+  RootedObject wrapper(cx, PromiseObject::unforgeableResolve(cx, value));
+  if (!wrapper) {
+    if (closeOnRejection && cx->isExceptionPending()) {
+      CloseAsyncFromSyncIteratorOnException(cx, iter);
+    }
+    return AbruptRejectPromise(cx, args, resultPromise, nullptr);
+  }
+  Rooted<PromiseObject*> unwrappedPromise(
+      cx, UnwrapAndDowncastObject<PromiseObject>(cx, wrapper));
+  if (!unwrappedPromise) {
+    return AbruptRejectPromise(cx, args, resultPromise, nullptr);
+  }
+
+  RootedValue onFulfilledValue(cx, Int32Value(int32_t(onFulfilled)));
+  RootedValue onRejectedValue(cx, Int32Value(int32_t(PromiseHandler::Thrower)));
+  if (closeOnRejection) {
+    Rooted<JSAtom*> name(cx, cx->names().empty_);
+    RootedFunction rejector(cx, NewNativeFunction(
+        cx, AsyncFromSyncIteratorCloseOnRejection, 1, name,
+        gc::AllocKind::FUNCTION_EXTENDED, GenericObject));
+    if (!rejector) {
+      return AbruptRejectPromise(cx, args, resultPromise, nullptr);
+    }
+    rejector->setExtendedSlot(0, ObjectValue(*iter));
+    onRejectedValue.setObject(*rejector);
+  }
+  Rooted<PromiseCapability> resultCapability(cx);
+  resultCapability.promise().set(resultPromise);
+  Rooted<PromiseReactionRecord*> reaction(
+      cx, NewReactionRecord(cx, resultCapability, onFulfilledValue,
+                            onRejectedValue, HostDefinedDataObject::Yes));
+  if (!reaction || !PerformPromiseThenWithReaction(cx, unwrappedPromise, reaction)) {
     return AbruptRejectPromise(cx, args, resultPromise, nullptr);
   }
 

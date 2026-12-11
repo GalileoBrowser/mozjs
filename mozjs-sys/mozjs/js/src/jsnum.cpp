@@ -412,23 +412,25 @@ void TraceDecimalConversion(bool literal, bool wide, bool fast,
     return;
   }
   auto timeNs = std::chrono::duration_cast<std::chrono::nanoseconds>(
-      std::chrono::system_clock::now().time_since_epoch()).count();
-  std::fprintf(stderr,
-               "[galileo decimal] time_ns=%lld thread=ThreadId(%llu) "
-               "enabled=%u calls=%llu literal=%llu prefix=%llu fast=%llu "
-               "fallback=%llu latin1=%llu utf16=%llu consumed=%llu event=%llu\n",
-               static_cast<long long>(timeNs),
-               static_cast<unsigned long long>(count.owner),
-               unsigned(FastDecimalEnabled()),
-               static_cast<unsigned long long>(count.calls),
-               static_cast<unsigned long long>(count.literal),
-               static_cast<unsigned long long>(count.prefix),
-               static_cast<unsigned long long>(count.fast),
-               static_cast<unsigned long long>(count.fallback),
-               static_cast<unsigned long long>(count.latin1),
-               static_cast<unsigned long long>(count.utf16),
-               static_cast<unsigned long long>(count.consumed),
-               static_cast<unsigned long long>(event));
+                    std::chrono::system_clock::now().time_since_epoch())
+                    .count();
+  std::fprintf(
+      stderr,
+      "[galileo decimal] time_ns=%lld thread=ThreadId(%llu) "
+      "enabled=%u calls=%llu literal=%llu prefix=%llu fast=%llu "
+      "fallback=%llu latin1=%llu utf16=%llu consumed=%llu event=%llu\n",
+      static_cast<long long>(timeNs),
+      static_cast<unsigned long long>(count.owner),
+      unsigned(FastDecimalEnabled()),
+      static_cast<unsigned long long>(count.calls),
+      static_cast<unsigned long long>(count.literal),
+      static_cast<unsigned long long>(count.prefix),
+      static_cast<unsigned long long>(count.fast),
+      static_cast<unsigned long long>(count.fallback),
+      static_cast<unsigned long long>(count.latin1),
+      static_cast<unsigned long long>(count.utf16),
+      static_cast<unsigned long long>(count.consumed),
+      static_cast<unsigned long long>(event));
 }
 
 }  // namespace
@@ -1171,7 +1173,7 @@ static const unsigned MAX_PRECISION = 100;
 
 static bool ComputePrecisionInRange(JSContext* cx, int minPrecision,
                                     int maxPrecision, double prec,
-                                    int* precision) {
+                                    int* precision, const char* method) {
   if (minPrecision <= prec && prec <= maxPrecision) {
     *precision = int(prec);
     return true;
@@ -1180,8 +1182,21 @@ static bool ComputePrecisionInRange(JSContext* cx, int minPrecision,
   ToCStringBuf cbuf;
   char* numStr = NumberToCString(&cbuf, prec);
   MOZ_ASSERT(numStr);
-  JS_ReportErrorNumberASCII(cx, GetErrorMessage, nullptr, JSMSG_PRECISION_RANGE,
-                            numStr);
+  if (cx->realm()->creationOptions().compactNativeFunctionSource()) {
+    if (strcmp(method, "toPrecision") == 0) {
+      JS_ReportErrorNumberASCII(cx, GetErrorMessage, nullptr,
+                                JSMSG_CHROMIUM_PRECISION_RANGE);
+    } else if (strcmp(method, "toExponential") == 0) {
+      JS_ReportErrorNumberASCII(cx, GetErrorMessage, nullptr,
+                                JSMSG_CHROMIUM_EXPONENT_DIGITS_RANGE);
+    } else {
+      JS_ReportErrorNumberASCII(cx, GetErrorMessage, nullptr,
+                                JSMSG_CHROMIUM_FRACTION_DIGITS_RANGE, method);
+    }
+  } else {
+    JS_ReportErrorNumberASCII(cx, GetErrorMessage, nullptr,
+                              JSMSG_PRECISION_RANGE, numStr);
+  }
   return false;
 }
 
@@ -1234,7 +1249,8 @@ static bool num_toFixed(JSContext* cx, unsigned argc, Value* vp) {
       return false;
     }
 
-    if (!ComputePrecisionInRange(cx, 0, MAX_PRECISION, prec, &precision)) {
+    if (!ComputePrecisionInRange(cx, 0, MAX_PRECISION, prec, &precision,
+                                 "toFixed")) {
       return false;
     }
   }
@@ -1328,7 +1344,8 @@ static bool num_toExponential(JSContext* cx, unsigned argc, Value* vp) {
 
   // Step 5.
   int precision = 0;
-  if (!ComputePrecisionInRange(cx, 0, MAX_PRECISION, prec, &precision)) {
+  if (!ComputePrecisionInRange(cx, 0, MAX_PRECISION, prec, &precision,
+                               "toExponential")) {
     return false;
   }
 
@@ -1391,7 +1408,8 @@ static bool num_toPrecision(JSContext* cx, unsigned argc, Value* vp) {
 
   // Step 5.
   int precision = 0;
-  if (!ComputePrecisionInRange(cx, 1, MAX_PRECISION, prec, &precision)) {
+  if (!ComputePrecisionInRange(cx, 1, MAX_PRECISION, prec, &precision,
+                               "toPrecision")) {
     return false;
   }
 
@@ -2272,17 +2290,29 @@ bool js::ToIndexSlow(JSContext* cx, JS::HandleValue v,
   }
 
   // Step 2.a.
-  double integerIndex;
-  if (!ToInteger(cx, v, &integerIndex)) {
+  double numericIndex;
+  if (!JS::ToNumber(cx, v, &numericIndex)) {
     return false;
   }
+  const double integerIndex = JS::ToInteger(numericIndex);
 
   // Inlined version of ToLength.
   // 1. Already an integer.
   // 2. Step eliminates < 0, +0 == -0 with SameValueZero.
   // 3/4. Limit to <= 2^53-1, so everything above should fail.
   if (integerIndex < 0 || integerIndex >= DOUBLE_INTEGRAL_PRECISION_LIMIT) {
-    JS_ReportErrorNumberASCII(cx, GetErrorMessage, nullptr, errorNumber);
+    // Only typed-array constructor lengths pass BAD_ARRAY_LENGTH to ToIndex.
+    // Preserve the numeric conversion already performed above; reporting must
+    // not coerce an authored object again or replace unrelated index errors.
+    if (errorNumber == JSMSG_BAD_ARRAY_LENGTH &&
+        cx->realm()->creationOptions().compactNativeFunctionSource()) {
+      ToCStringBuf buffer;
+      const char* length = NumberToCString(&buffer, numericIndex);
+      JS_ReportErrorNumberASCII(cx, GetErrorMessage, nullptr,
+                                JSMSG_CHROMIUM_TYPED_ARRAY_LENGTH, length);
+    } else {
+      JS_ReportErrorNumberASCII(cx, GetErrorMessage, nullptr, errorNumber);
+    }
     return false;
   }
 

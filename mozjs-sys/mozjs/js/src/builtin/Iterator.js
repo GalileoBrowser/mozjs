@@ -255,6 +255,7 @@ function IteratorHelperNext() {
     );
   }
   var generator = UnsafeGetReservedSlot(O, ITERATOR_HELPER_GENERATOR_SLOT);
+  UnsafeSetReservedSlot(O, ITERATOR_HELPER_START_ITERATORS_SLOT, undefined);
   return callFunction(GeneratorNext, generator, undefined);
 }
 
@@ -280,6 +281,15 @@ function IteratorHelperReturn() {
 
   // Steps 4-6.
   var generator = UnsafeGetReservedSlot(O, ITERATOR_HELPER_GENERATOR_SLOT);
+  var startIterators = UnsafeGetReservedSlot(O, ITERATOR_HELPER_START_ITERATORS_SLOT);
+  if (startIterators !== undefined) {
+    // Complete a never-resumed joint iterator before user return hooks can
+    // re-enter it. Suspended-yield closing stays inside the generator.
+    UnsafeSetReservedSlot(O, ITERATOR_HELPER_START_ITERATORS_SLOT, undefined);
+    var result = callFunction(GeneratorReturn, generator, undefined);
+    IteratorZipCloseAll(startIterators, false, undefined, undefined);
+    return result;
+  }
   return callFunction(GeneratorReturn, generator, undefined);
 }
 
@@ -963,6 +973,81 @@ function IteratorFind(predicate) {
   }
 }
 
+// IteratorClose with a throw completion preserves the incoming exception.
+function IteratorCloseAbrupt(iterator, error) {
+  try {
+    IteratorClose(iterator);
+  } catch (_) {}
+  throw error;
+}
+
+// https://tc39.es/proposal-iterator-includes/
+function IteratorIncludes(searchElement /*, skippedElements */) {
+  var iterator = this;
+  if (!IsObject(iterator)) {
+    ThrowTypeError(JSMSG_OBJECT_REQUIRED, iterator === null ? "null" : typeof iterator);
+  }
+  var toSkip = ArgumentsLength() > 1 ? GetArgument(1) : undefined;
+  try {
+    if (toSkip === undefined) {
+      toSkip = 0;
+    } else if (typeof toSkip !== "number" || toSkip !== std_Math_trunc(toSkip)) {
+      ThrowTypeError(JSMSG_ITERATOR_SKIP_NOT_INTEGER);
+    }
+    if (toSkip < 0 || (toSkip !== 1 / 0 && toSkip > 9007199254740991)) {
+      ThrowRangeError(JSMSG_ITERATOR_SKIP_OUT_OF_RANGE);
+    }
+  } catch (error) {
+    IteratorCloseAbrupt(iterator, error);
+  }
+  // Validation and any resulting close must precede access to next.
+  var nextMethod = iterator.next;
+  var skipped = 0;
+  // SameValueZero: === covers signed zero; this also matches NaN.
+  for (var value of allowContentIterWithNext(iterator, nextMethod)) {
+    if (skipped < toSkip) {
+      skipped += 1;
+    } else if (
+      value === searchElement ||
+      (value !== value && searchElement !== searchElement)
+    ) {
+      // for-of return performs normal IteratorClose, including its errors.
+      return true;
+    }
+  }
+  return false;
+}
+
+// https://tc39.es/proposal-iterator-join/
+function IteratorJoin(separator) {
+  var iterator = this;
+  if (!IsObject(iterator)) {
+    ThrowTypeError(JSMSG_OBJECT_REQUIRED, iterator === null ? "null" : typeof iterator);
+  }
+  var sep;
+  try {
+    sep = separator === undefined ? "," : ToString(separator);
+  } catch (error) {
+    IteratorCloseAbrupt(iterator, error);
+  }
+  var nextMethod = iterator.next;
+  var result = "";
+  var first = true;
+  for (var value of allowContentIterWithNext(iterator, nextMethod)) {
+    if (first) {
+      first = false;
+    } else {
+      result += sep;
+    }
+    if (value !== undefined && value !== null) {
+      // Conversion errors in the loop body close the iterator and retain
+      // the conversion's exception, using the engine's for-of semantics.
+      result += ToString(value);
+    }
+  }
+  return result;
+}
+
 /**
  * Iterator.concat ( ...items )
  *
@@ -1037,26 +1122,230 @@ function* IteratorConcatGenerator(iterables) {
   }
 }
 
+// Native self-hosted Iterator.zip and Iterator.zipKeyed implementation.
+// https://tc39.es/ecma262/#sec-iterator.zip
+function IteratorZipOptions(options) {
+  if (options === undefined) {
+    options = {__proto__: null};
+  } else if (!IsObject(options)) {
+    ThrowTypeError(JSMSG_OBJECT_REQUIRED, options === null ? "null" : typeof options);
+  }
+  var mode = options.mode;
+  if (mode === undefined) {
+    mode = "shortest";
+  }
+  if (mode !== "shortest" && mode !== "longest" && mode !== "strict") {
+    ThrowTypeError(JSMSG_ITERATOR_ZIP_MODE);
+  }
+  var padding;
+  if (mode === "longest") {
+    padding = options.padding;
+    if (padding !== undefined && !IsObject(padding)) {
+      ThrowTypeError(JSMSG_OBJECT_REQUIRED, padding === null ? "null" : typeof padding);
+    }
+  }
+  return {__proto__: null, mode, padding};
+}
+
+function IteratorZipRecord(value) {
+  var iterator = GetIteratorFlattenable(value, true);
+  return {__proto__: null, iterator, nextMethod: iterator.next, done: false};
+}
+
+// A failed next/done/value access completes that iterator without closing it.
+// Strict mode's length check must not access the value of a nonempty result.
+function IteratorZipStep(record, readValue) {
+  try {
+    var result = IteratorNext(record);
+    if (result.done) {
+      record.done = true;
+      return undefined;
+    }
+    return readValue ? result.value : undefined;
+  } catch (error) {
+    record.done = true;
+    throw error;
+  }
+}
+
+function IteratorZipCloseAll(records, isThrow, error, outer) {
+  // Records marked done are no longer in the logical open-iterators list.
+  // Close in reverse order, retaining an existing throw completion.
+  for (var i = records.length - 1; i >= 0; i--) {
+    var record = records[i];
+    if (!record.done) {
+      record.done = true;
+      try {
+        IteratorClose(record.iterator);
+      } catch (closeError) {
+        if (!isThrow) {
+          isThrow = true;
+          error = closeError;
+        }
+      }
+    }
+  }
+  // During collection, the outer iterator precedes the collected iterators
+  // in the list and consequently closes last.
+  if (outer !== undefined && !outer.done) {
+    outer.done = true;
+    try {
+      IteratorClose(outer.iterator);
+    } catch (closeError) {
+      if (!isThrow) {
+        isThrow = true;
+        error = closeError;
+      }
+    }
+  }
+  if (isThrow) {
+    throw error;
+  }
+}
+
+function NewIteratorZipHelper(records, mode, padding, keys) {
+  var helper = NewIteratorHelper();
+  var generator = IteratorZipGenerator(records, mode, padding, keys);
+  UnsafeSetReservedSlot(helper, ITERATOR_HELPER_GENERATOR_SLOT, generator);
+  // Keep the generator genuinely suspended-start. A return before the first
+  // next completes it before invoking any observable underlying return calls.
+  UnsafeSetReservedSlot(helper, ITERATOR_HELPER_START_ITERATORS_SLOT, records);
+  return helper;
+}
+
+function IteratorZip(iterables) {
+  if (!IsObject(iterables)) {
+    ThrowTypeError(JSMSG_OBJECT_REQUIRED, iterables === null ? "null" : typeof iterables);
+  }
+  var options = IteratorZipOptions(ArgumentsLength() > 1 ? GetArgument(1) : undefined);
+  var records = [];
+  var padding = [];
+  var input = GetIterator(iterables, false);
+  try {
+    while (true) {
+      var value = IteratorZipStep(input, true);
+      if (input.done) {
+        break;
+      }
+      DefineDataProperty(records, records.length, IteratorZipRecord(value));
+    }
+  } catch (error) {
+    IteratorZipCloseAll(records, true, error, input);
+  }
+  try {
+    if (options.mode === "longest") {
+      var paddingIterator;
+      if (options.padding !== undefined) {
+        paddingIterator = GetIterator(options.padding, false);
+      }
+      for (var i = 0; i < records.length; i++) {
+        var value = undefined;
+        if (paddingIterator !== undefined && !paddingIterator.done) {
+          value = IteratorZipStep(paddingIterator, true);
+        }
+        DefineDataProperty(padding, i, value);
+      }
+      if (paddingIterator !== undefined && !paddingIterator.done) {
+        IteratorClose(paddingIterator.iterator);
+      }
+    }
+  } catch (error) {
+    IteratorZipCloseAll(records, true, error, undefined);
+  }
+  return NewIteratorZipHelper(records, options.mode, padding, undefined);
+}
+
+function IteratorZipKeyed(iterables) {
+  if (!IsObject(iterables)) {
+    ThrowTypeError(JSMSG_OBJECT_REQUIRED, iterables === null ? "null" : typeof iterables);
+  }
+  var options = IteratorZipOptions(ArgumentsLength() > 1 ? GetArgument(1) : undefined);
+  var records = [];
+  var keys = [];
+  var padding = [];
+  var allKeys = std_Reflect_ownKeys(iterables);
+  try {
+    for (var i = 0; i < allKeys.length; i++) {
+      var key = allKeys[i];
+      var descriptor = ObjectGetOwnPropertyDescriptor(iterables, key);
+      if (descriptor !== undefined && descriptor.enumerable) {
+        var value = iterables[key];
+        if (value !== undefined) {
+          DefineDataProperty(keys, keys.length, key);
+          DefineDataProperty(records, records.length, IteratorZipRecord(value));
+        }
+      }
+    }
+    if (options.mode === "longest") {
+      for (var i = 0; i < keys.length; i++) {
+        var value = options.padding === undefined ? undefined : options.padding[keys[i]];
+        DefineDataProperty(padding, i, value);
+      }
+    }
+  } catch (error) {
+    IteratorZipCloseAll(records, true, error, undefined);
+  }
+  return NewIteratorZipHelper(records, options.mode, padding, keys);
+}
+
+function* IteratorZipGenerator(records, mode, padding, keys) {
+  var count = records.length;
+  var remaining = count;
+  var isThrow = false;
+  var error;
+  try {
+    while (remaining > 0) {
+      var values = [];
+      for (var i = 0; i < count; i++) {
+        var record = records[i];
+        var value;
+        if (record.done) {
+          value = padding[i];
+        } else {
+          value = IteratorZipStep(record, true);
+          if (record.done) {
+            remaining--;
+            if (mode === "shortest") {
+              return;
+            }
+            if (mode === "strict") {
+              if (i !== 0) {
+                ThrowTypeError(JSMSG_ITERATOR_ZIP_LENGTH);
+              }
+              for (var k = 1; k < count; k++) {
+                IteratorZipStep(records[k], false);
+                if (!records[k].done) {
+                  ThrowTypeError(JSMSG_ITERATOR_ZIP_LENGTH);
+                }
+              }
+              return;
+            }
+            if (remaining === 0) {
+              return;
+            }
+            value = padding[i];
+          }
+        }
+        DefineDataProperty(values, i, value);
+      }
+      var result = values;
+      if (keys !== undefined) {
+        result = {__proto__: null};
+        for (var i = 0; i < count; i++) {
+          DefineDataProperty(result, keys[i], values[i]);
+        }
+      }
+      yield result;
+    }
+  } catch (caught) {
+    isThrow = true;
+    error = caught;
+  } finally {
+    IteratorZipCloseAll(records, isThrow, error, undefined);
+  }
+}
+
 #ifdef NIGHTLY_BUILD
-/**
- * Iterator.zip (iterables [, options])
- *
- * https://tc39.es/proposal-joint-iteration/#sec-iterator.zip
- */
-function IteratorZip(predicate) {
-  return false;
-}
-
-/**
- * Iterator.zipKeyed ( iterables [, options] )
- *
- * https://tc39.es/proposal-joint-iteration/#sec-iterator.zipkeyed
- */
-function IteratorZipKeyed(predicate) {
-  return false;
-}
-
-
 /**
  * CreateNumericRangeIterator (start, end, optionOrStep, type)
  * Step 18 

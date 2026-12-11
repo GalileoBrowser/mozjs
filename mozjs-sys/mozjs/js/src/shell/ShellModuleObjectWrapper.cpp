@@ -362,6 +362,9 @@ bool ModuleTypeToString(JSContext* cx, JS::Handle<JSObject*> owner,
     case JS::ModuleType::JSON:
       to.setString(cx->names().json);
       break;
+    case JS::ModuleType::Text:
+      to.setString(cx->names().unknown);
+      break;
   }
 
   MOZ_ASSERT(!to.isUndefined());

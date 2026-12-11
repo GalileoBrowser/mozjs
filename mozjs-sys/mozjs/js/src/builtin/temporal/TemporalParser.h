@@ -52,6 +52,9 @@ struct MOZ_STACK_CLASS ParsedZonedDateTime final {
   bool isUTC = false;
   bool hasOffset = false;
   bool isStartOfDay = false;
+  // The UTC offset string includes seconds, so it must match exactly rather than
+  // to the minute.
+  bool offsetSubMinutePrecision = false;
 
   void trace(JSTracer* trc);
 };
@@ -178,6 +181,10 @@ class WrappedPtrOperations<temporal::ParsedZonedDateTime, Wrapper> {
   bool hasOffset() const { return object().hasOffset; }
 
   bool isStartOfDay() const { return object().isStartOfDay; }
+
+  bool offsetSubMinutePrecision() const {
+    return object().offsetSubMinutePrecision;
+  }
 };
 
 } /* namespace js */

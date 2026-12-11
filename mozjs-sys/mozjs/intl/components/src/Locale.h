@@ -398,6 +398,11 @@ class MOZ_STACK_CLASS Locale final {
    */
   void ClearVariants() { mVariants.clearAndFree(); }
 
+  // Replace only the variant sequence, retaining this locale's other subtags.
+  void TakeVariantsFrom(Locale&& aOther) {
+    mVariants = std::move(aOther.mVariants);
+  }
+
   /**
    * Set the Unicode extension subtag. The input must be a valid Unicode
    * extension subtag.

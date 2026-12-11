@@ -849,18 +849,21 @@ static bool IntlClassFinish(JSContext* cx, HandleObject intl,
   // Add the constructor properties.
   RootedId ctorId(cx);
   RootedValue ctorValue(cx);
-  for (const auto& protoKey : {
-           JSProto_Collator,
-           JSProto_DateTimeFormat,
-           JSProto_DisplayNames,
-           JSProto_DurationFormat,
-           JSProto_ListFormat,
-           JSProto_Locale,
-           JSProto_NumberFormat,
-           JSProto_PluralRules,
-           JSProto_RelativeTimeFormat,
-           JSProto_Segmenter,
-       }) {
+  // Both policies resolve the same actual native constructors. Only their
+  // installation sequence differs; absent services remain absent.
+  static constexpr JSProtoKey constructorOrders[][10] = {
+      {JSProto_Collator, JSProto_DateTimeFormat, JSProto_DisplayNames,
+       JSProto_DurationFormat, JSProto_ListFormat, JSProto_Locale,
+       JSProto_NumberFormat, JSProto_PluralRules, JSProto_RelativeTimeFormat,
+       JSProto_Segmenter},
+      {JSProto_DateTimeFormat, JSProto_NumberFormat, JSProto_Collator,
+       JSProto_PluralRules, JSProto_RelativeTimeFormat, JSProto_ListFormat,
+       JSProto_Locale, JSProto_DisplayNames, JSProto_Segmenter,
+       JSProto_DurationFormat},
+  };
+  const auto& constructorOrder = constructorOrders
+      [cx->realm()->creationOptions().compactNativeFunctionSource() ? 1 : 0];
+  for (const auto protoKey : constructorOrder) {
     if (GlobalObject::skipDeselectedConstructor(cx, protoKey)) {
       continue;
     }

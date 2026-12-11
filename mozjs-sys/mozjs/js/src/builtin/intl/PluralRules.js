@@ -54,6 +54,12 @@ function resolvePluralRulesInternals(lazyPluralRulesData) {
   // Step 7.
   internalProps.type = lazyPluralRulesData.type;
 
+  // Notation and compact display.
+  internalProps.notation = lazyPluralRulesData.notation;
+  if (lazyPluralRulesData.notation === "compact") {
+    internalProps.compactDisplay = lazyPluralRulesData.compactDisplay;
+  }
+
   // Step 8. SetNumberFormatDigitOptions, step 6.
   internalProps.minimumIntegerDigits = lazyPluralRulesData.minimumIntegerDigits;
 
@@ -150,6 +156,8 @@ function InitializePluralRules(pluralRules, locales, options) {
   //   {
   //     requestedLocales: List of locales,
   //     type: "cardinal" / "ordinal",
+  //     notation: "standard" / "scientific" / "engineering" / "compact",
+  //     compactDisplay: "short" / "long",
   //
   //     opt: // opt object computer in InitializePluralRules
   //       {
@@ -219,8 +227,28 @@ function InitializePluralRules(pluralRules, locales, options) {
   );
   lazyPluralRulesData.type = type;
 
+  // Notation option.
+  var notation = GetOption(
+    options,
+    "notation",
+    "string",
+    ["standard", "scientific", "engineering", "compact"],
+    "standard"
+  );
+  lazyPluralRulesData.notation = notation;
+
+  // Compact display option.
+  var compactDisplay = GetOption(
+    options,
+    "compactDisplay",
+    "string",
+    ["short", "long"],
+    "short"
+  );
+  lazyPluralRulesData.compactDisplay = compactDisplay;
+
   // Step 8.
-  SetNumberFormatDigitOptions(lazyPluralRulesData, options, 0, 3, "standard");
+  SetNumberFormatDigitOptions(lazyPluralRulesData, options, 0, 3, notation);
 
   // Step 12.
   //
@@ -376,8 +404,19 @@ function Intl_PluralRules_resolvedOptions() {
   var result = {
     locale: internals.locale,
     type: internals.type,
-    minimumIntegerDigits: internals.minimumIntegerDigits,
+    notation: internals.notation,
   };
+
+  // compactDisplay is only present when `notation` is "compact".
+  if (internals.notation === "compact") {
+    DefineDataProperty(result, "compactDisplay", internals.compactDisplay);
+  }
+
+  DefineDataProperty(
+    result,
+    "minimumIntegerDigits",
+    internals.minimumIntegerDigits
+  );
 
   // Min/Max fraction digits are either both present or not present at all.
   assert(

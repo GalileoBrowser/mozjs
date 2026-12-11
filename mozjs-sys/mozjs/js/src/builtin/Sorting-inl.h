@@ -9,10 +9,13 @@
 
 #include "builtin/Sorting.h"
 
+#include <algorithm>
+
 #include "js/Conversions.h"
 #include "vm/JSContext.h"
 #include "vm/JSFunction.h"
 #include "vm/JSObject.h"
+#include "vm/Realm.h"
 
 namespace js {
 
@@ -127,6 +130,24 @@ static MOZ_ALWAYS_INLINE bool RvalIsLessOrEqual(ArraySortData* data,
   return true;
 }
 
+// TimSort detects strictly descending runs, so equal elements are never
+// reversed and binary insertion keeps equal elements in their original order.
+static MOZ_ALWAYS_INLINE bool RvalIsStrictlyLess(ArraySortData* data,
+                                                 bool* less) {
+  Value rval = data->comparatorReturnValue();
+  if (MOZ_LIKELY(rval.isInt32())) {
+    *less = rval.toInt32() < 0;
+    return true;
+  }
+  Rooted<Value> rvalRoot(data->cx(), rval);
+  double result;
+  if (!ToNumber(data->cx(), rvalRoot, &result)) {
+    return false;
+  }
+  *less = !std::isnan(result) && result < 0;
+  return true;
+}
+
 static MOZ_ALWAYS_INLINE void CopyValues(Value* out, const Value* list,
                                          uint32_t start, uint32_t end) {
   for (uint32_t i = start; i <= end; i++) {
@@ -145,6 +166,12 @@ ArraySortResult ArraySortData::sortWithComparatorShared(ArraySortData* d) {
   switch (d->state) {
     case State::Initial:
       break;
+    case State::CompactRunDirection:
+      goto compact_run_direction;
+    case State::CompactRunScan:
+      goto compact_run_scan;
+    case State::CompactBinaryInsertion:
+      goto compact_binary_insertion;
     case State::InsertionSortCall1:
       goto insertion_sort_call1;
     case State::InsertionSortCall2:
@@ -156,6 +183,87 @@ ArraySortResult ArraySortData::sortWithComparatorShared(ArraySortData* d) {
   }
 
   d->list = vec.begin();
+
+  // Chromium uses direct stable binary insertion for tiny inputs, and its
+  // adaptive sort's minimum run covers the whole remaining input below 64.
+  // Avoid run detection for tiny arrays in compact-source Array realms;
+  // larger inputs and TypedArrays retain the stable merge-sort path below.
+  if (Kind == ArraySortKind::Array && d->denseLen < 64 &&
+      d->cx()->realm()->creationOptions().compactNativeFunctionSource()) {
+    if (d->denseLen < 2) {
+      return ArraySortResult::Done;
+    }
+    if (d->denseLen < 16) {
+      d->k = 1;
+      goto compact_insertion_start;
+    }
+    {
+      ArraySortResult result = MaybeYieldToComparator<Kind>(d, vec[1], vec[0]);
+      if (result != ArraySortResult::Done) {
+        d->state = State::CompactRunDirection;
+        return result;
+      }
+    }
+  compact_run_direction:
+    if (!RvalIsStrictlyLess(d, &d->compactRunDescending_)) {
+      return ArraySortResult::Failure;
+    }
+    for (d->k = 2; d->k < d->denseLen; d->k++) {
+      {
+        ArraySortResult result =
+            MaybeYieldToComparator<Kind>(d, vec[d->k], vec[d->k - 1]);
+        if (result != ArraySortResult::Done) {
+          d->state = State::CompactRunScan;
+          return result;
+        }
+      }
+    compact_run_scan: {
+      bool less;
+      if (!RvalIsStrictlyLess(d, &less)) {
+        return ArraySortResult::Failure;
+      }
+      if (less != d->compactRunDescending_) {
+        break;
+      }
+    }
+    }
+    if (d->compactRunDescending_) {
+      std::reverse(vec.begin(), vec.begin() + d->k);
+    }
+  compact_insertion_start:
+    for (d->i = d->k; d->i < d->denseLen; d->i++) {
+      d->item = vec[d->i];
+      d->start = 0;
+      d->end = d->i;
+      while (d->start < d->end) {
+        d->mid = d->start + (d->end - d->start) / 2;
+        {
+          ArraySortResult result =
+              MaybeYieldToComparator<Kind>(d, d->item, vec[d->mid]);
+          if (result != ArraySortResult::Done) {
+            d->state = State::CompactBinaryInsertion;
+            return result;
+          }
+        }
+      compact_binary_insertion: {
+        bool less;
+        if (!RvalIsStrictlyLess(d, &less)) {
+          return ArraySortResult::Failure;
+        }
+        if (less) {
+          d->end = d->mid;
+        } else {
+          d->start = d->mid + 1;
+        }
+      }
+      }
+      for (d->j = d->i; d->j > d->start; d->j--) {
+        vec[d->j] = vec[d->j - 1];
+      }
+      vec[d->start] = d->item;
+    }
+    return ArraySortResult::Done;
+  }
 
   // Use insertion sort for small arrays.
   if (d->denseLen <= InsertionSortMaxLength) {

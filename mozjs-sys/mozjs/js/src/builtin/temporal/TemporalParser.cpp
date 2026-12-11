@@ -3027,6 +3027,7 @@ bool js::temporal::ParseTemporalZonedDateTimeString(
   bool isUTC;
   bool hasOffset;
   int64_t timeZoneOffset;
+  bool offsetSubMinutePrecision = false;
   Rooted<ParsedTimeZone> timeZoneAnnotation(cx);
   {
     MOZ_ASSERT(parsed.timeZone.hasAnnotation());
@@ -3062,6 +3063,7 @@ bool js::temporal::ParseTemporalZonedDateTimeString(
       isUTC = false;
       hasOffset = true;
       timeZoneOffset = ParseDateTimeUTCOffset(parsed.timeZone.offset);
+      offsetSubMinutePrecision = parsed.timeZone.offset.subMinutePrecision;
     } else {
       isUTC = false;
       hasOffset = false;
@@ -3078,6 +3080,7 @@ bool js::temporal::ParseTemporalZonedDateTimeString(
       isUTC,
       hasOffset,
       isStartOfDay,
+      offsetSubMinutePrecision,
   });
   return true;
 }
@@ -3172,6 +3175,7 @@ bool js::temporal::ParseTemporalRelativeToString(
   bool isUTC;
   bool hasOffset;
   int64_t timeZoneOffset;
+  bool offsetSubMinutePrecision = false;
   Rooted<ParsedTimeZone> timeZoneAnnotation(cx);
   if (parsed.timeZone.hasAnnotation()) {
     // Case 1: 19700101Z[+02:00]
@@ -3205,6 +3209,7 @@ bool js::temporal::ParseTemporalRelativeToString(
       isUTC = false;
       hasOffset = true;
       timeZoneOffset = ParseDateTimeUTCOffset(parsed.timeZone.offset);
+      offsetSubMinutePrecision = parsed.timeZone.offset.subMinutePrecision;
     } else {
       isUTC = false;
       hasOffset = false;
@@ -3238,6 +3243,7 @@ bool js::temporal::ParseTemporalRelativeToString(
       isUTC,
       hasOffset,
       isStartOfDay,
+      offsetSubMinutePrecision,
   });
   return true;
 }

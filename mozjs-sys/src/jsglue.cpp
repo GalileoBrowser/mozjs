@@ -26,6 +26,9 @@
 #include "js/Id.h"
 #include "js/MemoryMetrics.h"
 #include "js/Modules.h"  // include for JS::GetModulePrivate
+#include <chrono>
+#include <thread>
+
 #include "js/Prefs.h"
 #include "js/Principals.h"
 #include "js/Promise.h"
@@ -57,6 +60,7 @@
 #  include "util/Text.h"
 #  include "vm/BigIntType.h"
 #  include "vm/ConversionFailure.h"
+#  include "vm/FrameIter.h"
 #  include "vm/HelperThreads.h"
 #  include "vm/JSFunction.h"
 #  include "vm/JSScript.h"
@@ -1605,6 +1609,14 @@ struct DispatchablePointer {
 // link an upstream libjsglue archive that predates the Galileo entry points.
 uint32_t GalileoMozjsGlueAbi_140_12_35() { return 0x008C0C23; }
 
+// The profile source and a compatible glue ABI must come from the same
+// archive. The build script checks this marker in both generated bindings and
+// the native archive before accepting a prebuilt dependency.
+uint32_t GalileoMozjsProfileSemantics_20261206_5() { return 1; }
+
+// Marker of the security/main merged source revision (see build.rs).
+uint32_t GalileoMozjsSecurityMainMerge_20261211_1() { return 1; }
+
 // Query an object's immutable realm policy without invoking script or unwrapping it.
 bool Servo_UsesCompactNativeFunctionSource(JSObject* object);
 
@@ -1677,6 +1689,11 @@ void Servo_ReleaseFailedDispatchable(DispatchablePointer* dispatchable) {
 
 void Servo_EnableWasmPromiseIntegration() {
   JS::Prefs::set_wasm_js_promise_integration(true);
+}
+
+// Select V8's behaviour where its legacy Date.parse differs from SpiderMonkey's.
+void Servo_SetV8DateParsing(bool enabled) {
+  JS::Prefs::set_galileo_v8_date_parse(enabled);
 }
 
 bool Servo_SetWasmJSTagEnumerable(JSContext* cx, bool enumerable) {
@@ -1776,6 +1793,34 @@ bool Servo_CancelOffThreadCompilesForObject(JSContext* cx,
 }
 #endif
 
+// WebAssembly JS API, "create a host function": calling a JavaScript import
+// from WebAssembly prepares to run script with the settings object of the
+// callee's realm. SpiderMonkey performs that call without notifying the
+// embedding, so recover the realm from the stack: find the innermost
+// WebAssembly frame that called into script and return the global of the
+// scripted frame it called. Returns null when no such call is on the stack.
+JSObject* Servo_GetWasmHostFunctionEntryGlobal(JSContext* cx);
+
+#ifndef RUST_BINDGEN
+JSObject* Servo_GetWasmHostFunctionEntryGlobal(JSContext* cx) {
+  if (!cx) {
+    return nullptr;
+  }
+
+  JS::Realm* callee = nullptr;
+  for (js::NonBuiltinFrameIter iter(cx); !iter.done(); ++iter) {
+    if (iter.isWasm()) {
+      if (callee) {
+        return JS::GetRealmGlobalOrNull(callee);
+      }
+      continue;
+    }
+    callee = iter.realm();
+  }
+  return nullptr;
+}
+#endif
+
 typedef bool (*RustDispatchToEventLoopCallback)(void* closure,
                                                 DispatchablePointer* ptr);
 
@@ -1792,6 +1837,23 @@ bool DispatchToEventLoop(void* closure,
   return data->dispatchCallback(data->closure, wrapper);
 }
 
+// Atomics.waitAsync with a timeout asks the embedding to run a Dispatchable on the
+// JSContext's thread after a delay. There is no timer service on this side of the
+// glue, so a detached thread sleeps for the delay and then hands the task to the
+// ordinary cross-thread dispatch, which already reports a runtime that is shutting
+// down. `closure` is the leaked EventLoopCallbackData, so it outlives the thread.
+bool DelayedDispatchToEventLoop(void* closure,
+                                js::UniquePtr<JS::Dispatchable>&& dispatchable,
+                                uint32_t delay) {
+  JS::Dispatchable* raw = dispatchable.release();
+  std::thread([closure, raw, delay]() {
+    std::this_thread::sleep_for(std::chrono::milliseconds(delay));
+    js::UniquePtr<JS::Dispatchable> task(raw);
+    DispatchToEventLoop(closure, std::move(task));
+  }).detach();
+  return true;
+}
+
 void SetUpEventLoopDispatch(JSContext* cx,
                             RustDispatchToEventLoopCallback callback,
                             void* closure) {
@@ -1800,7 +1862,8 @@ void SetUpEventLoopDispatch(JSContext* cx,
       callback,
       closure,
   };
-  JS::InitDispatchsToEventLoop(cx, DispatchToEventLoop, nullptr, data);
+  JS::InitDispatchsToEventLoop(cx, DispatchToEventLoop,
+                               DelayedDispatchToEventLoop, data);
 }
 
 void DispatchableRun(JSContext* cx, DispatchablePointer* ptr,

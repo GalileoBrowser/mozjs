@@ -62,6 +62,11 @@ bool JS_Init() {
   // not browser identity metadata or a site-specific compatibility response.
   JS::Prefs::set_experimental_explicit_resource_management(true);
 #endif
+#ifdef ENABLE_WASM_RELAXED_SIMD
+  // Relaxed SIMD is enabled by default in release Firefox; the ESR
+  // StaticPrefs default only turns it on for Nightly builds.
+  JS::Prefs::set_wasm_relaxed_simd(true);
+#endif
   return ::JS_Init();
 }
 

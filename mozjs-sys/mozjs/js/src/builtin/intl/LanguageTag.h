@@ -29,7 +29,8 @@ namespace intl {
  * |result| and return true. Otherwise return false.
  */
 [[nodiscard]] bool ParseLocale(JSContext* cx, JS::Handle<JSLinearString*> str,
-                               mozilla::intl::Locale& result);
+                               mozilla::intl::Locale& result,
+                               bool forLocaleConstructor = false);
 
 /**
  * Parse a string as a standalone |language| tag. If |str| is a standalone

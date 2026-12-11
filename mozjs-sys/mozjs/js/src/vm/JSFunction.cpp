@@ -83,6 +83,22 @@ static bool fun_enumerate(JSContext* cx, HandleObject obj) {
   RootedId id(cx);
   bool found;
 
+  // Compact-source realms use Chromium's ordinary function property order.
+  // Resolve the native lazy metadata before the prototype is installed; the
+  // properties and their normal attributes remain owned by the function.
+  if (obj->as<JSFunction>()
+          .realm()
+          ->creationOptions()
+          .compactNativeFunctionSource()) {
+    for (PropertyName* name :
+         {cx->names().length.get(), cx->names().name.get()}) {
+      id = NameToId(name);
+      if (!HasOwnProperty(cx, obj, id, &found)) {
+        return false;
+      }
+    }
+  }
+
   if (obj->as<JSFunction>().needsPrototypeProperty()) {
     id = NameToId(cx->names().prototype);
     if (!HasOwnProperty(cx, obj, id, &found)) {
@@ -523,7 +539,21 @@ void* JSFunction::wasmCheckedCallEntry() const {
   return codeRangeBase + codeRange->funcCheckedCallEntry();
 }
 
-static bool fun_mayResolve(const JSAtomState& names, jsid id, JSObject*) {
+static bool fun_mayResolve(const JSAtomState& names, jsid id,
+                           JSObject* maybeObj) {
+  // Compact-source functions reify their preceding intrinsic metadata while
+  // resolving any property, including symbols. Pure lookups and property-add
+  // ICs must not assume that those resolve calls have no effects. With no
+  // particular function, conservatively include either realm policy.
+  if (!maybeObj ||
+      (maybeObj->as<JSFunction>()
+           .realm()
+           ->creationOptions()
+           .compactNativeFunctionSource() &&
+       !IsInternalFunctionObject(maybeObj->as<JSFunction>()))) {
+    return true;
+  }
+
   if (!id.isAtom()) {
     return false;
   }
@@ -617,11 +647,40 @@ JSAtom* JSFunction::getAccessorNameForLazy(JSContext* cx) {
 
 static bool fun_resolve(JSContext* cx, HandleObject obj, HandleId id,
                         bool* resolvedp) {
+  RootedFunction fun(cx, &obj->as<JSFunction>());
+
+  // A lookup or definition may resolve `name` or `prototype` before an
+  // enumeration. Reify preceding intrinsic properties first, rather than
+  // repairing the order returned by Object.getOwnPropertyNames later. The
+  // resolved flags continue to prevent deleted metadata from reappearing.
+  if (fun->realm()->creationOptions().compactNativeFunctionSource() &&
+      !IsInternalFunctionObject(*fun)) {
+    RootedId metadata(cx);
+    bool found;
+    if (!id.isAtom(cx->names().length)) {
+      metadata = NameToId(cx->names().length);
+      if (!HasOwnProperty(cx, obj, metadata, &found)) {
+        return false;
+      }
+      if (!id.isAtom(cx->names().name)) {
+        metadata = NameToId(cx->names().name);
+        if (!HasOwnProperty(cx, obj, metadata, &found)) {
+          return false;
+        }
+        if (!id.isAtom(cx->names().prototype) &&
+            fun->needsPrototypeProperty()) {
+          metadata = NameToId(cx->names().prototype);
+          if (!HasOwnProperty(cx, obj, metadata, &found)) {
+            return false;
+          }
+        }
+      }
+    }
+  }
+
   if (!id.isAtom()) {
     return true;
   }
-
-  RootedFunction fun(cx, &obj->as<JSFunction>());
 
   if (id.isAtom(cx->names().prototype)) {
     if (!fun->needsPrototypeProperty()) {

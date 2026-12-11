@@ -44,6 +44,7 @@
 #include "js/friend/ErrorMessages.h"  // js::GetErrorMessage, JSMSG_*
 #include "js/LocaleSensitive.h"
 #include "js/Object.h"  // JS::GetBuiltinClass
+#include "js/Prefs.h"
 #include "js/PropertySpec.h"
 #include "js/Wrapper.h"
 #include "util/DifferentialTesting.h"
@@ -1551,6 +1552,9 @@ static bool ParseDate(JSContext* cx, DateTimeInfo::ForceUTC forceUTC,
     return false;
   }
 
+  const bool chromiumLegacyDates =
+      cx->realm()->creationOptions().compactNativeFunctionSource();
+
   if (ParseISOStyleDate(forceUTC, s, length, result)) {
     return true;
   }
@@ -1706,7 +1710,14 @@ static bool ParseDate(JSContext* cx, DateTimeInfo::ForceUTC forceUTC,
         if (!IsAsciiDigit(c)) {
           break;
         }
-        u = u * 10 + (c - '0');
+        uint32_t digit = c - '0';
+        // A wrapped date component could become a valid small day or year.
+        // Check the numeric value rather than the number of digits so leading
+        // zeroes retain their ordinary legacy parsing behavior.
+        if (chromiumLegacyDates && u > (uint32_t(INT32_MAX) - digit) / 10) {
+          return false;
+        }
+        u = u * 10 + digit;
         index++;
       }
       size_t partLength = index - partStart;
@@ -1942,6 +1953,19 @@ static bool ParseDate(JSContext* cx, DateTimeInfo::ForceUTC forceUTC,
     return false;
   }
 
+  if (chromiumLegacyDates && seenMonthName && year < 0 && mday >= 0) {
+    // A named month and one numeric component is either month/day (using
+    // Chromium's legacy default year), or month/year (defaulting the day).
+    // This covers either component order, using the parsed fields rather
+    // than recognizing particular input strings.
+    if (mday >= 1 && mday <= 31) {
+      year = 2001;
+    } else {
+      year = mday;
+      mday = 1;
+    }
+  }
+
   // Handle cases where the input is a single number. Single numbers >= 1000
   // are handled by the spec (ParseISOStyleDate), so we don't need to account
   // for that here.
@@ -2024,6 +2048,12 @@ static bool ParseDate(JSContext* cx, DateTimeInfo::ForceUTC forceUTC,
     }
   }
 
+  // Galileo: V8's legacy parser has no leap second; "23:59:60" is an invalid
+  // date there, while this parser lets it roll over into the next minute.
+  if (JS::Prefs::galileo_v8_date_parse() && sec > 59) {
+    return false;
+  }
+
   mon -= 1; /* convert month to 0-based */
   if (sec < 0) {
     sec = 0;
@@ -2033,6 +2063,12 @@ static bool ParseDate(JSContext* cx, DateTimeInfo::ForceUTC forceUTC,
   }
   if (hour < 0) {
     hour = 0;
+  }
+
+  if (chromiumLegacyDates &&
+      (hour > 24 || min > 59 || sec > 59 ||
+       (hour == 24 && (min != 0 || sec != 0 || msec != 0)))) {
+    return false;
   }
 
   double date =

@@ -759,8 +759,11 @@ bool js::ArraySetLength(JSContext* cx, Handle<ArrayObject*> arr, HandleId id,
 
     // Step 5.
     if (d != newLen) {
-      JS_ReportErrorNumberASCII(cx, GetErrorMessage, nullptr,
-                                JSMSG_BAD_ARRAY_LENGTH);
+      JS_ReportErrorNumberASCII(
+          cx, GetErrorMessage, nullptr,
+          cx->realm()->creationOptions().compactNativeFunctionSource()
+              ? JSMSG_CHROMIUM_INVALID_ARRAY_LENGTH
+              : JSMSG_BAD_ARRAY_LENGTH);
       return false;
     }
 
@@ -3176,8 +3179,11 @@ static bool array_splice_impl(JSContext* cx, unsigned argc, Value* vp,
   RootedObject arr(cx);
   if (IsArraySpecies(cx, obj)) {
     if (actualDeleteCount > UINT32_MAX) {
-      JS_ReportErrorNumberASCII(cx, GetErrorMessage, nullptr,
-                                JSMSG_BAD_ARRAY_LENGTH);
+      JS_ReportErrorNumberASCII(
+          cx, GetErrorMessage, nullptr,
+          cx->realm()->creationOptions().compactNativeFunctionSource()
+              ? JSMSG_CHROMIUM_INVALID_ARRAY_LENGTH
+              : JSMSG_BAD_ARRAY_LENGTH);
       return false;
     }
     uint32_t count = uint32_t(actualDeleteCount);
@@ -3527,8 +3533,11 @@ static bool array_toSpliced(JSContext* cx, unsigned argc, Value* vp) {
 
   // ArrayCreate, step 1.
   if (newLen > UINT32_MAX) {
-    JS_ReportErrorNumberASCII(cx, GetErrorMessage, nullptr,
-                              JSMSG_BAD_ARRAY_LENGTH);
+    JS_ReportErrorNumberASCII(
+        cx, GetErrorMessage, nullptr,
+        cx->realm()->creationOptions().compactNativeFunctionSource()
+            ? JSMSG_CHROMIUM_INVALID_ARRAY_LENGTH
+            : JSMSG_BAD_ARRAY_LENGTH);
     return false;
   }
 
@@ -3780,8 +3789,11 @@ static bool array_with(JSContext* cx, unsigned argc, Value* vp) {
 
   // ArrayCreate, step 1.
   if (len > UINT32_MAX) {
-    JS_ReportErrorNumberASCII(cx, GetErrorMessage, nullptr,
-                              JSMSG_BAD_ARRAY_LENGTH);
+    JS_ReportErrorNumberASCII(
+        cx, GetErrorMessage, nullptr,
+        cx->realm()->creationOptions().compactNativeFunctionSource()
+            ? JSMSG_CHROMIUM_INVALID_ARRAY_LENGTH
+            : JSMSG_BAD_ARRAY_LENGTH);
     return false;
   }
   uint32_t length = uint32_t(len);
@@ -4022,8 +4034,11 @@ static bool ArraySliceOrdinary(JSContext* cx, HandleObject obj, uint64_t begin,
   }
 
   if ((end - begin) > UINT32_MAX) {
-    JS_ReportErrorNumberASCII(cx, GetErrorMessage, nullptr,
-                              JSMSG_BAD_ARRAY_LENGTH);
+    JS_ReportErrorNumberASCII(
+        cx, GetErrorMessage, nullptr,
+        cx->realm()->creationOptions().compactNativeFunctionSource()
+            ? JSMSG_CHROMIUM_INVALID_ARRAY_LENGTH
+            : JSMSG_BAD_ARRAY_LENGTH);
     return false;
   }
   uint32_t count = uint32_t(end - begin);
@@ -5197,8 +5212,11 @@ static inline bool ArrayConstructorImpl(JSContext* cx, CallArgs& args,
   if (args[0].isInt32()) {
     int32_t i = args[0].toInt32();
     if (i < 0) {
-      JS_ReportErrorNumberASCII(cx, GetErrorMessage, nullptr,
-                                JSMSG_BAD_ARRAY_LENGTH);
+      JS_ReportErrorNumberASCII(
+          cx, GetErrorMessage, nullptr,
+          cx->realm()->creationOptions().compactNativeFunctionSource()
+              ? JSMSG_CHROMIUM_INVALID_ARRAY_LENGTH
+              : JSMSG_BAD_ARRAY_LENGTH);
       return false;
     }
     length = uint32_t(i);
@@ -5206,8 +5224,11 @@ static inline bool ArrayConstructorImpl(JSContext* cx, CallArgs& args,
     double d = args[0].toDouble();
     length = ToUint32(d);
     if (d != double(length)) {
-      JS_ReportErrorNumberASCII(cx, GetErrorMessage, nullptr,
-                                JSMSG_BAD_ARRAY_LENGTH);
+      JS_ReportErrorNumberASCII(
+          cx, GetErrorMessage, nullptr,
+          cx->realm()->creationOptions().compactNativeFunctionSource()
+              ? JSMSG_CHROMIUM_INVALID_ARRAY_LENGTH
+              : JSMSG_BAD_ARRAY_LENGTH);
       return false;
     }
   }
@@ -5250,8 +5271,11 @@ ArrayObject* js::ArrayConstructorOneArg(JSContext* cx,
   }
 
   if (lengthInt < 0) {
-    JS_ReportErrorNumberASCII(cx, GetErrorMessage, nullptr,
-                              JSMSG_BAD_ARRAY_LENGTH);
+    JS_ReportErrorNumberASCII(
+        cx, GetErrorMessage, nullptr,
+        cx->realm()->creationOptions().compactNativeFunctionSource()
+            ? JSMSG_CHROMIUM_INVALID_ARRAY_LENGTH
+            : JSMSG_BAD_ARRAY_LENGTH);
     return nullptr;
   }
 
@@ -5661,8 +5685,11 @@ JS_PUBLIC_API bool JS::GetArrayLength(JSContext* cx, Handle<JSObject*> obj,
   }
 
   if (len > UINT32_MAX) {
-    JS_ReportErrorNumberASCII(cx, GetErrorMessage, nullptr,
-                              JSMSG_BAD_ARRAY_LENGTH);
+    JS_ReportErrorNumberASCII(
+        cx, GetErrorMessage, nullptr,
+        cx->realm()->creationOptions().compactNativeFunctionSource()
+            ? JSMSG_CHROMIUM_INVALID_ARRAY_LENGTH
+            : JSMSG_BAD_ARRAY_LENGTH);
     return false;
   }
 

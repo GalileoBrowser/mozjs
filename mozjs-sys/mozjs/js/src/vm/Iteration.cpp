@@ -658,6 +658,7 @@ bool PropertyEnumerator::snapshot(JSContext* cx) {
       if (!enumerateNativeProperties(cx, checkForDuplicates)) {
         return false;
       }
+
     } else if (obj_->is<ProxyObject>()) {
       markIndicesUnsupported();
       if (checkForDuplicates) {
@@ -1945,10 +1946,10 @@ void js::AssertDenseElementsNotIterated(NativeObject* obj) {
 static const JSFunctionSpec iterator_static_methods[] = {
     JS_SELF_HOSTED_FN("from", "IteratorFrom", 1, 0),
     JS_SELF_HOSTED_FN("concat", "IteratorConcat", 0, 0),
-#ifdef NIGHTLY_BUILD
-    JS_SELF_HOSTED_FN("range", "IteratorRange", 3, 0),
     JS_SELF_HOSTED_FN("zip", "IteratorZip", 1, 0),
     JS_SELF_HOSTED_FN("zipKeyed", "IteratorZipKeyed", 1, 0),
+#ifdef NIGHTLY_BUILD
+    JS_SELF_HOSTED_FN("range", "IteratorRange", 3, 0),
 #endif
     JS_FS_END,
 };
@@ -1967,6 +1968,8 @@ static const JSFunctionSpec iterator_methods[] = {
     JS_SELF_HOSTED_FN("some", "IteratorSome", 1, 0),
     JS_SELF_HOSTED_FN("every", "IteratorEvery", 1, 0),
     JS_SELF_HOSTED_FN("find", "IteratorFind", 1, 0),
+    JS_SELF_HOSTED_FN("includes", "IteratorIncludes", 1, 0),
+    JS_SELF_HOSTED_FN("join", "IteratorJoin", 1, 0),
     JS_SELF_HOSTED_SYM_FN(iterator, "IteratorIdentity", 0, 0),
 #ifdef ENABLE_EXPLICIT_RESOURCE_MANAGEMENT
     JS_SELF_HOSTED_SYM_FN(dispose, "IteratorDispose", 0, 0),

@@ -154,6 +154,39 @@ JS_PUBLIC_API JSObject* JS::CompileJsonModule(
   return CompileJsonModule(cx, options, source);
 }
 
+JS_PUBLIC_API JSObject* JS::CreateTextModule(JSContext* cx,
+                                             Handle<JSString*> text) {
+  MOZ_ASSERT(!cx->zone()->isAtomsZone());
+  AssertHeapIsIdle();
+  CHECK_THREAD(cx);
+  cx->check(text);
+
+  Rooted<ExportNameVector> exportNames(cx);
+  if (!exportNames.append(cx->names().default_)) {
+    ReportOutOfMemory(cx);
+    return nullptr;
+  }
+
+  Rooted<ModuleObject*> moduleObject(
+      cx, ModuleObject::createSynthetic(cx, &exportNames));
+  if (!moduleObject) {
+    return nullptr;
+  }
+
+  RootedVector<Value> exportValues(cx);
+  if (!exportValues.append(StringValue(text))) {
+    ReportOutOfMemory(cx);
+    return nullptr;
+  }
+
+  if (!ModuleObject::createSyntheticEnvironment(cx, moduleObject,
+                                                exportValues)) {
+    return nullptr;
+  }
+
+  return moduleObject;
+}
+
 JS_PUBLIC_API JSObject* JS::CompileJsonModule(
     JSContext* cx, const ReadOnlyCompileOptions& options,
     SourceText<char16_t>& srcBuf) {

@@ -52,6 +52,21 @@ enum class JSONToken {
 
 enum class JSONStringType { PropertyName, LiteralValue };
 
+// The grammar condition is retained separately from Gecko's diagnostic text.
+// Native error policies can then use the original source and precise offset,
+// without parsing or recognizing a previously formatted exception message.
+enum class JSONErrorKind {
+  Generic,
+  UnexpectedEnd,
+  ExpectedPropertyOrClose,
+  ExpectedQuotedProperty,
+  ExpectedColon,
+  ExpectedObjectSeparator,
+  ExpectedArraySeparator,
+  UnexpectedToken,
+  TrailingContent
+};
+
 template <typename CharT, typename ParserT>
 class MOZ_STACK_CLASS JSONTokenizer {
  public:
@@ -96,6 +111,11 @@ class MOZ_STACK_CLASS JSONTokenizer {
 
   void getTextPosition(uint32_t* column, uint32_t* line);
 
+  size_t offset() const { return current - begin; }
+  mozilla::Span<const CharT> input() const {
+    return mozilla::Span<const CharT>(begin.get(), end.get());
+  }
+
   bool consumeTrailingWhitespaces();
 
   JSONToken advance();
@@ -129,7 +149,7 @@ class MOZ_STACK_CLASS JSONTokenizer {
 
   JSONToken readNumber();
 
-  void error(const char* msg);
+  void error(const char* msg, JSONErrorKind kind = JSONErrorKind::Generic);
 
  protected:
   inline mozilla::Span<const CharT> getSource() const {
@@ -563,7 +583,7 @@ class MOZ_STACK_CLASS JSONPerHandlerParser {
 
   void outOfMemory();
 
-  void error(const char* msg);
+  void error(const char* msg, JSONErrorKind kind = JSONErrorKind::Generic);
 };
 
 template <typename CharT>

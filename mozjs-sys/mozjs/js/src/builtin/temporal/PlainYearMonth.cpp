@@ -489,126 +489,73 @@ static bool AddDurationToYearMonth(JSContext* cx, TemporalAddDuration operation,
   Rooted<PlainYearMonth> yearMonth(
       cx, &args.thisv().toObject().as<PlainYearMonthObject>());
 
-  // Step 1.
+  // Steps 1-3.
   Duration duration;
   if (!ToTemporalDuration(cx, args.get(0), &duration)) {
     return false;
   }
-
-  // Step 2.
   if (operation == TemporalAddDuration::Subtract) {
     duration = duration.negate();
   }
+  auto internalDuration = ToInternalDurationRecord(duration);
 
-  // Steps 3-4.
+  // Steps 4-5. Read options before validating the duration's units.
   auto overflow = TemporalOverflow::Constrain;
   if (args.hasDefined(1)) {
-    // Step 3.
     Rooted<JSObject*> options(
         cx, RequireObjectArg(cx, "options", ToName(operation), args[1]));
-    if (!options) {
-      return false;
-    }
-
-    // Step 4.
-    if (!GetTemporalOverflowOption(cx, options, &overflow)) {
+    if (!options || !GetTemporalOverflowOption(cx, options, &overflow)) {
       return false;
     }
   }
 
-  // Step 5.
-  int32_t sign = DurationSign(duration);
+  // Steps 6-7. A year-month has no week, day, or time component.
+  auto durationToAdd = internalDuration.date;
+  if (durationToAdd.weeks != 0 || durationToAdd.days != 0 ||
+      internalDuration.time != TimeDuration{}) {
+    JS_ReportErrorNumberASCII(cx, GetErrorMessage, nullptr,
+                             JSMSG_TEMPORAL_YEAR_MONTH_DURATION_UNITS);
+    return false;
+  }
 
-  // Step 6.
+  // Steps 8-11. Both addition and subtraction use the first calendar day.
   auto calendar = yearMonth.calendar();
-
-  // Step 7.
   Rooted<CalendarFields> fields(cx);
   if (!ISODateToFields(cx, yearMonth, &fields)) {
     return false;
   }
-
-  // Step 8.
   MOZ_ASSERT(!fields.has(CalendarField::Day));
   fields.setDay(1);
-
-  // Step 9.
-  Rooted<PlainDate> intermediateDate(cx);
+  Rooted<PlainDate> date(cx);
   if (!CalendarDateFromFields(cx, calendar, fields, TemporalOverflow::Constrain,
-                              &intermediateDate)) {
+                             &date)) {
     return false;
   }
 
-  // Steps 10-11.
-  ISODate date;
-  if (sign < 0) {
-    // |intermediateDate| is initialized to the first day of |yearMonth|'s
-    // month. Compute the last day of |yearMonth|'s month by first adding one
-    // month and then subtracting one day.
-    //
-    // This is roughly equivalent to these calls:
-    //
-    // js> var ym = new Temporal.PlainYearMonth(2023, 1);
-    // js> ym.toPlainDate({day: 1}).add({months: 1}).subtract({days: 1}).day
-    // 31
-    //
-    // For many calendars this is equivalent to `ym.daysInMonth`, except when
-    // some days are skipped, for example consider the Julian-to-Gregorian
-    // calendar transition.
-
-    // Step 10.a.
-    auto oneMonthDuration = DateDuration{0, 1};
-
-    // Step 10.b.
-    ISODate nextMonth;
-    if (!CalendarDateAdd(cx, calendar, intermediateDate, oneMonthDuration,
-                         TemporalOverflow::Constrain, &nextMonth)) {
-      return false;
-    }
-
-    // Step 10.c.
-    date = BalanceISODate(nextMonth, -1);
-
-    // Step 10.d.
-    MOZ_ASSERT(ISODateWithinLimits(date));
-  } else {
-    // Step 11.a.
-    date = intermediateDate;
-  }
-
-  // Steps 12.
-  auto durationToAdd = ToDateDurationRecordWithoutTime(duration);
-
-  // Step 13.
+  // Step 12.
   ISODate addedDate;
-  if (!CalendarDateAdd(cx, calendar, date, durationToAdd, overflow,
-                       &addedDate)) {
+  if (!CalendarDateAdd(cx, calendar, date, durationToAdd, overflow, &addedDate)) {
     return false;
   }
   MOZ_ASSERT(ISODateWithinLimits(addedDate));
 
-  Rooted<PlainYearMonth> addedYearMonth(cx,
-                                        PlainYearMonth{addedDate, calendar});
-
-  // Step 14.
+  // Steps 13-14.
+  Rooted<PlainYearMonth> addedYearMonth(cx, PlainYearMonth{addedDate, calendar});
   Rooted<CalendarFields> addedDateFields(cx);
   if (!ISODateToFields(cx, addedYearMonth, &addedDateFields)) {
     return false;
   }
-
-  // Step 15.
   Rooted<PlainYearMonth> result(cx);
   if (!CalendarYearMonthFromFields(cx, calendar, addedDateFields, overflow,
-                                   &result)) {
+                                  &result)) {
     return false;
   }
 
-  // Step 16.
+  // Step 15.
   auto* obj = CreateTemporalYearMonth(cx, result);
   if (!obj) {
     return false;
   }
-
   args.rval().setObject(*obj);
   return true;
 }

@@ -229,6 +229,15 @@ static bool GetModuleType(JSContext* cx,
         return true;
       }
 
+      JSLinearString* value = importAttribute.value()->ensureLinear(cx);
+      if (!value) {
+        return false;
+      }
+      if (js::StringEqualsLiteral(value, "text")) {
+        moduleType = JS::ModuleType::Text;
+        return true;
+      }
+
       moduleType = JS::ModuleType::Unknown;
       return true;
     }
@@ -2508,6 +2517,17 @@ JSObject* js::StartDynamicModuleImport(JSContext* cx, HandleScript script,
 
   Rooted<JSAtom*> specifierAtom(cx, AtomizeString(cx, specifier));
   if (!specifierAtom) {
+    if (!RejectPromiseWithPendingError(cx, promise)) {
+      return nullptr;
+    }
+    return promise;
+  }
+
+  // `import.source(specifier)`: JavaScript modules have no source phase
+  // representation, so the import rejects with a SyntaxError.
+  if (optionsArg.isMagic(JS_UNINITIALIZED_LEXICAL)) {
+    JS_ReportErrorNumberASCII(cx, GetErrorMessage, nullptr,
+                              JSMSG_SOURCE_PHASE_IMPORT_UNAVAILABLE);
     if (!RejectPromiseWithPendingError(cx, promise)) {
       return nullptr;
     }

@@ -12608,7 +12608,8 @@ GeneralParser<ParseHandler, Unit>::importExpr(YieldHandling yieldHandling,
   MOZ_ASSERT(anyChars.isCurrentTokenType(TokenKind::Import));
 
   NullaryNodeType importHolder;
-  MOZ_TRY_VAR(importHolder, handler_.newPosHolder(pos()));
+  TokenPos importPos = pos();
+  MOZ_TRY_VAR(importHolder, handler_.newPosHolder(importPos));
 
   TokenKind next;
   if (!tokenStream.getToken(&next)) {
@@ -12619,6 +12620,50 @@ GeneralParser<ParseHandler, Unit>::importExpr(YieldHandling yieldHandling,
     if (!tokenStream.getToken(&next)) {
       return errorResult();
     }
+
+    // Source phase imports: `import.source(specifier)`. JavaScript modules have
+    // no source representation, so the call evaluates the specifier and then
+    // rejects with a SyntaxError (see StartDynamicModuleImport).
+    if (next == TokenKind::Name &&
+        anyChars.currentName() == TaggedParserAtomIndex::WellKnown::source() &&
+        allowCallSyntax) {
+      if (!tokenStream.getToken(&next)) {
+        return errorResult();
+      }
+      if (next != TokenKind::LeftParen) {
+        error(JSMSG_UNEXPECTED_TOKEN, "(", TokenKindToDesc(next));
+        return errorResult();
+      }
+
+      Node arg;
+      MOZ_TRY_VAR(arg, assignExpr(InAllowed, yieldHandling, TripledotProhibited));
+
+      if (!tokenStream.peekToken(&next, TokenStream::SlashIsRegExp)) {
+        return errorResult();
+      }
+      if (next == TokenKind::Comma) {
+        tokenStream.consumeKnownToken(TokenKind::Comma,
+                                      TokenStream::SlashIsRegExp);
+      }
+      if (!mustMatchToken(TokenKind::RightParen, JSMSG_PAREN_AFTER_ARGS)) {
+        return errorResult();
+      }
+
+      Node optionalArg;
+      MOZ_TRY_VAR(optionalArg,
+                  handler_.newPosHolder(TokenPos(pos().end, pos().end)));
+
+      Node spec;
+      MOZ_TRY_VAR(spec, handler_.newCallImportSpec(arg, optionalArg));
+
+      // A raw-undefined holder in place of the `import` position marks the
+      // source phase for the bytecode emitter.
+      RawUndefinedLiteralType sourcePhaseHolder;
+      MOZ_TRY_VAR(sourcePhaseHolder,
+                  handler_.newRawUndefinedLiteral(importPos));
+      return handler_.newCallImport(sourcePhaseHolder, spec);
+    }
+
     if (next != TokenKind::Meta) {
       error(JSMSG_UNEXPECTED_TOKEN, "meta", TokenKindToDesc(next));
       return errorResult();

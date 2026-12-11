@@ -49,6 +49,7 @@
 #include "vm/StringType.h"  // JSString, JSAtom, JSLinearString, NewStringCopyN, NameToId
 
 #include "vm/JSAtomUtils-inl.h"  // AtomToId
+#include <type_traits>           // std::is_same_v
 
 using namespace js;
 
@@ -99,7 +100,7 @@ JSONToken JSONTokenizer<CharT, ParserT>::advance() {
     current++;
   }
   if (current >= end) {
-    error("unexpected end of data");
+    error("unexpected end of data", JSONErrorKind::UnexpectedEnd);
     return token(JSONToken::Error);
   }
 
@@ -180,7 +181,7 @@ JSONToken JSONTokenizer<CharT, ParserT>::advance() {
       return token(JSONToken::Colon);
 
     default:
-      error("unexpected character");
+      error("unexpected character", JSONErrorKind::UnexpectedToken);
       return token(JSONToken::Error);
   }
 }
@@ -193,7 +194,8 @@ JSONToken JSONTokenizer<CharT, ParserT>::advancePropertyName() {
     current++;
   }
   if (current >= end) {
-    error("end of data when property name was expected");
+    error("end of data when property name was expected",
+          JSONErrorKind::ExpectedQuotedProperty);
     return token(JSONToken::Error);
   }
 
@@ -201,7 +203,8 @@ JSONToken JSONTokenizer<CharT, ParserT>::advancePropertyName() {
     return readString<JSONStringType::PropertyName>();
   }
 
-  error("expected double-quoted property name");
+  error("expected double-quoted property name",
+        JSONErrorKind::ExpectedQuotedProperty);
   return token(JSONToken::Error);
 }
 
@@ -213,7 +216,8 @@ JSONToken JSONTokenizer<CharT, ParserT>::advancePropertyColon() {
     current++;
   }
   if (current >= end) {
-    error("end of data after property name when ':' was expected");
+    error("end of data after property name when ':' was expected",
+          JSONErrorKind::ExpectedColon);
     return token(JSONToken::Error);
   }
 
@@ -222,7 +226,8 @@ JSONToken JSONTokenizer<CharT, ParserT>::advancePropertyColon() {
     return token(JSONToken::Colon);
   }
 
-  error("expected ':' after property name in object");
+  error("expected ':' after property name in object",
+        JSONErrorKind::ExpectedColon);
   return token(JSONToken::Error);
 }
 
@@ -251,7 +256,8 @@ JSONToken JSONTokenizer<CharT, ParserT>::advanceAfterProperty() {
     current++;
   }
   if (current >= end) {
-    error("end of data after property value in object");
+    error("end of data after property value in object",
+          JSONErrorKind::ExpectedObjectSeparator);
     return token(JSONToken::Error);
   }
 
@@ -265,7 +271,8 @@ JSONToken JSONTokenizer<CharT, ParserT>::advanceAfterProperty() {
     return token(JSONToken::ObjectClose);
   }
 
-  error("expected ',' or '}' after property value in object");
+  error("expected ',' or '}' after property value in object",
+        JSONErrorKind::ExpectedObjectSeparator);
   return token(JSONToken::Error);
 }
 
@@ -277,7 +284,8 @@ JSONToken JSONTokenizer<CharT, ParserT>::advanceAfterObjectOpen() {
     current++;
   }
   if (current >= end) {
-    error("end of data while reading object contents");
+    error("end of data while reading object contents",
+          JSONErrorKind::ExpectedPropertyOrClose);
     return token(JSONToken::Error);
   }
 
@@ -290,7 +298,8 @@ JSONToken JSONTokenizer<CharT, ParserT>::advanceAfterObjectOpen() {
     return token(JSONToken::ObjectClose);
   }
 
-  error("expected property name or '}'");
+  error("expected property name or '}'",
+        JSONErrorKind::ExpectedPropertyOrClose);
   return token(JSONToken::Error);
 }
 
@@ -302,7 +311,8 @@ JSONToken JSONTokenizer<CharT, ParserT>::advanceAfterArrayElement() {
     current++;
   }
   if (current >= end) {
-    error("end of data when ',' or ']' was expected");
+    error("end of data when ',' or ']' was expected",
+          JSONErrorKind::ExpectedArraySeparator);
     return token(JSONToken::Error);
   }
 
@@ -316,7 +326,8 @@ JSONToken JSONTokenizer<CharT, ParserT>::advanceAfterArrayElement() {
     return token(JSONToken::ArrayClose);
   }
 
-  error("expected ',' or ']' after array element");
+  error("expected ',' or ']' after array element",
+        JSONErrorKind::ExpectedArraySeparator);
   return token(JSONToken::Error);
 }
 
@@ -592,8 +603,8 @@ JSONToken JSONTokenizer<CharT, ParserT>::readNumber() {
 }
 
 template <typename CharT, typename ParserT>
-void JSONTokenizer<CharT, ParserT>::error(const char* msg) {
-  parser->error(msg);
+void JSONTokenizer<CharT, ParserT>::error(const char* msg, JSONErrorKind kind) {
+  parser->error(msg, kind);
 }
 
 static void ReportJSONSyntaxError(FrontendContext* fc, ErrorMetadata&& metadata,
@@ -935,7 +946,8 @@ bool JSONPerHandlerParser<CharT, HandlerT>::parseImpl(TempValueT& value,
           return false;
         }
         if (token != JSONToken::Error) {
-          error("property names must be double-quoted strings");
+          error("property names must be double-quoted strings",
+                JSONErrorKind::ExpectedQuotedProperty);
         }
         return handler.errorReturn();
 
@@ -1018,7 +1030,7 @@ bool JSONPerHandlerParser<CharT, HandlerT>::parseImpl(TempValueT& value,
             // Move the current pointer backwards so that the position
             // reported in the error message is correct.
             tokenizer.unget();
-            error("unexpected character");
+            error("unexpected character", JSONErrorKind::UnexpectedToken);
             return handler.errorReturn();
 
           case JSONToken::OOM:
@@ -1037,7 +1049,8 @@ bool JSONPerHandlerParser<CharT, HandlerT>::parseImpl(TempValueT& value,
   }
 
   if (!tokenizer.consumeTrailingWhitespaces()) {
-    error("unexpected non-whitespace character after JSON data");
+    error("unexpected non-whitespace character after JSON data",
+          JSONErrorKind::TrailingContent);
     return handler.errorReturn();
   }
 
@@ -1053,14 +1066,114 @@ void JSONPerHandlerParser<CharT, HandlerT>::outOfMemory() {
   ReportOutOfMemory(handler.context());
 }
 
+// Construct native parser diagnostics directly from grammar state and input.
+// JSON.parse's source is already a string; this never re-evaluates a caller's
+// coercion hooks, reviver, or any property on the input.
+template <typename CharT>
+static bool ReportChromiumJSONError(JSContext* cx, JSONErrorKind kind,
+                                    mozilla::Span<const CharT> input,
+                                    size_t offset, uint32_t line,
+                                    uint32_t column) {
+  if (!cx->realm()->creationOptions().compactNativeFunctionSource() ||
+      kind == JSONErrorKind::Generic) {
+    return false;
+  }
+
+  if (kind == JSONErrorKind::UnexpectedEnd) {
+    JS_ReportErrorNumberASCII(cx, GetErrorMessage, nullptr,
+                              JSMSG_CHROMIUM_JSON_END);
+    return true;
+  }
+
+  char positionString[sizeof("18446744073709551615")];
+  SprintfLiteral(positionString, "%zu", offset);
+  char lineString[sizeof("4294967295")];
+  SprintfLiteral(lineString, "%" PRIu32, line);
+  char columnString[sizeof("4294967295")];
+  SprintfLiteral(columnString, "%" PRIu32, column);
+
+  unsigned errorNumber;
+  switch (kind) {
+    case JSONErrorKind::ExpectedPropertyOrClose:
+      errorNumber = JSMSG_CHROMIUM_JSON_PROPERTY_OR_CLOSE;
+      break;
+    case JSONErrorKind::ExpectedQuotedProperty:
+      errorNumber = JSMSG_CHROMIUM_JSON_QUOTED_PROPERTY;
+      break;
+    case JSONErrorKind::ExpectedColon:
+      errorNumber = JSMSG_CHROMIUM_JSON_COLON;
+      break;
+    case JSONErrorKind::ExpectedObjectSeparator:
+      errorNumber = JSMSG_CHROMIUM_JSON_OBJECT_SEPARATOR;
+      break;
+    case JSONErrorKind::ExpectedArraySeparator:
+      errorNumber = JSMSG_CHROMIUM_JSON_ARRAY_SEPARATOR;
+      break;
+    case JSONErrorKind::TrailingContent:
+      errorNumber = JSMSG_CHROMIUM_JSON_TRAILING;
+      break;
+    case JSONErrorKind::UnexpectedToken: {
+      MOZ_ASSERT(offset < input.size());
+      RootedString token(cx,
+                         NewStringCopyN<CanGC>(cx, input.data() + offset, 1));
+      if (!token) {
+        return true;
+      }
+      UniqueChars tokenBytes = StringToNewUTF8CharsZ(cx, *token);
+      if (!tokenBytes) {
+        return true;
+      }
+      const bool longInput = input.size() > 20;
+      const bool prefix = longInput && offset >= 10;
+      const size_t start = prefix ? offset - 10 : 0;
+      const size_t end =
+          longInput && offset + 10 < input.size() ? offset + 10 : input.size();
+      const bool suffix = end < input.size();
+      JSStringBuilder preview(cx);
+      if ((prefix && !preview.append("...")) || !preview.append('"') ||
+          !preview.append(input.data() + start, input.data() + end) ||
+          !preview.append('"') || (suffix && !preview.append("..."))) {
+        return true;
+      }
+      RootedString source(cx, preview.finishString());
+      if (!source) {
+        return true;
+      }
+      UniqueChars sourceBytes = StringToNewUTF8CharsZ(cx, *source);
+      if (!sourceBytes) {
+        return true;
+      }
+      JS_ReportErrorNumberUTF8(cx, GetErrorMessage, nullptr,
+                               JSMSG_CHROMIUM_JSON_TOKEN, tokenBytes.get(),
+                               sourceBytes.get());
+      return true;
+    }
+    default:
+      return false;
+  }
+  JS_ReportErrorNumberASCII(cx, GetErrorMessage, nullptr, errorNumber,
+                            positionString, lineString, columnString);
+  return true;
+}
+
 template <typename CharT, typename HandlerT>
-void JSONPerHandlerParser<CharT, HandlerT>::error(const char* msg) {
+void JSONPerHandlerParser<CharT, HandlerT>::error(const char* msg,
+                                                  JSONErrorKind kind) {
   if (handler.ignoreError()) {
     return;
   }
 
   uint32_t column = 1, line = 1;
   tokenizer.getTextPosition(&column, &line);
+
+  if constexpr (std::is_same_v<HandlerT, JSONFullParseHandler<CharT>> ||
+                std::is_same_v<HandlerT, JSONReviveHandler<CharT>>) {
+    if (!handler.reportLineNumbersFromParsedData &&
+        ReportChromiumJSONError(handler.context(), kind, tokenizer.input(),
+                                tokenizer.offset(), line, column)) {
+      return;
+    }
+  }
 
   handler.reportError(msg, line, column);
 }

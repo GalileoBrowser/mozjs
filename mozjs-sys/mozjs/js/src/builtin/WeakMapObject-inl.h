@@ -95,34 +95,21 @@ static MOZ_ALWAYS_INLINE bool CanBeHeldWeakly(JSContext* cx,
     return true;
   }
 
-#ifdef NIGHTLY_BUILD
-  bool symbolsAsWeakMapKeysEnabled =
-      JS::Prefs::experimental_symbols_as_weakmap_keys();
-
   // 2. If v is a Symbol and KeyForSymbol(v) is undefined, return true.
-  if (symbolsAsWeakMapKeysEnabled && value.isSymbol() &&
+  // Collection keys use the existing GC-aware ValueValueWeakMap; registered
+  // symbols remain ineligible because their identity is held by the registry.
+  if (value.isSymbol() &&
       value.toSymbol()->code() != JS::SymbolCode::InSymbolRegistry) {
     return true;
   }
-#endif
 
   // 3. Return false.
   return false;
 }
 
 static unsigned GetErrorNumber(bool isWeakMap) {
-#ifdef NIGHTLY_BUILD
-  bool symbolsAsWeakMapKeysEnabled =
-      JS::Prefs::experimental_symbols_as_weakmap_keys();
-
-  if (symbolsAsWeakMapKeysEnabled) {
-    return isWeakMap ? JSMSG_WEAKMAP_KEY_CANT_BE_HELD_WEAKLY
-                     : JSMSG_WEAKSET_VAL_CANT_BE_HELD_WEAKLY;
-  }
-#endif
-
-  return isWeakMap ? JSMSG_WEAKMAP_KEY_MUST_BE_AN_OBJECT
-                   : JSMSG_WEAKSET_VAL_MUST_BE_AN_OBJECT;
+  return isWeakMap ? JSMSG_WEAKMAP_KEY_CANT_BE_HELD_WEAKLY
+                   : JSMSG_WEAKSET_VAL_CANT_BE_HELD_WEAKLY;
 }
 
 }  // namespace js

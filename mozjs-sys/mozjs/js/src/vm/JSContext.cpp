@@ -69,6 +69,7 @@
 
 #include "vm/Compartment-inl.h"
 #include "vm/Stack-inl.h"
+#include "vm/SymbolType.h"  // SymbolDescriptiveString
 
 using namespace js;
 
@@ -613,6 +614,44 @@ void js::ReportIsNullOrUndefinedForPropertyAccess(JSContext* cx, HandleValue v,
                                                   int vIndex, HandleId key) {
   MOZ_ASSERT(v.isNullOrUndefined());
 
+  if (cx->realm()->creationOptions().compactNativeFunctionSource()) {
+    if (key.isSymbol() && key.toSymbol() == cx->wellKnownSymbols().get(
+                                                JS::SymbolCode::iterator)) {
+      // Iterator acquisition is emitted as GetElem, Swap, CallIter. This
+      // native operation context distinguishes destructuring/for-of from an
+      // authored read of the very same Symbol.iterator property.
+      jsbytecode* pc = nullptr;
+      JSScript* script = cx->currentScript(&pc);
+      const bool iteratorAcquisition =
+          script && pc && script->containsPC(pc + 2) &&
+          JSOp(*pc) == JSOp::GetElem && JSOp(pc[1]) == JSOp::Swap &&
+          (JSOp(pc[2]) == JSOp::CallIter ||
+           JSOp(pc[2]) == JSOp::CallContentIter);
+      JS_ReportErrorNumberASCII(
+          cx, GetErrorMessage, nullptr,
+          iteratorAcquisition ? JSMSG_CHROMIUM_NOT_ITERABLE
+                              : JSMSG_CHROMIUM_NULL_ITERATOR,
+          iteratorAcquisition ? NullOrUndefinedToCharZ(v)
+                              : (v.isNull() ? "object null" : "undefined"));
+      return;
+    }
+    RootedValue keyValue(cx, IdToValue(key));
+    if (keyValue.isSymbol() &&
+        !SymbolDescriptiveString(cx, keyValue.toSymbol(), &keyValue)) {
+      return;
+    }
+    RootedString keyString(cx, ToString<CanGC>(cx, keyValue));
+    if (!keyString) {
+      return;
+    }
+    if (UniqueChars keyBytes = StringToNewUTF8CharsZ(cx, *keyString)) {
+      JS_ReportErrorNumberUTF8(cx, GetErrorMessage, nullptr,
+                               JSMSG_CHROMIUM_NULL_PROPERTY,
+                               NullOrUndefinedToCharZ(v), keyBytes.get());
+    }
+    return;
+  }
+
   if (!JS::Prefs::property_error_message_fix()) {
     ReportIsNullOrUndefinedForPropertyAccess(cx, v, vIndex);
     return;
@@ -657,6 +696,63 @@ bool js::ReportValueError(JSContext* cx, const unsigned errorNumber,
                           const char* arg1, const char* arg2) {
   MOZ_ASSERT(js_ErrorFormatString[errorNumber].argCount >= 1);
   MOZ_ASSERT(js_ErrorFormatString[errorNumber].argCount <= 3);
+  if (errorNumber == JSMSG_NOT_CONSTRUCTOR &&
+      cx->realm()->creationOptions().compactNativeFunctionSource() &&
+      (v.isPrimitive() || (v.isObject() && v.toObject().isCallable()))) {
+    jsbytecode* pc = nullptr;
+    RootedScript script(cx, cx->currentScript(&pc));
+    if (script && pc && script->function() &&
+        (JSOp(*pc) == JSOp::SuperCall || JSOp(*pc) == JSOp::SpreadSuperCall)) {
+      RootedValue value(cx, v);
+      // The constructor parent of `class extends null` is Function.prototype,
+      // a callable which cannot construct. Chromium reports nonconstructible
+      // callable superclass values with its null diagnostic spelling.
+      if (value.isObject()) {
+        value.setNull();
+      }
+      if (value.isSymbol() &&
+          !SymbolDescriptiveString(cx, value.toSymbol(), &value)) {
+        return false;
+      }
+      RootedString valueString(cx, ToString<CanGC>(cx, value));
+      if (!valueString) {
+        return false;
+      }
+      UniqueChars valueBytes = StringToNewUTF8CharsZ(cx, *valueString);
+      if (!valueBytes) {
+        return false;
+      }
+      Rooted<JSAtom*> name(cx,
+                           script->function()->fullExplicitOrInferredName());
+      UniqueChars nameBytes;
+      if (name && name->length()) {
+        nameBytes = StringToNewUTF8CharsZ(cx, *name);
+        if (!nameBytes) {
+          return false;
+        }
+      }
+      JS_ReportErrorNumberUTF8(
+          cx, GetErrorMessage, nullptr, JSMSG_CHROMIUM_SUPER_CONSTRUCTOR,
+          valueBytes.get(), nameBytes ? nameBytes.get() : "anonymous class");
+      return false;
+    }
+  }
+
+  if (errorNumber == JSMSG_NOT_CONSTRUCTOR &&
+      cx->realm()->creationOptions().compactNativeFunctionSource() &&
+      v.isObject() && v.toObject().is<JSFunction>()) {
+    JSFunction& function = v.toObject().as<JSFunction>();
+    jsbytecode* pc = nullptr;
+    JSScript* script = cx->currentScript(&pc);
+    if (function.isArrow() && !function.fullExplicitOrInferredName() &&
+        script && pc &&
+        (JSOp(*pc) == JSOp::New || JSOp(*pc) == JSOp::SpreadNew)) {
+      JS_ReportErrorNumberASCII(cx, GetErrorMessage, nullptr,
+                                JSMSG_CHROMIUM_INTERMEDIATE_CONSTRUCTOR);
+      return false;
+    }
+  }
+
   UniqueChars bytes = DecompileValueGenerator(cx, spindex, v, fallback);
   if (!bytes) {
     return false;

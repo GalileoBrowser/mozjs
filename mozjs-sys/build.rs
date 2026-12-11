@@ -51,8 +51,11 @@ const SM_TARGET_ENV_VARS: &'static [&'static str] = &[
 
 const EXTRA_FILES: &'static [&'static str] = &["makefile.cargo", "src/glue.rs", "src/jsglue.cpp"];
 
-const GALILEO_GLUE_ABI_SYMBOL: &str = "GalileoMozjsGlueAbi_140_12_35";
-const GALILEO_GLUE_RELEASE_TAG: &str = "galileo-mozjs-glue-abi-140.12.35";
+// Union of the security branch (structured-clone and string wipes, ABI 140.12.35) and main's native profile
+// behavior (profile semantics 20261206.5). Neither side's prebuilt archive contains both, so this revision has its
+// own marker and builds from source until an archive with this marker is published.
+const GALILEO_GLUE_ABI_SYMBOL: &str = "GalileoMozjsSecurityMainMerge_20261211_1";
+const GALILEO_GLUE_RELEASE_TAG: &str = "galileo-mozjs-security-main-merge-20261211.1";
 
 /// The version of moztools we expect.
 #[cfg(windows)]

@@ -232,10 +232,19 @@ inline bool SetNameOperation(JSContext* cx, JSScript* script, jsbytecode* pc,
   ObjectOpResult result;
   RootedId id(cx, NameToId(name));
   RootedValue receiver(cx, ObjectValue(*env));
-  if (strict && env->is<WithEnvironmentObject>() &&
-      env->as<WithEnvironmentObject>().isGlobalObjectEnvironment()) {
+  // Object Environment Record SetMutableBinding: in strict mode, throw a
+  // ReferenceError if the binding object no longer has the property (e.g. it
+  // was deleted after the reference was resolved).
+  if (strict && env->is<WithEnvironmentObject>()) {
+    // Query the binding object directly: SetMutableBinding doesn't consult
+    // @@unscopables. The global object environment keeps querying the
+    // environment itself.
+    auto& withEnv = env->as<WithEnvironmentObject>();
+    RootedObject bindingObj(cx, withEnv.isGlobalObjectEnvironment()
+                                    ? env.get()
+                                    : &withEnv.object());
     bool found;
-    if (!HasProperty(cx, env, id, &found)) {
+    if (!HasProperty(cx, bindingObj, id, &found)) {
       return false;
     }
     if (!found) {

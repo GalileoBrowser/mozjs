@@ -213,6 +213,7 @@
   MACRO_(findIndex, "findIndex")                                               \
   MACRO_(findLast, "findLast")                                                 \
   MACRO_(findLastIndex, "findLastIndex")                                       \
+  MACRO_(firstDay, "firstDay")                                                \
   MACRO_(firstDayOfWeek, "firstDayOfWeek")                                     \
   MACRO_(fix, "fix")                                                           \
   MACRO_(flags, "flags")                                                       \
@@ -649,6 +650,7 @@
   MACRO_(value, "value")                                                       \
   MACRO_(valueOf, "valueOf")                                                   \
   MACRO_(values, "values")                                                     \
+  MACRO_(variants, "variants")                                                \
   MACRO_(var, "var")                                                           \
   MACRO_(variable, "variable")                                                 \
   MACRO_(void_, "void")                                                        \

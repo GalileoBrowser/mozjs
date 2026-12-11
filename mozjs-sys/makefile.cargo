@@ -14,7 +14,16 @@ CONFIGURE_FLAGS := \
 
 ifeq (,$(CARGO_FEATURE_JIT))
     CONFIGURE_FLAGS += --disable-jit
+else
+    # Relaxed SIMD is a standardized (phase 5) wasm feature shipped by
+    # release Firefox; ESR's configure only defaults it on for Nightly.
+    # It depends on wasm SIMD, which requires the JIT.
+    CONFIGURE_FLAGS += --enable-wasm-relaxed-simd
 endif
+
+# WebAssembly.Memory toFixedLengthBuffer()/toResizableBuffer() ship in release
+# Firefox and Chrome; ESR's configure only defaults them on for Nightly.
+CONFIGURE_FLAGS += --enable-wasm-resizable-arraybuffer
 
 ifneq (,$(CARGO_FEATURE_JITSPEW))
     CONFIGURE_FLAGS += --enable-jitspew

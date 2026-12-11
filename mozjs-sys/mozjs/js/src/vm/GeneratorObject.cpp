@@ -21,6 +21,7 @@
 
 #include "debugger/DebugAPI-inl.h"
 #include "vm/Stack-inl.h"
+#include "vm/ObjectOperations-inl.h"
 
 using namespace js;
 
@@ -379,19 +380,33 @@ static bool GeneratorFunctionClassFinish(JSContext* cx,
                                          HandleObject genFunctionProto) {
   Handle<GlobalObject*> global = cx->global();
 
-  // Change the "constructor" property to non-writable before adding any other
-  // properties, so it's still the last property and can be modified without a
-  // dictionary-mode transition.
-  MOZ_ASSERT(genFunctionProto->as<NativeObject>().getLastProperty().key() ==
-             NameToId(cx->names().constructor));
-  MOZ_ASSERT(!genFunctionProto->as<NativeObject>().inDictionaryMode());
-
+  const bool compactOrder =
+      cx->realm()->creationOptions().compactNativeFunctionSource();
   RootedValue genFunctionVal(cx, ObjectValue(*genFunction));
-  if (!DefineDataProperty(cx, genFunctionProto, cx->names().constructor,
-                          genFunctionVal, JSPROP_READONLY)) {
-    return false;
+  if (compactOrder) {
+    // The constructor link is still configurable and has not escaped the
+    // builtin initialization. Install the native prototype before restoring
+    // this link, matching Chromium's generator function prototype order.
+    RootedId constructor(cx, NameToId(cx->names().constructor));
+    ObjectOpResult result;
+    if (!DeleteProperty(cx, genFunctionProto, constructor, result) ||
+        !result.checkStrict(cx, genFunctionProto, constructor)) {
+      return false;
+    }
+  } else {
+    // Change the "constructor" property to non-writable before adding any other
+    // properties, so it's still the last property and can be modified without a
+    // dictionary-mode transition.
+    MOZ_ASSERT(genFunctionProto->as<NativeObject>().getLastProperty().key() ==
+               NameToId(cx->names().constructor));
+    MOZ_ASSERT(!genFunctionProto->as<NativeObject>().inDictionaryMode());
+
+    if (!DefineDataProperty(cx, genFunctionProto, cx->names().constructor,
+                            genFunctionVal, JSPROP_READONLY)) {
+      return false;
+    }
+    MOZ_ASSERT(!genFunctionProto->as<NativeObject>().inDictionaryMode());
   }
-  MOZ_ASSERT(!genFunctionProto->as<NativeObject>().inDictionaryMode());
 
   RootedObject iteratorProto(
       cx, GlobalObject::getOrCreateIteratorPrototype(cx, global));
@@ -413,6 +428,12 @@ static bool GeneratorFunctionClassFinish(JSContext* cx,
   if (!LinkConstructorAndPrototype(cx, genFunctionProto, genObjectProto,
                                    JSPROP_READONLY, JSPROP_READONLY) ||
       !DefineToStringTag(cx, genFunctionProto, cx->names().GeneratorFunction)) {
+    return false;
+  }
+
+  if (compactOrder &&
+      !DefineDataProperty(cx, genFunctionProto, cx->names().constructor,
+                          genFunctionVal, JSPROP_READONLY)) {
     return false;
   }
 

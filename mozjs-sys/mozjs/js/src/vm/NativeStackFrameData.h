@@ -56,7 +56,7 @@ class NativeStackFrameData : public NativeObject {
   }
 
   static bool capture(JSContext* cx, FrameIter& iter,
-                      MutableHandleObject result);
+                      Handle<JSAtom*> locationSource, MutableHandleObject result);
   static bool isEvalSource(ScriptSource* source);
   static bool captureNative(JSContext* cx, const NativeInvocationSnapshot& invocation,
                             MutableHandleObject result);

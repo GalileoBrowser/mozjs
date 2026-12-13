@@ -91,6 +91,7 @@ bool NativeStackFrameData::isEvalSource(ScriptSource* source) {
 }
 
 bool NativeStackFrameData::capture(JSContext* cx, FrameIter& iter,
+                                   Handle<JSAtom*> locationSource,
                                    MutableHandleObject result) {
   // Record identity must survive moving GC, and must not be shared merely
   // because a later invocation has the same source location and display name.
@@ -123,16 +124,20 @@ bool NativeStackFrameData::capture(JSContext* cx, FrameIter& iter,
       // SpiderMonkey debugger location is not that name. Capture the distinct
       // compiler source-name and annotation fields while the source is live.
       if (!(flags & Eval) && scriptSource->filename()) {
-        const char* filename = scriptSource->filename();
-        RootedString name(cx, JS_NewStringCopyUTF8Z(
-            cx, JS::ConstUTF8CharsZ(filename, std::strlen(filename))));
-        if (!name) return false;
-        scriptName.setString(name);
+        // getLocation already interned the filename, unless the source
+        // carries a display URL. Keep both values distinct in that case.
+        if (scriptSource->hasDisplayURL()) {
+          const char* filename = scriptSource->filename();
+          RootedString name(cx, JS_NewStringCopyUTF8Z(
+              cx, JS::ConstUTF8CharsZ(filename, std::strlen(filename))));
+          if (!name) return false;
+          scriptName.setString(name);
+        } else {
+          scriptName.setString(locationSource);
+        }
       }
       if (scriptSource->hasDisplayURL()) {
-        RootedString url(cx, JS_NewUCStringCopyZ(cx, scriptSource->displayURL()));
-        if (!url) return false;
-        sourceURL.setString(url);
+        sourceURL.setString(locationSource);
       }
       if (iter.isModuleFrame()) {
         flags |= Module;
@@ -448,7 +453,6 @@ bool StackGetterImpl(JSContext* cx, unsigned argc, Value* vp) {
     if (!data->getReservedSlot(ErrorStackData::Cached).toBoolean()) {
       const bool useFormatter = !cx->nativeErrorStackFormatting;
       AutoNativeErrorFormatting restore(cx);
-      RootedString header(cx), frames(cx);
       RootedObject stack(
           cx, data->getReservedSlot(ErrorStackData::Frames).toObjectOrNull());
       RootedObject constructor(cx, cx->global()->maybeGetConstructor(JSProto_Error));
@@ -474,25 +478,15 @@ bool StackGetterImpl(JSContext* cx, unsigned argc, Value* vp) {
         }
         TraceNativeStackOutcome(18, true, value);
       } else {
-      if (!ErrorHeaderWithFallback(cx, receiver, data, &header) ||
-          !FormatNativeErrorFrames(cx, stack, &frames)) {
-        return false;
-      }
-      JSStringBuilder builder(cx);
-      if (!builder.append(header) ||
-          (!frames->empty() && (!builder.append('\n') ||
-                                !builder.append(frames)))) {
-        return false;
-      }
-      RootedString formatted(cx, builder.finishString());
-      if (!formatted) {
-        return false;
-      }
-      // Finish the in-flight read, even if an authored header getter assigned
-      // .stack or recaptured frames. Commit to the receiver's current private
-      // record, not a record that such a callback may have replaced.
-      value.setString(formatted);
-      TraceNativeStackOutcome(19, true, value);
+        RootedString header(cx), formatted(cx);
+        if (!ErrorHeaderWithFallback(cx, receiver, data, &header) ||
+            !FormatNativeErrorStack(cx, stack, header, &formatted)) {
+          return false;
+        }
+        // A header getter can assign .stack or recapture the frames.
+        // Finish the in-flight read and update the current record below.
+        value.setString(formatted);
+        TraceNativeStackOutcome(19, true, value);
       }
       Rooted<ErrorStackData*> current(cx, LookupStackData(receiver));
       if (current) {

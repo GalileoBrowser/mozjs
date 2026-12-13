@@ -4,6 +4,7 @@
 #include "vm/NativeCallSite.h"
 #include <cstring>
 #include "jsapi.h"
+#include "jsnum.h"
 #include "builtin/Array.h"
 #include "js/CallArgs.h"
 #include "js/Conversions.h"
@@ -172,10 +173,11 @@ bool MethodName(JSContext* cx, HandleValue receiver, HandleObject function,
   if (inferred && !ambiguous) out.setString(inferred);
   return cx->compartment()->wrap(cx, out);
 }
-bool AppendNumber(JSContext* cx, JSStringBuilder& builder, uint32_t number) {
-  RootedValue value(cx, NumberValue(number));
-  RootedString text(cx, ToString<CanGC>(cx, value));
-  return text && builder.append(text);
+bool AppendNumber(JSStringBuilder& builder, uint32_t number) {
+  Int32ToCStringBuf buffer;
+  size_t length;
+  const char* text = Uint32ToCString(&buffer, number, &length);
+  return builder.append(text, length);
 }
 bool EvalOrigin(JSContext* cx, HandleObject source, MutableHandleValue out) {
   out.setUndefined();
@@ -220,9 +222,9 @@ bool EvalOrigin(JSContext* cx, HandleObject source, MutableHandleValue out) {
             if (offset < script->length()) {
               JS::LimitedColumnNumberOneOrigin column;
               uint32_t line = PCToLineNumber(script, script->offsetToPC(offset), &column);
-              if (!builder.append(':') || !AppendNumber(cx, builder, line) ||
+              if (!builder.append(':') || !AppendNumber(builder, line) ||
                   !builder.append(':') ||
-                  !AppendNumber(cx, builder, column.oneOriginValue())) return false;
+                  !AppendNumber(builder, column.oneOriginValue())) return false;
             }
           }
         }
@@ -236,10 +238,13 @@ bool EvalOrigin(JSContext* cx, HandleObject source, MutableHandleValue out) {
   return cx->compartment()->wrap(cx, out);
 }
 
-bool Read(JSContext* cx, Handle<NativeCallSite*> site, Method method,
-          MutableHandleValue out) {
-  RootedObject frameObject(cx, CheckedUnwrapStatic(
-      &site->getReservedSlot(NativeCallSite::Frame).toObject()));
+// A formatted frame uses the same checked, rooted data as the individual
+// CallSite accessors. A later getter may run in another realm or see a
+// renamed function, so keep the data local to each read.
+bool ReadFrame(JSContext* cx, HandleObject wrappedFrame, bool hide, Method method,
+               MutableHandleValue out, JSStringBuilder* stack = nullptr) {
+  MOZ_ASSERT_IF(stack, method == Method::String);
+  RootedObject frameObject(cx, CheckedUnwrapStatic(wrappedFrame));
   if (!frameObject || !frameObject->is<SavedFrame>()) {
     ReportAccessDenied(cx); return false;
   }
@@ -276,118 +281,133 @@ bool Read(JSContext* cx, Handle<NativeCallSite*> site, Method method,
       !cx->compartment()->wrap(cx, &scriptName) ||
       !cx->compartment()->wrap(cx, &sourceURL)) return false;
   bool async = frame->getAsyncCause() != nullptr || (flags & NativeStackFrameData::Async);
-  // Async describes where the frame was captured, not a strict-mode or
-  // principals privacy boundary. Keep the existing checked access and the
-  // younger-strict-frame boundary without hiding real sloppy async identities.
-  bool hide = site->getReservedSlot(NativeCallSite::HideObjects).toBoolean();
   bool eval = flags & NativeStackFrameData::Eval;
   bool constructing = flags & NativeStackFrameData::Constructing;
-  switch (method) {
-    case Method::This:
-      out.set(hide || receiver.isMagic() ? UndefinedValue() : receiver.get()); return true;
-    case Method::Function:
-      out.set(!hide && function ? ObjectValue(*function) : UndefinedValue()); return true;
-    case Method::FunctionName:
-      if (!FunctionName(cx, function, out, true)) return false;
-      if (!function && out.isNull() && frame->getFunctionDisplayName())
-        out.setString(frame->getFunctionDisplayName());
-      if (out.isNull() && eval) out.setString(cx->names().eval);
-      return true;
-    case Method::TypeName:
-      // Constructor frames are not method calls. Keep their real receiver for
-      // getThis; do not expose its class through method-call type metadata.
-      if (constructing) return true;
-      if ((flags & NativeStackFrameData::CppBuiltin) && receiver.isObject()) {
-        RootedObject object(cx, CheckedUnwrapStatic(&receiver.toObject()));
-        RootedValue tag(cx);
-        if (object && object->is<NativeObject>()) {
-          JSAutoRealm ar(cx, object);
-          jsid key = PropertyKey::Symbol(cx->wellKnownSymbols().toStringTag);
-          if (GetPropertyPure(cx, object, key, tag.address()) && tag.isString()) out.set(tag);
-        }
-        if (out.isString()) return cx->compartment()->wrap(cx, out);
-      }
-      return TypeName(cx, receiver, out);
-    case Method::MethodName: return MethodName(cx, receiver, function, out);
-    case Method::FileName:
-      if (flags & NativeStackFrameData::PublicBuiltin) return true;
-      if (hasRecord && !(flags & NativeStackFrameData::Wasm)) {
-        out.set(scriptName); return true;
-      }
-      if (!eval && frame->getSource() && !frame->getSource()->empty())
-        out.setString(frame->getSource());
-      return true;
-    case Method::ScriptName:
-      if (flags & NativeStackFrameData::PublicBuiltin) return true;
-      if (hasRecord && !(flags & NativeStackFrameData::Wasm)) {
-        out.set(sourceURL.isString() ? sourceURL.get() : scriptName.get()); return true;
-      }
-      if (frame->getSource() && !frame->getSource()->empty()) out.setString(frame->getSource());
-      return true;
-    case Method::Line:
-      if (flags & NativeStackFrameData::PublicBuiltin) return true;
-      if (frame->getLine()) out.setNumber(frame->getLine()); return true;
-    case Method::Column:
-      if (flags & NativeStackFrameData::PublicBuiltin) return true;
-      if (!frame->isWasm()) {
-        uint32_t column = frame->getColumn().toLimitedColumnNumber().oneOriginValue();
-        if (column) out.setNumber(column);
-      }
-      return true;
-    case Method::EvalOrigin:
-      return eval ? EvalOrigin(cx, source, out) : (out.setUndefined(), true);
-    case Method::Toplevel:
-      out.setBoolean(receiver.isNullOrUndefined() ||
-          (flags & NativeStackFrameData::UninitializedReceiver) ||
-          (!receiver.isMagic() && IsGlobalReceiver(receiver))); return true;
-    case Method::Eval: out.setBoolean(eval); return true;
-    case Method::Native:
-      if (flags & NativeStackFrameData::PromiseCombinator) {
-        out.setBoolean(source != nullptr); return true;
-      }
-      if (flags & NativeStackFrameData::CppBuiltin) {
-        // No native-script source is attached to an ordinary C++ builtin.
-        out.setBoolean(source != nullptr);
+  auto readField = [&](Method field, MutableHandleValue value) -> bool {
+    value.setNull();
+    switch (field) {
+      case Method::This:
+        value.set(hide || receiver.isMagic() ? UndefinedValue() : receiver.get()); return true;
+      case Method::Function:
+        value.set(!hide && function ? ObjectValue(*function) : UndefinedValue()); return true;
+      case Method::FunctionName:
+        if (!FunctionName(cx, function, value, true)) return false;
+        if (!function && value.isNull() && frame->getFunctionDisplayName())
+          value.setString(frame->getFunctionDisplayName());
+        if (value.isNull() && eval) value.setString(cx->names().eval);
         return true;
-      }
-      if (function) {
-        RootedObject actual(cx, CheckedUnwrapStatic(function));
-        out.setBoolean(actual && actual->is<JSFunction>() &&
-                       actual->as<JSFunction>().isNativeFun());
-      } else out.setBoolean(false);
-      return true;
-    case Method::Constructor: out.setBoolean(constructing); return true;
-    case Method::Async: out.setBoolean(async); return true;
-    case Method::PromiseAll:
-      out.setBoolean(async && promiseKind == NativePromiseCombinatorKind::All); return true;
-    case Method::PromiseIndex:
-      if (async && (flags & NativeStackFrameData::PromiseCombinator)) out.set(promiseIndex);
-      return true;
-    case Method::String: break;
-  }
-  RootedValue name(cx), file(cx), line(cx), column(cx), type(cx), methodName(cx),
-      topLevel(cx), origin(cx);
-  if (!Read(cx, site, Method::FunctionName, &name) ||
-      !Read(cx, site, Method::ScriptName, &file) || !Read(cx, site, Method::Line, &line) ||
-      !Read(cx, site, Method::Column, &column) ||
-      !Read(cx, site, Method::TypeName, &type) ||
-      !Read(cx, site, Method::MethodName, &methodName) ||
-      !Read(cx, site, Method::Toplevel, &topLevel) ||
-      !Read(cx, site, Method::EvalOrigin, &origin)) return false;
-  JSStringBuilder builder(cx);
+      case Method::TypeName:
+        // Constructor frames are not method calls. Keep their real receiver for
+        // getThis; do not expose its class through method-call type metadata.
+        if (constructing) return true;
+        if ((flags & NativeStackFrameData::CppBuiltin) && receiver.isObject()) {
+          RootedObject object(cx, CheckedUnwrapStatic(&receiver.toObject()));
+          RootedValue tag(cx);
+          if (object && object->is<NativeObject>()) {
+            JSAutoRealm ar(cx, object);
+            jsid key = PropertyKey::Symbol(cx->wellKnownSymbols().toStringTag);
+            if (GetPropertyPure(cx, object, key, tag.address()) && tag.isString()) value.set(tag);
+          }
+          if (value.isString()) return cx->compartment()->wrap(cx, value);
+        }
+        return TypeName(cx, receiver, value);
+      case Method::MethodName: return MethodName(cx, receiver, function, value);
+      case Method::FileName:
+        if (flags & NativeStackFrameData::PublicBuiltin) return true;
+        if (hasRecord && !(flags & NativeStackFrameData::Wasm)) {
+          value.set(scriptName); return true;
+        }
+        if (!eval && frame->getSource() && !frame->getSource()->empty())
+          value.setString(frame->getSource());
+        return true;
+      case Method::ScriptName:
+        if (flags & NativeStackFrameData::PublicBuiltin) return true;
+        if (hasRecord && !(flags & NativeStackFrameData::Wasm)) {
+          value.set(sourceURL.isString() ? sourceURL.get() : scriptName.get()); return true;
+        }
+        if (frame->getSource() && !frame->getSource()->empty()) value.setString(frame->getSource());
+        return true;
+      case Method::Line:
+        if (flags & NativeStackFrameData::PublicBuiltin) return true;
+        if (frame->getLine()) value.setNumber(frame->getLine());
+        return true;
+      case Method::Column:
+        if (flags & NativeStackFrameData::PublicBuiltin) return true;
+        if (!frame->isWasm()) {
+          uint32_t column = frame->getColumn().toLimitedColumnNumber().oneOriginValue();
+          if (column) value.setNumber(column);
+        }
+        return true;
+      case Method::EvalOrigin:
+        return eval ? EvalOrigin(cx, source, value) : (value.setUndefined(), true);
+      case Method::Toplevel:
+        value.setBoolean(receiver.isNullOrUndefined() ||
+            (flags & NativeStackFrameData::UninitializedReceiver) ||
+            (!receiver.isMagic() && IsGlobalReceiver(receiver))); return true;
+      case Method::Eval: value.setBoolean(eval); return true;
+      case Method::Native:
+        if (flags & NativeStackFrameData::PromiseCombinator) {
+          value.setBoolean(source != nullptr); return true;
+        }
+        if (flags & NativeStackFrameData::CppBuiltin) {
+          // No native-script source is attached to an ordinary C++ builtin.
+          value.setBoolean(source != nullptr);
+          return true;
+        }
+        if (function) {
+          RootedObject actual(cx, CheckedUnwrapStatic(function));
+          value.setBoolean(actual && actual->is<JSFunction>() &&
+                         actual->as<JSFunction>().isNativeFun());
+        } else value.setBoolean(false);
+        return true;
+      case Method::Constructor: value.setBoolean(constructing); return true;
+      case Method::Async: value.setBoolean(async); return true;
+      case Method::PromiseAll:
+        value.setBoolean(async && promiseKind == NativePromiseCombinatorKind::All); return true;
+      case Method::PromiseIndex:
+        if (async && (flags & NativeStackFrameData::PromiseCombinator)) value.set(promiseIndex);
+        return true;
+      case Method::String: MOZ_CRASH("Not a CallSite field");
+    }
+    MOZ_CRASH("Unknown CallSite field");
+  };
+  if (method != Method::String) return readField(method, out);
+
+  RootedValue name(cx);
+  if (!readField(Method::FunctionName, &name)) return false;
   bool named = name.isString() && !name.toString()->empty();
-  bool methodCall = !constructing && !topLevel.toBoolean();
-  bool label = constructing || methodCall || named;
+  JSStringBuilder local(cx);
+  JSStringBuilder& builder = stack ? *stack : local;
   if (async && !builder.append("async ")) return false;
   if (async && (flags & NativeStackFrameData::PromiseCombinator)) {
     // Formatting consumes the real retained factory/index record, not a
     // guessed function name or an invented Promise boundary.
     if (!builder.append("Promise.") ||
         !(named ? builder.append(name.toString()) : builder.append("<anonymous>")) ||
-        !builder.append(" (index ") || !AppendNumber(cx, builder, uint32_t(promiseIndex.toNumber())) ||
+        !builder.append(" (index ") || !AppendNumber(builder, uint32_t(promiseIndex.toNumber())) ||
         !builder.append(')')) return false;
+    if (stack) return true;
     out.setString(builder.finishString());
     return out.isString();
+  }
+
+  RootedValue file(cx), line(cx), column(cx), type(cx), methodName(cx),
+      topLevel(cx), origin(cx);
+  if (!readField(Method::ScriptName, &file) ||
+      !readField(Method::Line, &line) ||
+      !readField(Method::Column, &column) ||
+      !readField(Method::Toplevel, &topLevel)) {
+    return false;
+  }
+  bool methodCall = !constructing && !topLevel.toBoolean();
+  bool label = constructing || methodCall || named;
+  // Inferring a method name can walk an entire prototype chain. Only do
+  // that work for labels that can actually use the result.
+  if ((methodCall && !readField(Method::TypeName, &type)) ||
+      ((methodCall || (constructing && !named)) &&
+       !readField(Method::MethodName, &methodName)) ||
+      (eval && !readField(Method::EvalOrigin, &origin))) {
+    return false;
   }
   if (constructing && !builder.append("new ")) return false;
   if (methodCall && type.isString() &&
@@ -413,10 +433,11 @@ bool Read(JSContext* cx, Handle<NativeCallSite*> site, Method method,
   if (!(file.isString() ? builder.append(file.toString())
                        : builder.append("<anonymous>"))) return false;
   if (line.isNumber() && (!builder.append(':') ||
-      !AppendNumber(cx, builder, uint32_t(line.toNumber())))) return false;
+      !AppendNumber(builder, uint32_t(line.toNumber())))) return false;
   if (column.isNumber() && (!builder.append(':') ||
-      !AppendNumber(cx, builder, uint32_t(column.toNumber())))) return false;
+      !AppendNumber(builder, uint32_t(column.toNumber())))) return false;
   if (label && !builder.append(')')) return false;
+  if (stack) return true;
   RootedString text(cx, builder.finishString());
   if (!text) return false;
   out.setString(text);
@@ -432,8 +453,10 @@ bool DispatchImpl(JSContext* cx, unsigned argc, Value* vp, Method method) {
     return false;
   }
   Rooted<NativeCallSite*> site(cx, &object->as<NativeCallSite>());
+  RootedObject frame(cx, &site->getReservedSlot(NativeCallSite::Frame).toObject());
+  bool hide = site->getReservedSlot(NativeCallSite::HideObjects).toBoolean();
   RootedValue result(cx);
-  if (!Read(cx, site, method, &result) ||
+  if (!ReadFrame(cx, frame, hide, method, &result) ||
       !cx->compartment()->wrap(cx, &result)) return false;
   args.rval().set(result);
   return true;
@@ -487,22 +510,17 @@ const JSFunctionSpec methods[] = {
     JS_FN("isPromiseAll", isPromiseAll, 0, JSPROP_READONLY | JSPROP_PERMANENT),
     JS_FN("getPromiseIndex", getPromiseIndex, 0, JSPROP_READONLY | JSPROP_PERMANENT),
     JS_FN("toString", toString, 0, JSPROP_READONLY | JSPROP_PERMANENT), JS_FS_END};
-}
 
-bool js::BuildNativeCallSites(JSContext* cx, HandleObject stack, MutableHandleObject out) {
-  RootedValueVector values(cx);
-  auto& global = cx->global()->data();
-  if (!global.nativeCallSitePrototype) {
-    Rooted<PlainObject*> prototype(cx, NewPlainObject(cx));
-    if (!prototype || !JS_DefineFunctions(cx, prototype, methods)) return false;
-    global.nativeCallSitePrototype = prototype;
-  }
-  RootedObject prototype(cx, global.nativeCallSitePrototype);
+// Preserve the same frame visibility and strict-mode boundaries for the
+// default formatter and a custom Error.prepareStackTrace hook.
+template <typename Visitor>
+bool VisitNativeFrames(JSContext* cx, HandleObject stack, Visitor&& visit) {
   RootedObject actual(cx, stack ? CheckedUnwrapStatic(stack) : nullptr);
   if (stack && !actual) { ReportAccessDenied(cx); return false; }
   Rooted<SavedFrame*> top(cx, actual ? &actual->as<SavedFrame>() : nullptr);
   bool hideObjects = false;
-  if (top) for (Handle<SavedFrame*> frame : SavedFrame::RootedRange(cx, top)) {
+  if (!top) return true;
+  for (Handle<SavedFrame*> frame : SavedFrame::RootedRange(cx, top)) {
     if (!CanAccessNativeErrorStackFrame(cx, cx->realm()->principals(), frame)) continue;
     RootedObject record(cx, frame->getNativeStackFrameData());
     bool promiseCombinator = false;
@@ -513,34 +531,47 @@ bool js::BuildNativeCallSites(JSContext* cx, HandleObject stack, MutableHandleOb
     }
     RootedObject wrappedFrame(cx, frame);
     if (!cx->compartment()->wrap(cx, &wrappedFrame)) return false;
+    // Promise combinators retain their own factory identity.
+    if (!visit(wrappedFrame, hideObjects && !promiseCombinator)) return false;
+  }
+  return true;
+}
+
+}  // namespace
+
+bool js::BuildNativeCallSites(JSContext* cx, HandleObject stack, MutableHandleObject out) {
+  RootedValueVector values(cx);
+  auto& global = cx->global()->data();
+  if (!global.nativeCallSitePrototype) {
+    Rooted<PlainObject*> prototype(cx, NewPlainObject(cx));
+    if (!prototype || !JS_DefineFunctions(cx, prototype, methods)) return false;
+    global.nativeCallSitePrototype = prototype;
+  }
+  RootedObject prototype(cx, global.nativeCallSitePrototype);
+  auto addSite = [&](HandleObject frame, bool hide) {
     Rooted<NativeCallSite*> site(cx, NewObjectWithGivenProto<NativeCallSite>(cx, prototype));
     if (!site) return false;
-    site->initReservedSlot(NativeCallSite::Frame, ObjectValue(*wrappedFrame));
-    // Combinator logical frames retain native constructor/function identity;
-    // unlike generator frames their own flags do not inherit strictness.
-    site->initReservedSlot(NativeCallSite::HideObjects, BooleanValue(hideObjects && !promiseCombinator));
-    if (!values.append(ObjectValue(*site))) return false;
-  }
+    site->initReservedSlot(NativeCallSite::Frame, ObjectValue(*frame));
+    site->initReservedSlot(NativeCallSite::HideObjects, BooleanValue(hide));
+    return values.append(ObjectValue(*site));
+  };
+  if (!VisitNativeFrames(cx, stack, addSite)) return false;
   out.set(NewDenseCopiedArray(cx, values.length(), values.begin()));
   return bool(out);
 }
 
-bool js::FormatNativeErrorFrames(JSContext* cx, HandleObject stack,
-                                 MutableHandleString out) {
-  RootedObject sites(cx);
-  if (!BuildNativeCallSites(cx, stack, &sites)) return false;
-  Rooted<ArrayObject*> array(cx, &sites->as<ArrayObject>());
+bool js::FormatNativeErrorStack(JSContext* cx, HandleObject stack,
+                                HandleString header, MutableHandleString out) {
+  // Only a custom formatter needs the array of CallSite objects. Keep
+  // the header and all frame text in one builder on the default path.
   JSStringBuilder builder(cx);
-  for (uint32_t index = 0; index < array->length(); index++) {
-    Rooted<NativeCallSite*> site(cx,
-        &array->getDenseElement(index).toObject().as<NativeCallSite>());
-    RootedValue text(cx);
-    // Call the native renderer directly: page changes to a retained CallSite
-    // prototype must not redirect the engine's default formatting path.
-    if (!Read(cx, site, Method::String, &text) ||
-        (index && !builder.append('\n')) || !builder.append("    at ") ||
-        !builder.append(text.toString())) return false;
-  }
+  if (!builder.append(header)) return false;
+  auto appendFrame = [&](HandleObject frame, bool hide) {
+    RootedValue ignored(cx);
+    return builder.append("\n    at ") &&
+           ReadFrame(cx, frame, hide, Method::String, &ignored, &builder);
+  };
+  if (!VisitNativeFrames(cx, stack, appendFrame)) return false;
   out.set(builder.finishString());
   return bool(out);
 }

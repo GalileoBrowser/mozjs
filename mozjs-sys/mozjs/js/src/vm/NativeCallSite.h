@@ -8,7 +8,7 @@ namespace js {
 // Retain real saved frames and traced live capture data, not parsed strings.
 bool BuildNativeCallSites(JSContext* cx, JS::HandleObject stack,
                           JS::MutableHandleObject result);
-bool FormatNativeErrorFrames(JSContext* cx, JS::HandleObject stack,
-                             JS::MutableHandleString result);
+bool FormatNativeErrorStack(JSContext* cx, JS::HandleObject stack,
+                            JS::HandleString header, JS::MutableHandleString result);
 }
 #endif

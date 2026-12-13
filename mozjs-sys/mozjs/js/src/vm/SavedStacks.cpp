@@ -1672,9 +1672,12 @@ bool SavedStacks::insertFrames(JSContext* cx, MutableHandle<SavedFrame*> frame,
     // chain.
     if (seenStartAt) {
       RootedObject nativeFrameData(cx);
-      if (cx->realm()->creationOptions().v8ErrorStackLimits() &&
-          !NativeStackFrameData::capture(cx, iter, &nativeFrameData)) {
-        return false;
+      if (cx->realm()->creationOptions().v8ErrorStackLimits()) {
+        Rooted<JSAtom*> locationSource(cx, location.source());
+        if (!NativeStackFrameData::capture(cx, iter, locationSource,
+                                           &nativeFrameData)) {
+          return false;
+        }
       }
       framePushed = !nativeFrameData ||
           !nativeFrameData->as<NativeStackFrameData>().hasFlag(NativeStackFrameData::StackTransparent);

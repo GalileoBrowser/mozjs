@@ -168,5 +168,48 @@
     for (const divide of [() => 7n / 0n, () => -4n % 0n]) {
         expect(divide, 'RangeError: Division by zero', 'RangeError: BigInt division by zero');
     }
+    if (typeof WebAssembly === 'object') {
+        for (const kind of ['Memory', 'Table']) {
+            const ctor = WebAssembly[kind];
+            const prefix = 'WebAssembly.' + kind + "(): Property '";
+            let initialReads = 0, maximumReads = 0;
+            expect(() => new ctor({
+                element: 'anyfunc',
+                get initial() { ++initialReads; return 23; },
+                get maximum() { ++maximumReads; return 7; }
+            }), 'RangeError: ' + prefix + "maximum': value 7 is below the lower bound 17",
+                'RangeError: initial ' + kind + ' size cannot be greater than maximum');
+            check(initialReads === 1 && maximumReads === 1, 'read each limit once');
+            expect(() => new ctor({element: 'anyfunc', initial: -3}),
+                   'TypeError: ' + prefix + "initial' must be non-negative",
+                   'TypeError: bad ' + kind + ' initial size');
+            const sentinel = new Error('descriptor getter');
+            let thrown;
+            try { new ctor({element: 'anyfunc', get initial() { throw sentinel; }}); }
+            catch (e) { thrown = e; }
+            check(thrown === sentinel, 'propagate getter exceptions');
+        }
+        expect(() => new WebAssembly.Memory({initial: 65537}),
+               "RangeError: WebAssembly.Memory(): Property 'initial': value 65537 is above the upper bound 65536",
+               'RangeError: bad Memory initial size');
+        expect(() => new WebAssembly.Memory({initial: 0, maximum: 65537}),
+               "RangeError: WebAssembly.Memory(): Property 'maximum': value 65537 is above the upper bound 65536",
+               'RangeError: bad Memory maximum size');
+        check(new WebAssembly.Memory({initial: 0, maximum: 65536}).buffer.byteLength === 0,
+              'valid maximum does not allocate the maximum');
+        // Two imports of type () => void, one from "a" and one from "b".
+        const module = new WebAssembly.Module(new Uint8Array([
+            0, 97, 115, 109, 1, 0, 0, 0, 1, 4, 1, 96, 0, 0,
+            2, 13, 2, 1, 97, 1, 102, 0, 0, 1, 98, 1, 102, 0, 0
+        ]));
+        let moduleReads = 0;
+        expect(() => new WebAssembly.Instance(module, {
+            a: {f() {}}, get b() { ++moduleReads; return null; }
+        }), 'TypeError: WebAssembly.Instance(): Import #1 "b": module is not an object or function',
+            "TypeError: import object field 'b' is not an Object");
+        check(moduleReads === 1, 'read module once');
+        check(new WebAssembly.Instance(module, {a: {f() {}}, b: {f() {}}}) instanceof WebAssembly.Instance,
+              'valid imports');
+    }
     return true;
 })()

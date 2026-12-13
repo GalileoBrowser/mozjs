@@ -29,10 +29,22 @@ jobs:
           ram=$(awk '/^MemTotal:/ {print int($2 / 1024 * 0.75)}' /proc/meminfo)
           jobs=$(nproc)
           echo "Testing $GITHUB_SHA with $jobs jobs and a $ram MiB RAM cap"
-          sudo systemd-run --wait --pipe --collect --working-directory="$PWD" \
-            --uid="$(id -un)" --gid="$(id -gn)" \
-            -p "MemoryHigh=$((ram * 9 / 10))M" -p "MemoryMax=${ram}M" -p MemorySwapMax=0 \
-            /usr/bin/env HOME="$HOME" PATH="/usr/lib/llvm-18/bin:$PATH" LIBCLANG_PATH=/usr/lib/llvm-18/lib \
-            MOZJS_FROM_SOURCE=1 CARGO_INCREMENTAL=0 CARGO_PROFILE_DEV_DEBUG=0 \
-            CARGO_BUILD_JOBS="$jobs" CXXFLAGS="-g0" CFLAGS="-g0" \
-            cargo +1.95.0 test --workspace --tests --examples --no-fail-fast --jobs "$jobs"
+          run_tests() {
+            sudo systemd-run --wait --pipe --collect --working-directory="$PWD" \
+              --uid="$(id -un)" --gid="$(id -gn)" \
+              -p "MemoryHigh=$((ram * 9 / 10))M" -p "MemoryMax=${ram}M" -p MemorySwapMax=0 \
+              /usr/bin/env HOME="$HOME" PATH="/usr/lib/llvm-18/bin:$PATH" LIBCLANG_PATH=/usr/lib/llvm-18/lib \
+              MOZJS_FROM_SOURCE=1 CARGO_INCREMENTAL=0 CARGO_PROFILE_DEV_DEBUG=0 \
+              CARGO_BUILD_JOBS="$jobs" CXXFLAGS="-g0" CFLAGS="-g0" \
+              cargo +1.95.0 test --tests --examples --no-fail-fast --jobs "$jobs" "$@"
+          }
+
+          # Workspace path dependencies include the extracted ICU test suites.
+          # Only those tests require the optional combining-class map API.
+          deps=0
+          engine=0
+          run_tests --workspace --exclude mozjs --exclude mozjs_sys \
+            --features mozjs_icu_normalizer/icu_properties || deps=$?
+          run_tests -p mozjs -p mozjs_sys || engine=$?
+          echo "Test exits for extracted crates ($deps) and SpiderMonkey ($engine)"
+          test "$deps" -eq 0 && test "$engine" -eq 0

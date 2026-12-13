@@ -1126,7 +1126,8 @@ static bool ParseDigitsNOrLess(size_t n, size_t* result, const CharT* s,
  */
 template <typename CharT>
 static bool ParseISOStyleDate(DateTimeInfo::ForceUTC forceUTC, const CharT* s,
-                              size_t length, ClippedTime* result) {
+                              size_t length, ClippedTime* result,
+                              bool allowLowercase = false) {
   size_t i = 0;
   int tzMul = 1;
   int dateMul = 1;
@@ -1190,7 +1191,7 @@ static bool ParseISOStyleDate(DateTimeInfo::ForceUTC forceUTC, const CharT* s,
   NEED_NDIGITS(2, day);
 
 done_date:
-  if (PEEK('T')) {
+  if (PEEK('T') || (allowLowercase && PEEK('t'))) {
     ++i;
   } else {
     goto done;
@@ -1211,7 +1212,7 @@ done_date:
     }
   }
 
-  if (PEEK('Z')) {
+  if (PEEK('Z') || (allowLowercase && PEEK('z'))) {
     ++i;
   } else if (PEEK('+') || PEEK('-')) {
     if (PEEK('-')) {
@@ -1555,7 +1556,7 @@ static bool ParseDate(JSContext* cx, DateTimeInfo::ForceUTC forceUTC,
   const bool chromiumLegacyDates =
       cx->realm()->creationOptions().compactNativeFunctionSource();
 
-  if (ParseISOStyleDate(forceUTC, s, length, result)) {
+  if (ParseISOStyleDate(forceUTC, s, length, result, chromiumLegacyDates)) {
     return true;
   }
 
@@ -1564,6 +1565,16 @@ static bool ParseDate(JSContext* cx, DateTimeInfo::ForceUTC forceUTC,
   cx->runtime()->setUseCounter(cx->global(), JSUseCounter::DATEPARSE_IMPL_DEF);
 
   size_t index = 0;
+  // An invalid negative-zero expanded year was consumed during the
+  // ISO attempt in Chromium. Only the remainder is a legacy date.
+  if (chromiumLegacyDates && s[0] == '-') {
+    size_t pos = 1;
+    size_t expandedYear;
+    if (ParseDigitsN(6, &expandedYear, s, &pos, length) && expandedYear == 0 &&
+        (pos == length || !IsAsciiDigit(s[pos]))) {
+      index = pos;
+    }
+  }
   int mon = -1;
   bool seenMonthName = false;
 
@@ -1738,7 +1749,9 @@ static bool ParseDate(JSContext* cx, DateTimeInfo::ForceUTC forceUTC,
        */
 
       if (prevc == '-' && (tzOffset != 0 || seenPlusMinus) && partLength >= 4 &&
-          year < 0) {
+          year < 0 && !(chromiumLegacyDates && hour >= 0)) {
+        // With a time but an incomplete date, Chromium takes a trailing
+        // four-digit field after '-' as a UTC offset, not a missing year.
         // Parse as a negative, possibly zero-padded year if
         // 1. the preceding character is '-',
         // 2. the TZA is not 'GMT' (tested by |tzOffset != 0|),
@@ -1963,6 +1976,21 @@ static bool ParseDate(JSContext* cx, DateTimeInfo::ForceUTC forceUTC,
     } else {
       year = mday;
       mday = 1;
+    }
+  }
+
+  // For two numeric components the legacy Chromium parser defaults the
+  // third field to 1. The first component determines whether the pair is
+  // month/day (missing year) or year/month (missing day). Leave validation,
+  // time zones and two-digit year expansion to the existing code below.
+  if (chromiumLegacyDates && !seenMonthName && year < 0 && mon >= 0 &&
+      mday >= 0) {
+    if (mon == 0 || mon > 31) {
+      year = mon;
+      mon = mday;
+      mday = 1;
+    } else {
+      year = 1;
     }
   }
 

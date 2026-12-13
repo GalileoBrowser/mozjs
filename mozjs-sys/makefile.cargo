@@ -9,7 +9,6 @@ CONFIGURE_FLAGS := \
 	--disable-tests \
 	--disable-export-js \
 	--disable-shared-js \
-	--enable-explicit-resource-management \
 	--build-backends=RecursiveMake
 
 ifeq (,$(CARGO_FEATURE_JIT))
@@ -21,9 +20,6 @@ else
     CONFIGURE_FLAGS += --enable-wasm-relaxed-simd
 endif
 
-# WebAssembly.Memory toFixedLengthBuffer()/toResizableBuffer() ship in release
-# Firefox and Chrome; ESR's configure only defaults them on for Nightly.
-CONFIGURE_FLAGS += --enable-wasm-resizable-arraybuffer
 
 ifneq (,$(CARGO_FEATURE_JITSPEW))
     CONFIGURE_FLAGS += --enable-jitspew

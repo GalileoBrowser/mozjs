@@ -1,10 +1,11 @@
 use crate::gc::RootedTraceableSet;
 use crate::jsapi::{Heap, JSTracer};
-use crate::rust::Handle;
+use crate::rust::{Handle, Runtime};
 use mozjs_sys::jsapi::JS;
-use mozjs_sys::jsgc::GCMethods;
+use mozjs_sys::jsgc::{GCMethods, Rooted};
 use mozjs_sys::jsval::JSVal;
 use mozjs_sys::trace::Traceable;
+use std::mem::MaybeUninit;
 use std::ops::{Deref, DerefMut};
 use std::ptr;
 
@@ -16,36 +17,50 @@ use std::ptr;
     crown::unrooted_must_root_lint::allow_unrooted_interior
 )]
 pub struct RootableVec<T: Traceable> {
-    v: Vec<T>,
+    root: MaybeUninit<Rooted<Vec<T>>>,
+    initialized: bool,
 }
 
 impl<T: Traceable> RootableVec<T> {
     /// Create a vector of items of type T that can be rooted later.
     pub fn new_unrooted() -> RootableVec<T> {
-        RootableVec { v: Vec::new() }
+        RootableVec {
+            root: MaybeUninit::uninit(),
+            initialized: false,
+        }
     }
 }
 
 unsafe impl<T: Traceable> Traceable for RootableVec<T> {
     unsafe fn trace(&self, trc: *mut JSTracer) {
-        self.v.trace(trc);
+        // The storage contains a live Vec only while its guard is registered.
+        if self.initialized {
+            self.root.assume_init_ref().data.trace(trc);
+        }
     }
 }
 
 /// A vector of items rooted for the lifetime 'a.
+///
+/// Like `rooted!`, this uses the current runtime's native stack roots and must
+/// be destroyed in reverse rooting order. Extra embedding roots alone are not
+/// sufficient: SpiderMonkey skips them during minor collections, and raw values
+/// in a Vec do not have Heap write barriers. The stack root traces the current
+/// vector allocation during both minor and major collections.
 #[cfg_attr(
     feature = "crown",
     crown::unrooted_must_root_lint::allow_unrooted_interior
 )]
 pub struct RootedVec<'a, T: Traceable + 'static> {
-    root: &'a mut RootableVec<T>,
+    root: super::RootedGuard<'a, Vec<T>>,
+    initialized: &'a mut bool,
 }
 
 impl From<&RootedVec<'_, JSVal>> for JS::HandleValueArray {
     fn from(vec: &RootedVec<'_, JSVal>) -> JS::HandleValueArray {
         JS::HandleValueArray {
-            length_: vec.root.v.len(),
-            elements_: vec.root.v.as_ptr(),
+            length_: vec.len(),
+            elements_: vec.deref().as_ptr(),
         }
     }
 }
@@ -61,43 +76,47 @@ impl From<&super::RootedGuard<'_, Vec<JSVal>>> for JS::HandleValueArray {
 
 impl<'a, T: Traceable + 'static> RootedVec<'a, T> {
     pub fn new(root: &'a mut RootableVec<T>) -> RootedVec<'a, T> {
-        unsafe {
-            RootedTraceableSet::add(root);
+        let cx = Runtime::get().expect("RootedVec requires a current JS runtime");
+        let guard = super::RootedGuard::new(cx.as_ptr(), &mut root.root, Vec::new());
+        root.initialized = true;
+        RootedVec {
+            root: guard,
+            initialized: &mut root.initialized,
         }
-        RootedVec { root }
     }
 
     pub fn from_iter<I>(root: &'a mut RootableVec<T>, iter: I) -> Self
     where
         I: Iterator<Item = T>,
     {
-        unsafe {
-            RootedTraceableSet::add(root);
-        }
-        root.v.extend(iter);
-        RootedVec { root }
+        // Register before advancing the iterator, which can itself allocate JS
+        // values and collect after yielding earlier elements.
+        let mut rooted = Self::new(root);
+        rooted.extend(iter);
+        rooted
     }
 }
 
 impl<'a, T: Traceable + 'static> Drop for RootedVec<'a, T> {
     fn drop(&mut self) {
         self.clear();
-        unsafe {
-            RootedTraceableSet::remove(self.root);
-        }
+        *self.initialized = false;
+        // RootedGuard drops the empty Vec and unregisters the native stack root.
     }
 }
 
 impl<'a, T: Traceable> Deref for RootedVec<'a, T> {
     type Target = Vec<T>;
     fn deref(&self) -> &Vec<T> {
-        &self.root.v
+        &self.root
     }
 }
 
 impl<'a, T: Traceable> DerefMut for RootedVec<'a, T> {
     fn deref_mut(&mut self) -> &mut Vec<T> {
-        &mut self.root.v
+        // Preserve the existing Vec API. As with RootedGuard's mutable access,
+        // callers must not retain this reference across an operation that GCs.
+        unsafe { self.root.as_mut() }
     }
 }
 

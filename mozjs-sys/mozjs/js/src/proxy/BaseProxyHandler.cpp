@@ -1,6 +1,4 @@
-/* -*- Mode: C++; tab-width: 8; indent-tabs-mode: nil; c-basic-offset: 2 -*-
- * vim: set ts=8 sts=2 et sw=2 tw=80:
- * This Source Code Form is subject to the terms of the Mozilla Public
+/* This Source Code Form is subject to the terms of the Mozilla Public
  * License, v. 2.0. If a copy of the MPL was not distributed with this
  * file, You can obtain one at http://mozilla.org/MPL/2.0/. */
 
@@ -256,6 +254,7 @@ bool BaseProxyHandler::getOwnEnumerablePropertyKeys(
 
   /* Select only the enumerable properties through in-place iteration. */
   RootedId id(cx);
+  Rooted<mozilla::Maybe<PropertyDescriptor>> desc(cx);
   size_t i = 0;
   for (size_t j = 0, len = props.length(); j < len; j++) {
     MOZ_ASSERT(i <= j);
@@ -265,8 +264,8 @@ bool BaseProxyHandler::getOwnEnumerablePropertyKeys(
     }
 
     AutoWaivePolicy policy(cx, proxy, id, BaseProxyHandler::GET);
-    Rooted<mozilla::Maybe<PropertyDescriptor>> desc(cx);
     if (!getOwnPropertyDescriptor(cx, proxy, id, &desc)) {
+      desc.reset();
       return false;
     }
     if (desc.isSome()) {
@@ -420,8 +419,7 @@ JS_PUBLIC_API void js::NukeNonCCWProxy(JSContext* cx, HandleObject proxy) {
   MOZ_ASSERT(IsDeadProxyObject(proxy));
 }
 
-JS_PUBLIC_API void js::NukeRemovedCrossCompartmentWrapper(JSContext* cx,
-                                                          JSObject* wrapper) {
+void js::NukeRemovedCrossCompartmentWrapper(JSContext* cx, JSObject* wrapper) {
   MOZ_ASSERT(wrapper->is<CrossCompartmentWrapperObject>());
 
   NotifyGCNukeWrapper(cx, wrapper);

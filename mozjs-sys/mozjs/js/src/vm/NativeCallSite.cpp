@@ -4,7 +4,7 @@
 #include "vm/NativeCallSite.h"
 #include <cstring>
 #include "jsapi.h"
-#include "jsnum.h"
+#include "builtin/Number.h"
 #include "builtin/Array.h"
 #include "js/CallArgs.h"
 #include "js/Conversions.h"

@@ -1,12 +1,12 @@
-# Galileo SpiderMonkey glue ABI 140.12.33
+# Galileo SpiderMonkey glue ABI 153.0.1
 
-This branch extends the exact `mozjs 0.20.0` / `mozjs_sys 140.12.0-2`
-source state at commit `f5cbf8aa6` without changing SpiderMonkey or its public
-Rust API version. It moves Galileo's ownership, proxy, isolated-realm, JIT
-teardown, and WebAssembly preference helpers into the same `libjsglue` archive
-and generated `gluebindings.rs` as the rest of rust-mozjs.
+This branch combines SpiderMonkey 153 ESR, `mozjs 0.25.0` and
+`mozjs_sys 153.0.0-0` from upstream commit `4240999ae` with Galileo's
+embedding APIs. Pin both Rust crates to the same revision. The new version
+uses generated locale bindings and includes the embedding's rooted vectors,
+standalone job queue constructor and extension environment support.
 
-`GalileoMozjsGlueAbi_140_12_33` is the link contract. The generated Rust module
+`GalileoMozjsGlueAbi_153_0_1` is the link contract. The generated Rust module
 keeps an unconditional relocation to that symbol, and the integration test
 calls it. These checks make all stale combinations fail deterministically:
 
@@ -24,7 +24,7 @@ assets:
 
 ```text
 repository:  GalileoBrowser/mozjs
-release tag: galileo-mozjs-glue-abi-140.12.33
+release tag: galileo-mozjs-glue-abi-153.0.1
 asset name:  libmozjs-<Rust target>[-debugmozjs-O3].tar.gz
 ```
 
@@ -49,7 +49,7 @@ tests (and builds tests for OpenHarmony), and stages one verified artifact set.
 After it succeeds:
 
 1. Review and tag the tested commit as
-   `galileo-mozjs-glue-abi-140.12.33`.
+   `galileo-mozjs-glue-abi-153.0.1`.
 2. Create a GitHub release for that tag and attach every required archive from
    the staged `galileo-mozjs-glue-release-assets` workflow artifact.
 3. Generate GitHub build-provenance attestations for all attached archives.
@@ -63,20 +63,20 @@ native archives.
 
 ## GalileoEngine integration
 
-Pin the reviewed commit through Cargo's registry patch so the registry
-`mozjs 0.20.0` and direct `mozjs_sys` users resolve to one
-`mozjs_sys 140.12.0-2` implementation:
+Pin both packages in the browser manifest and update the lockfile together.
 
 ```toml
 [patch.crates-io]
+mozjs = { git = "https://github.com/GalileoBrowser/mozjs", rev = "<reviewed-commit>" }
 mozjs_sys = { git = "https://github.com/GalileoBrowser/mozjs", rev = "<reviewed-commit>" }
 ```
 
-Then regenerate `Cargo.lock`, remove `components/script_bindings/mozjs_dispatch.cpp`
-and its target-directory-scanning build step, and import the helpers from
-`js::glue`. Call `js::glue::galileo_mozjs_glue_abi()` during script-runtime
-initialization and compare it with `js::glue::GALILEO_MOZJS_GLUE_ABI`; this is
-an additional runtime assertion on top of the unconditional link sentinel.
+The runtime compares `js::glue::galileo_mozjs_glue_abi()` with
+`js::glue::GALILEO_MOZJS_GLUE_ABI`. The build also checks the matching
+symbol in both bindings and the archive before installing a prebuilt.
+Build from source until a matching release has passed verification.
+
+## Changes originally introduced on the 140 branch
 
 ## Frontend-only script preparation
 

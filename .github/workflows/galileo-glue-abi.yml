@@ -2,14 +2,14 @@ name: Galileo glue ABI
 
 on:
   push:
-    branches: ["galileo-glue-abi-140"]
+    branches: ["galileo-glue-abi-153"]
   workflow_dispatch:
 
 jobs:
   build:
     uses: ./.github/workflows/build.yml
     with:
-      rust_version: "1.85.0"
+      rust_version: "1.95.0"
       verify_artifacts: false
 
   stage-release-assets:

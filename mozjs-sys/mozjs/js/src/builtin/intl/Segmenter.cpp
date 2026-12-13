@@ -1,30 +1,29 @@
-/* -*- Mode: C++; tab-width: 8; indent-tabs-mode: nil; c-basic-offset: 2 -*-
- * vim: set ts=8 sts=2 et sw=2 tw=80:
- * This Source Code Form is subject to the terms of the Mozilla Public
+/* This Source Code Form is subject to the terms of the Mozilla Public
  * License, v. 2.0. If a copy of the MPL was not distributed with this
  * file, You can obtain one at http://mozilla.org/MPL/2.0/. */
 
 /* Intl.Segmenter implementation. */
 
 #include "builtin/intl/Segmenter.h"
-#include "builtin/intl/IndicConjunctBreakData.h"
 
 #include "mozilla/Assertions.h"
-#include "mozilla/IntegerTypeTraits.h"
-#include "mozilla/intl/ICU4XGeckoDataProvider.h"
-#include "mozilla/Range.h"
 #include "mozilla/UniquePtr.h"
+#include "mozilla/UsingEnum.h"
 
-#include "ICU4XGraphemeClusterSegmenter.h"
-#include "ICU4XSentenceSegmenter.h"
-#include "ICU4XWordSegmenter.h"
 #include "jspubtd.h"
 #include "NamespaceImports.h"
 
 #include "builtin/Array.h"
 #include "builtin/intl/CommonFunctions.h"
+#include "builtin/intl/LocaleNegotiation.h"
+#include "builtin/intl/ParameterNegotiation.h"
+#include "builtin/intl/StringAsciiChars.h"
 #include "gc/AllocKind.h"
 #include "gc/GCContext.h"
+#include "icu4x/GraphemeClusterSegmenter.hpp"
+#include "icu4x/Locale.hpp"
+#include "icu4x/SentenceSegmenter.hpp"
+#include "icu4x/WordSegmenter.hpp"
 #include "js/CallArgs.h"
 #include "js/PropertyDescriptor.h"
 #include "js/PropertySpec.h"
@@ -43,18 +42,10 @@
 #include "vm/NativeObject-inl.h"
 
 using namespace js;
+using namespace js::intl;
 
 const JSClassOps SegmenterObject::classOps_ = {
-    nullptr,                    // addProperty
-    nullptr,                    // delProperty
-    nullptr,                    // enumerate
-    nullptr,                    // newEnumerate
-    nullptr,                    // resolve
-    nullptr,                    // mayResolve
-    SegmenterObject::finalize,  // finalize
-    nullptr,                    // call
-    nullptr,                    // construct
-    nullptr,                    // trace
+    .finalize = SegmenterObject::finalize,
 };
 
 const JSClass SegmenterObject::class_ = {
@@ -68,6 +59,13 @@ const JSClass SegmenterObject::class_ = {
 
 const JSClass& SegmenterObject::protoClass_ = PlainObject::class_;
 
+static bool segmenter_supportedLocalesOf(JSContext* cx, unsigned argc,
+                                         Value* vp);
+
+static bool segmenter_segment(JSContext* cx, unsigned argc, Value* vp);
+
+static bool segmenter_resolvedOptions(JSContext* cx, unsigned argc, Value* vp);
+
 static bool segmenter_toSource(JSContext* cx, unsigned argc, Value* vp) {
   CallArgs args = CallArgsFromVp(argc, vp);
   args.rval().setString(cx->names().Segmenter);
@@ -75,15 +73,13 @@ static bool segmenter_toSource(JSContext* cx, unsigned argc, Value* vp) {
 }
 
 static const JSFunctionSpec segmenter_static_methods[] = {
-    JS_SELF_HOSTED_FN("supportedLocalesOf", "Intl_Segmenter_supportedLocalesOf",
-                      1, 0),
+    JS_FN("supportedLocalesOf", segmenter_supportedLocalesOf, 1, 0),
     JS_FS_END,
 };
 
 static const JSFunctionSpec segmenter_methods[] = {
-    JS_SELF_HOSTED_FN("resolvedOptions", "Intl_Segmenter_resolvedOptions", 0,
-                      0),
-    JS_SELF_HOSTED_FN("segment", "Intl_Segmenter_segment", 1, 0),
+    JS_FN("resolvedOptions", segmenter_resolvedOptions, 0, 0),
+    JS_FN("segment", segmenter_segment, 1, 0),
     JS_FN("toSource", segmenter_toSource, 0, 0),
     JS_FS_END,
 };
@@ -105,6 +101,20 @@ const ClassSpec SegmenterObject::classSpec_ = {
     nullptr,
     ClassSpec::DontDefineConstructor,
 };
+
+static constexpr std::string_view GranularityToString(
+    SegmenterGranularity granularity) {
+  MOZ_USING_ENUM(SegmenterGranularity, Grapheme, Word, Sentence);
+  switch (granularity) {
+    case Grapheme:
+      return "grapheme";
+    case Word:
+      return "word";
+    case Sentence:
+      return "sentence";
+  }
+  MOZ_CRASH("invalid segmenter granularity");
+}
 
 /**
  * Intl.Segmenter ([ locales [ , options ]])
@@ -130,31 +140,69 @@ static bool Segmenter(JSContext* cx, unsigned argc, Value* vp) {
     return false;
   }
 
-  HandleValue locales = args.get(0);
-  HandleValue options = args.get(1);
+  // Step 4. (Inlined ResolveOptions)
 
-  // Steps 4-13.
-  if (!intl::InitializeObject(cx, segmenter, cx->names().InitializeSegmenter,
-                              locales, options)) {
+  // ResolveOptions, step 1.
+  auto* requestedLocales = CanonicalizeLocaleList(cx, args.get(0));
+  if (!requestedLocales) {
     return false;
   }
+  segmenter->setRequestedLocales(requestedLocales);
 
-  // Step 14.
+  auto granularity = SegmenterGranularity::Grapheme;
+  if (args.hasDefined(1)) {
+    // ResolveOptions, steps 2-3.
+    Rooted<JSObject*> options(
+        cx, RequireObjectArg(cx, "options", "Intl.Segmenter", args[1]));
+    if (!options) {
+      return false;
+    }
+
+    // ResolveOptions, step 4.
+    LocaleMatcher matcher;
+    if (!GetLocaleMatcherOption(cx, options, &matcher)) {
+      return false;
+    }
+
+    // ResolveOptions, step 5.
+    //
+    // This implementation only supports the "lookup" locale matcher, therefore
+    // the "localeMatcher" option doesn't need to be stored.
+
+    // ResolveOptions, step 6.
+    //
+    // Intl.Segmenter doesn't support any Unicode extension keys.
+
+    // ResolveOptions, step 7. (Not applicable)
+
+    // ResolveOptions, step 8. (Performed in ResolveLocale)
+
+    // ResolveOptions, step 9. (Return)
+
+    // Step 5. (Not applicable when ResolveOptions is inlined.)
+
+    // Steps 6-7. (Performed in ResolveLocale)
+
+    // Step 8.
+    static constexpr auto granularities = MapOptions<GranularityToString>(
+        SegmenterGranularity::Grapheme, SegmenterGranularity::Word,
+        SegmenterGranularity::Sentence);
+    if (!GetStringOption(cx, options, cx->names().granularity, granularities,
+                         SegmenterGranularity::Grapheme, &granularity)) {
+      return false;
+    }
+  }
+
+  // Step 9.
+  segmenter->setGranularity(granularity);
+
+  // Step 10.
   args.rval().setObject(*segmenter);
   return true;
 }
 
 const JSClassOps SegmentsObject::classOps_ = {
-    nullptr,                   // addProperty
-    nullptr,                   // delProperty
-    nullptr,                   // enumerate
-    nullptr,                   // newEnumerate
-    nullptr,                   // resolve
-    nullptr,                   // mayResolve
-    SegmentsObject::finalize,  // finalize
-    nullptr,                   // call
-    nullptr,                   // construct
-    nullptr,                   // trace
+    .finalize = SegmentsObject::finalize,
 };
 
 const JSClass SegmentsObject::class_ = {
@@ -187,16 +235,7 @@ bool GlobalObject::initSegmentsProto(JSContext* cx,
 }
 
 const JSClassOps SegmentIteratorObject::classOps_ = {
-    nullptr,                          // addProperty
-    nullptr,                          // delProperty
-    nullptr,                          // enumerate
-    nullptr,                          // newEnumerate
-    nullptr,                          // resolve
-    nullptr,                          // mayResolve
-    SegmentIteratorObject::finalize,  // finalize
-    nullptr,                          // call
-    nullptr,                          // construct
-    nullptr,                          // trace
+    .finalize = SegmentIteratorObject::finalize,
 };
 
 const JSClass SegmentIteratorObject::class_ = {
@@ -318,173 +357,219 @@ class SegmenterBreakIteratorType {
 // - destroy: Static method to destroy an instance of `Segmenter`.
 
 struct GraphemeClusterSegmenterBreakIteratorLatin1 {
-  using BreakIterator = capi::ICU4XGraphemeClusterBreakIteratorLatin1;
-  using Segmenter = capi::ICU4XGraphemeClusterSegmenter;
+  using BreakIterator = icu4x::capi::GraphemeClusterBreakIteratorLatin1;
+  using Segmenter = icu4x::capi::GraphemeClusterSegmenter;
   using Char = JS::Latin1Char;
+  using StringView = icu4x::diplomat::capi::DiplomatU8View;
 
   static constexpr auto& create =
-      capi::ICU4XGraphemeClusterSegmenter_segment_latin1;
+      icu4x::capi::icu4x_GraphemeClusterSegmenter_segment_latin1_mv1;
   static constexpr auto& destroy =
-      capi::ICU4XGraphemeClusterBreakIteratorLatin1_destroy;
+      icu4x::capi::icu4x_GraphemeClusterBreakIteratorLatin1_destroy_mv1;
   static constexpr auto& next =
-      capi::ICU4XGraphemeClusterBreakIteratorLatin1_next;
+      icu4x::capi::icu4x_GraphemeClusterBreakIteratorLatin1_next_mv1;
 
   static bool isWordLike(const BreakIterator*) { return false; }
 };
 
 struct GraphemeClusterSegmenterBreakIteratorTwoByte {
-  using BreakIterator = capi::ICU4XGraphemeClusterBreakIteratorUtf16;
-  using Segmenter = capi::ICU4XGraphemeClusterSegmenter;
+  using BreakIterator = icu4x::capi::GraphemeClusterBreakIteratorUtf16;
+  using Segmenter = icu4x::capi::GraphemeClusterSegmenter;
   using Char = char16_t;
+  using StringView = icu4x::diplomat::capi::DiplomatString16View;
 
   static constexpr auto& create =
-      capi::ICU4XGraphemeClusterSegmenter_segment_utf16;
+      icu4x::capi::icu4x_GraphemeClusterSegmenter_segment_utf16_mv1;
   static constexpr auto& destroy =
-      capi::ICU4XGraphemeClusterBreakIteratorUtf16_destroy;
+      icu4x::capi::icu4x_GraphemeClusterBreakIteratorUtf16_destroy_mv1;
   static constexpr auto& next =
-      capi::ICU4XGraphemeClusterBreakIteratorUtf16_next;
+      icu4x::capi::icu4x_GraphemeClusterBreakIteratorUtf16_next_mv1;
 
   static bool isWordLike(const BreakIterator*) { return false; }
 };
 
 struct GraphemeClusterSegmenter {
-  using Segmenter = capi::ICU4XGraphemeClusterSegmenter;
+  using Segmenter = icu4x::capi::GraphemeClusterSegmenter;
   using BreakIteratorLatin1 =
       SegmenterBreakIteratorType<GraphemeClusterSegmenterBreakIteratorLatin1>;
   using BreakIteratorTwoByte =
       SegmenterBreakIteratorType<GraphemeClusterSegmenterBreakIteratorTwoByte>;
 
-  static constexpr auto& create = capi::ICU4XGraphemeClusterSegmenter_create;
-  static constexpr auto& destroy = capi::ICU4XGraphemeClusterSegmenter_destroy;
+  static constexpr auto& create =
+      icu4x::capi::icu4x_GraphemeClusterSegmenter_create_mv1;
+  static constexpr auto& destroy =
+      icu4x::capi::icu4x_GraphemeClusterSegmenter_destroy_mv1;
 };
 
 struct WordSegmenterBreakIteratorLatin1 {
-  using BreakIterator = capi::ICU4XWordBreakIteratorLatin1;
-  using Segmenter = capi::ICU4XWordSegmenter;
+  using BreakIterator = icu4x::capi::WordBreakIteratorLatin1;
+  using Segmenter = icu4x::capi::WordSegmenter;
   using Char = JS::Latin1Char;
+  using StringView = icu4x::diplomat::capi::DiplomatU8View;
 
-  static constexpr auto& create = capi::ICU4XWordSegmenter_segment_latin1;
-  static constexpr auto& destroy = capi::ICU4XWordBreakIteratorLatin1_destroy;
-  static constexpr auto& next = capi::ICU4XWordBreakIteratorLatin1_next;
+  static constexpr auto& create =
+      icu4x::capi::icu4x_WordSegmenter_segment_latin1_mv1;
+  static constexpr auto& destroy =
+      icu4x::capi::icu4x_WordBreakIteratorLatin1_destroy_mv1;
+  static constexpr auto& next =
+      icu4x::capi::icu4x_WordBreakIteratorLatin1_next_mv1;
   static constexpr auto& isWordLike =
-      capi::ICU4XWordBreakIteratorLatin1_is_word_like;
+      icu4x::capi::icu4x_WordBreakIteratorLatin1_is_word_like_mv1;
 };
 
 struct WordSegmenterBreakIteratorTwoByte {
-  using BreakIterator = capi::ICU4XWordBreakIteratorUtf16;
-  using Segmenter = capi::ICU4XWordSegmenter;
+  using BreakIterator = icu4x::capi::WordBreakIteratorUtf16;
+  using Segmenter = icu4x::capi::WordSegmenter;
   using Char = char16_t;
+  using StringView = icu4x::diplomat::capi::DiplomatString16View;
 
-  static constexpr auto& create = capi::ICU4XWordSegmenter_segment_utf16;
-  static constexpr auto& destroy = capi::ICU4XWordBreakIteratorUtf16_destroy;
-  static constexpr auto& next = capi::ICU4XWordBreakIteratorUtf16_next;
+  static constexpr auto& create =
+      icu4x::capi::icu4x_WordSegmenter_segment_utf16_mv1;
+  static constexpr auto& destroy =
+      icu4x::capi::icu4x_WordBreakIteratorUtf16_destroy_mv1;
+  static constexpr auto& next =
+      icu4x::capi::icu4x_WordBreakIteratorUtf16_next_mv1;
   static constexpr auto& isWordLike =
-      capi::ICU4XWordBreakIteratorUtf16_is_word_like;
+      icu4x::capi::icu4x_WordBreakIteratorUtf16_is_word_like_mv1;
 };
 
 struct WordSegmenter {
-  using Segmenter = capi::ICU4XWordSegmenter;
+  using Segmenter = icu4x::capi::WordSegmenter;
   using BreakIteratorLatin1 =
       SegmenterBreakIteratorType<WordSegmenterBreakIteratorLatin1>;
   using BreakIteratorTwoByte =
       SegmenterBreakIteratorType<WordSegmenterBreakIteratorTwoByte>;
 
-  static constexpr auto& create = capi::ICU4XWordSegmenter_create_auto;
-  static constexpr auto& destroy = capi::ICU4XWordSegmenter_destroy;
+  static constexpr auto& create =
+      icu4x::capi::icu4x_WordSegmenter_create_auto_with_content_locale_mv1;
+  static constexpr auto& destroy = icu4x::capi::icu4x_WordSegmenter_destroy_mv1;
 };
 
 struct SentenceSegmenterBreakIteratorLatin1 {
-  using BreakIterator = capi::ICU4XSentenceBreakIteratorLatin1;
-  using Segmenter = capi::ICU4XSentenceSegmenter;
+  using BreakIterator = icu4x::capi::SentenceBreakIteratorLatin1;
+  using Segmenter = icu4x::capi::SentenceSegmenter;
   using Char = JS::Latin1Char;
+  using StringView = icu4x::diplomat::capi::DiplomatU8View;
 
-  static constexpr auto& create = capi::ICU4XSentenceSegmenter_segment_latin1;
+  static constexpr auto& create =
+      icu4x::capi::icu4x_SentenceSegmenter_segment_latin1_mv1;
   static constexpr auto& destroy =
-      capi::ICU4XSentenceBreakIteratorLatin1_destroy;
-  static constexpr auto& next = capi::ICU4XSentenceBreakIteratorLatin1_next;
+      icu4x::capi::icu4x_SentenceBreakIteratorLatin1_destroy_mv1;
+  static constexpr auto& next =
+      icu4x::capi::icu4x_SentenceBreakIteratorLatin1_next_mv1;
 
   static bool isWordLike(const BreakIterator*) { return false; }
 };
 
 struct SentenceSegmenterBreakIteratorTwoByte {
-  using BreakIterator = capi::ICU4XSentenceBreakIteratorUtf16;
-  using Segmenter = capi::ICU4XSentenceSegmenter;
+  using BreakIterator = icu4x::capi::SentenceBreakIteratorUtf16;
+  using Segmenter = icu4x::capi::SentenceSegmenter;
   using Char = char16_t;
+  using StringView = icu4x::diplomat::capi::DiplomatString16View;
 
-  static constexpr auto& create = capi::ICU4XSentenceSegmenter_segment_utf16;
+  static constexpr auto& create =
+      icu4x::capi::icu4x_SentenceSegmenter_segment_utf16_mv1;
   static constexpr auto& destroy =
-      capi::ICU4XSentenceBreakIteratorUtf16_destroy;
-  static constexpr auto& next = capi::ICU4XSentenceBreakIteratorUtf16_next;
+      icu4x::capi::icu4x_SentenceBreakIteratorUtf16_destroy_mv1;
+  static constexpr auto& next =
+      icu4x::capi::icu4x_SentenceBreakIteratorUtf16_next_mv1;
 
   static bool isWordLike(const BreakIterator*) { return false; }
 };
 
 struct SentenceSegmenter {
-  using Segmenter = capi::ICU4XSentenceSegmenter;
+  using Segmenter = icu4x::capi::SentenceSegmenter;
   using BreakIteratorLatin1 =
       SegmenterBreakIteratorType<SentenceSegmenterBreakIteratorLatin1>;
   using BreakIteratorTwoByte =
       SegmenterBreakIteratorType<SentenceSegmenterBreakIteratorTwoByte>;
 
-  static constexpr auto& create = capi::ICU4XSentenceSegmenter_create;
-  static constexpr auto& destroy = capi::ICU4XSentenceSegmenter_destroy;
+  static constexpr auto& create =
+      icu4x::capi::icu4x_SentenceSegmenter_create_with_content_locale_mv1;
+  static constexpr auto& destroy =
+      icu4x::capi::icu4x_SentenceSegmenter_destroy_mv1;
 };
 
+class ICU4XLocaleDeleter {
+ public:
+  void operator()(icu4x::capi::Locale* ptr) {
+    icu4x::capi::icu4x_Locale_destroy_mv1(ptr);
+  }
+};
+
+using UniqueICU4XLocale =
+    mozilla::UniquePtr<icu4x::capi::Locale, ICU4XLocaleDeleter>;
+
+static UniqueICU4XLocale CreateICU4XLocale(JSContext* cx, LanguageId locale) {
+  auto str = locale.toString();
+  auto result =
+      icu4x::capi::icu4x_Locale_from_string_mv1({str.data(), str.length()});
+  if (!result.is_ok) {
+    ReportInternalError(cx);
+    return nullptr;
+  }
+  return UniqueICU4XLocale{result.ok};
+}
+
 /**
- * Create a new ICU4X segmenter instance.
+ * Create a new, locale-invariant ICU4X segmenter instance.
  */
 template <typename Interface>
-static typename Interface::Segmenter* CreateSegmenter(JSContext* cx) {
-  auto result = Interface::create(mozilla::intl::GetDataProvider());
+static typename Interface::Segmenter* CreateSegmenter() {
+  return Interface::create();
+}
+
+/**
+ * Create a new ICU4X segmenter instance, tailored for |locale|.
+ */
+template <typename Interface>
+static typename Interface::Segmenter* CreateSegmenter(JSContext* cx,
+                                                      LanguageId locale) {
+  auto loc = CreateICU4XLocale(cx, locale);
+  if (!loc) {
+    return nullptr;
+  }
+
+  auto result = Interface::create(loc.get());
   if (!result.is_ok) {
-    intl::ReportInternalError(cx);
+    ReportInternalError(cx);
     return nullptr;
   }
   return result.ok;
 }
 
-static bool EnsureInternalsResolved(JSContext* cx,
-                                    Handle<SegmenterObject*> segmenter) {
-  if (segmenter->getLocale()) {
+/**
+ * Resolve the actual locale to finish initialization of the Segmenter.
+ */
+static bool ResolveLocale(JSContext* cx, Handle<SegmenterObject*> segmenter) {
+  // Return if the locale was already resolved.
+  if (segmenter->isLocaleResolved()) {
     return true;
   }
 
-  Rooted<JS::Value> value(cx);
+  Rooted<ArrayObject*> requestedLocales(
+      cx, &segmenter->getRequestedLocales()->as<ArrayObject>());
 
-  Rooted<JSObject*> internals(cx, intl::GetInternalsObject(cx, segmenter));
-  if (!internals) {
+  // %Intl.Segmenter%.[[RelevantExtensionKeys]] is « ».
+  mozilla::EnumSet<UnicodeExtensionKey> relevantExtensionKeys{};
+
+  // Initialize locale options from constructor arguments.
+  Rooted<LocaleOptions> localeOptions(cx);
+
+  // Use the default locale data.
+  auto localeData = LocaleData::Default;
+
+  // Resolve the actual locale.
+  Rooted<ResolvedLocale> resolved(cx);
+  if (!ResolveLocale(cx, AvailableLocaleKind::Segmenter, requestedLocales,
+                     localeOptions, relevantExtensionKeys, localeData,
+                     &resolved)) {
     return false;
   }
 
-  if (!GetProperty(cx, internals, internals, cx->names().locale, &value)) {
-    return false;
-  }
-  Rooted<JSString*> locale(cx, value.toString());
-
-  if (!GetProperty(cx, internals, internals, cx->names().granularity, &value)) {
-    return false;
-  }
-
-  SegmenterGranularity granularity;
-  {
-    JSLinearString* linear = value.toString()->ensureLinear(cx);
-    if (!linear) {
-      return false;
-    }
-
-    if (StringEqualsLiteral(linear, "grapheme")) {
-      granularity = SegmenterGranularity::Grapheme;
-    } else if (StringEqualsLiteral(linear, "word")) {
-      granularity = SegmenterGranularity::Word;
-    } else {
-      MOZ_ASSERT(StringEqualsLiteral(linear, "sentence"));
-      granularity = SegmenterGranularity::Sentence;
-    }
-  }
-
-  switch (granularity) {
+  switch (segmenter->getGranularity()) {
     case SegmenterGranularity::Grapheme: {
-      auto* seg = CreateSegmenter<GraphemeClusterSegmenter>(cx);
+      auto* seg = CreateSegmenter<GraphemeClusterSegmenter>();
       if (!seg) {
         return false;
       }
@@ -492,7 +577,7 @@ static bool EnsureInternalsResolved(JSContext* cx,
       break;
     }
     case SegmenterGranularity::Word: {
-      auto* seg = CreateSegmenter<WordSegmenter>(cx);
+      auto* seg = CreateSegmenter<WordSegmenter>(cx, resolved.dataLocale());
       if (!seg) {
         return false;
       }
@@ -500,7 +585,7 @@ static bool EnsureInternalsResolved(JSContext* cx,
       break;
     }
     case SegmenterGranularity::Sentence: {
-      auto* seg = CreateSegmenter<SentenceSegmenter>(cx);
+      auto* seg = CreateSegmenter<SentenceSegmenter>(cx, resolved.dataLocale());
       if (!seg) {
         return false;
       }
@@ -509,9 +594,14 @@ static bool EnsureInternalsResolved(JSContext* cx,
     }
   }
 
+  // Finish initialization by setting the actual locale.
+  auto* locale = resolved.toLocale(cx);
+  if (!locale) {
+    return false;
+  }
   segmenter->setLocale(locale);
-  segmenter->setGranularity(granularity);
 
+  MOZ_ASSERT(segmenter->isLocaleResolved(), "locale successfully resolved");
   return true;
 }
 
@@ -601,10 +691,10 @@ void SegmentsObject::finalize(JS::GCContext* gcx, JSObject* obj) {
   if (auto chars = segments->getStringChars()) {
     size_t length = segments->getString()->length();
     if (chars.has<JS::Latin1Char>()) {
-      intl::RemoveICUCellMemory(gcx, segments, length * sizeof(JS::Latin1Char));
+      RemoveICUCellMemory(gcx, segments, length * sizeof(JS::Latin1Char));
       js_free(chars.data<JS::Latin1Char>());
     } else {
-      intl::RemoveICUCellMemory(gcx, segments, length * sizeof(char16_t));
+      RemoveICUCellMemory(gcx, segments, length * sizeof(char16_t));
       js_free(chars.data<char16_t>());
     }
   }
@@ -622,10 +712,10 @@ void SegmentIteratorObject::finalize(JS::GCContext* gcx, JSObject* obj) {
   if (auto chars = iterator->getStringChars()) {
     size_t length = iterator->getString()->length();
     if (chars.has<JS::Latin1Char>()) {
-      intl::RemoveICUCellMemory(gcx, iterator, length * sizeof(JS::Latin1Char));
+      RemoveICUCellMemory(gcx, iterator, length * sizeof(JS::Latin1Char));
       js_free(chars.data<JS::Latin1Char>());
     } else {
-      intl::RemoveICUCellMemory(gcx, iterator, length * sizeof(char16_t));
+      RemoveICUCellMemory(gcx, iterator, length * sizeof(char16_t));
       js_free(chars.data<char16_t>());
     }
   }
@@ -640,233 +730,7 @@ static Boundaries FindBoundaryFrom(Handle<T*> segments, int32_t index) {
   MOZ_ASSERT(0 <= index && uint32_t(index) < segments->getString()->length());
 
   Iterator iter(segments->getBreakIterator());
-  const int32_t offset = segments->getBreakIteratorOffset();
-  MOZ_ASSERT(offset <= segments->getIndex());
-  MOZ_ASSERT(offset <= index);
-  Boundaries boundaries = FindBoundaryFrom(
-      iter, segments->getIndex() - offset, index - offset);
-  boundaries.startIndex += offset;
-  boundaries.endIndex += offset;
-  return boundaries;
-}
-
-static bool IsUnicode17RemovedExtendedPictographic(uint32_t codePoint) {
-  struct CodePointRange {
-    uint32_t first;
-    uint32_t last;
-  };
-  // ICU4X 1.5 carries Unicode 16 grapheme properties. Unicode 17 narrows the
-  // Extended_Pictographic property for these reserved and text-presentation
-  // ranges. Keep this sorted table as the version delta so the existing ICU4X
-  // state machine can be corrected without changing word or sentence breaks.
-  static constexpr CodePointRange removed[] = {
-      {0x2388, 0x2388}, {0x2605, 0x2605}, {0x2607, 0x260D},
-      {0x260F, 0x2610}, {0x2612, 0x2612}, {0x2616, 0x2617},
-      {0x2619, 0x261C}, {0x261E, 0x261F}, {0x2621, 0x2621},
-      {0x2624, 0x2625}, {0x2627, 0x2629}, {0x262B, 0x262D},
-      {0x2630, 0x2637}, {0x263B, 0x263F}, {0x2641, 0x2641},
-      {0x2643, 0x2647}, {0x2654, 0x265E}, {0x2661, 0x2662},
-      {0x2664, 0x2664}, {0x2667, 0x2667}, {0x2669, 0x267A},
-      {0x267C, 0x267D}, {0x2680, 0x2685}, {0x2690, 0x2691},
-      {0x2698, 0x2698}, {0x269A, 0x269A}, {0x269D, 0x269F},
-      {0x26A2, 0x26A6}, {0x26A8, 0x26A9}, {0x26AC, 0x26AF},
-      {0x26B2, 0x26BC}, {0x26BF, 0x26C3}, {0x26C6, 0x26C7},
-      {0x26C9, 0x26CD}, {0x26D0, 0x26D0}, {0x26D2, 0x26D2},
-      {0x26D5, 0x26E8}, {0x26EB, 0x26EF}, {0x26F6, 0x26F6},
-      {0x26FB, 0x26FC}, {0x26FE, 0x2701}, {0x2703, 0x2704},
-      {0x270E, 0x270E}, {0x2710, 0x2711}, {0x2765, 0x2767},
-      {0x1F000, 0x1F003}, {0x1F005, 0x1F02B}, {0x1F030, 0x1F093},
-      {0x1F0A0, 0x1F0AE}, {0x1F0B1, 0x1F0BF}, {0x1F0C1, 0x1F0CE},
-      {0x1F0D1, 0x1F0F5}, {0x1F10D, 0x1F10F}, {0x1F12F, 0x1F12F},
-      {0x1F16C, 0x1F16F}, {0x1F1AD, 0x1F1AD}, {0x1F260, 0x1F265},
-      {0x1F322, 0x1F323}, {0x1F394, 0x1F395}, {0x1F398, 0x1F398},
-      {0x1F39C, 0x1F39D}, {0x1F3F1, 0x1F3F2}, {0x1F3F6, 0x1F3F6},
-      {0x1F4FE, 0x1F4FE}, {0x1F546, 0x1F548}, {0x1F54F, 0x1F54F},
-      {0x1F568, 0x1F56E}, {0x1F571, 0x1F572}, {0x1F57B, 0x1F586},
-      {0x1F588, 0x1F589}, {0x1F58E, 0x1F58F}, {0x1F591, 0x1F594},
-      {0x1F597, 0x1F5A3}, {0x1F5A6, 0x1F5A7}, {0x1F5A9, 0x1F5B0},
-      {0x1F5B3, 0x1F5BB}, {0x1F5BD, 0x1F5C1}, {0x1F5C5, 0x1F5D0},
-      {0x1F5D4, 0x1F5DB}, {0x1F5DF, 0x1F5E0}, {0x1F5E2, 0x1F5E2},
-      {0x1F5E4, 0x1F5E7}, {0x1F5E9, 0x1F5EE}, {0x1F5F0, 0x1F5F2},
-      {0x1F5F4, 0x1F5F9}, {0x1F6C6, 0x1F6CA}, {0x1F6D3, 0x1F6D4},
-      {0x1F6E6, 0x1F6E8}, {0x1F6EA, 0x1F6EA}, {0x1F6F1, 0x1F6F2},
-      {0x1F774, 0x1F77F}, {0x1F7D5, 0x1F7D9}, {0x1F8B0, 0x1F8BB},
-      {0x1F8C0, 0x1F8C1}, {0x1F8D0, 0x1F8D8}, {0x1FA00, 0x1FA57},
-      {0x1FA60, 0x1FA6D},
-  };
-
-  if (codePoint < removed[0].first) {
-    return false;
-  }
-
-  size_t low = 0;
-  size_t high = sizeof(removed) / sizeof(removed[0]);
-  while (low < high) {
-    const size_t middle = low + (high - low) / 2;
-    if (codePoint < removed[middle].first) {
-      high = middle;
-    } else if (codePoint > removed[middle].last) {
-      low = middle + 1;
-    } else {
-      return true;
-    }
-  }
-  return false;
-}
-
-static uint32_t CodePointAt(const char16_t* text, int32_t length,
-                            int32_t position) {
-  MOZ_ASSERT(0 <= position && position < length);
-  uint32_t codePoint = text[position++];
-  if (codePoint >= 0xD800 && codePoint <= 0xDBFF && position < length &&
-      text[position] >= 0xDC00 && text[position] <= 0xDFFF) {
-    codePoint = 0x10000 + ((codePoint - 0xD800) << 10) +
-                (text[position] - 0xDC00);
-  }
-  return codePoint;
-}
-
-static uint32_t CodePointBefore(const char16_t* text, int32_t position,
-                               int32_t* codePointStart) {
-  MOZ_ASSERT(position > 0);
-  int32_t start = position - 1;
-  uint32_t codePoint = text[start];
-  if (codePoint >= 0xDC00 && codePoint <= 0xDFFF && start > 0 &&
-      text[start - 1] >= 0xD800 && text[start - 1] <= 0xDBFF) {
-    --start;
-    codePoint = 0x10000 + ((text[start] - 0xD800) << 10) +
-                (text[start + 1] - 0xDC00);
-  }
-  *codePointStart = start;
-  return codePoint;
-}
-
-// Unicode 17 GB9c: do not break before a consonant when the preceding run is
-// Consonant (Extend|Linker)* Linker (Extend|Linker)*.
-static bool IsUnicode17IndicConjunctBreakBoundary(const char16_t* text,
-                                                   int32_t length,
-                                                   int32_t boundary) {
-  if (boundary <= 0 || boundary >= length ||
-      GetIndicConjunctBreak(CodePointAt(text, length, boundary)) !=
-          IndicConjunctBreak::Consonant) {
-    return false;
-  }
-
-  bool hasLinker = false;
-  int32_t position = boundary;
-  while (position > 0) {
-    int32_t codePointStart;
-    uint32_t codePoint = CodePointBefore(text, position, &codePointStart);
-    switch (GetIndicConjunctBreak(codePoint)) {
-      case IndicConjunctBreak::Consonant:
-        return hasLinker;
-      case IndicConjunctBreak::Extend:
-        position = codePointStart;
-        break;
-      case IndicConjunctBreak::Linker:
-        hasLinker = true;
-        position = codePointStart;
-        break;
-      case IndicConjunctBreak::None:
-        return false;
-    }
-  }
-  return false;
-}
-
-template <typename Interface, typename T>
-static Boundaries FindPreviousGraphemeBoundary(Handle<T*> segments,
-                                               int32_t boundary);
-
-template <typename T>
-static Boundaries ApplyUnicode17IndicConjunctBreakDelta(
-    Handle<T*> segments, Boundaries boundaries) {
-  if (segments->hasLatin1StringChars()) {
-    return boundaries;
-  }
-
-  const auto chars = segments->getStringChars();
-  MOZ_ASSERT(chars);
-  const char16_t* text = chars.template data<char16_t>();
-  const int32_t length = static_cast<int32_t>(segments->getString()->length());
-  int32_t start = boundaries.startIndex;
-  int32_t end = boundaries.endIndex;
-
-  // A random-access containing() request can land on the consonant after a
-  // break ICU4X did not remove. Walk back through the base iterator's clusters
-  // until the entire corrected cluster start is known.
-  while (start > 0 &&
-         IsUnicode17IndicConjunctBreakBoundary(text, length, start)) {
-    Boundaries previous = FindPreviousGraphemeBoundary<
-        GraphemeClusterSegmenterBreakIteratorTwoByte>(segments, start);
-    start = previous.startIndex;
-  }
-
-  // Forward iteration already consumed the original cluster end. Consume
-  // additional ICU4X clusters while each boundary is removed by GB9c, keeping
-  // the cached iterator synchronized with the corrected end position.
-  if (segments->getBreakIterator()) {
-    GraphemeClusterSegmenter::BreakIteratorTwoByte iter(
-        segments->getBreakIterator());
-    const int32_t offset = segments->getBreakIteratorOffset();
-    while (end < length &&
-           IsUnicode17IndicConjunctBreakBoundary(text, length, end)) {
-      const int32_t next = iter.next();
-      if (next < 0) {
-        break;
-      }
-      MOZ_ASSERT(next + offset > end);
-      end = next + offset;
-    }
-  }
-  return {start, end, boundaries.isWordLike};
-}
-
-template <typename T>
-static Boundaries ApplyUnicode17GraphemePropertyDelta(Handle<T*> segments,
-                                                       int32_t index,
-                                                       Boundaries boundaries) {
-  if (segments->hasLatin1StringChars()) {
-    return boundaries;
-  }
-
-  const auto chars = segments->getStringChars();
-  MOZ_ASSERT(chars);
-  const char16_t* text = chars.template data<char16_t>();
-  int32_t position = boundaries.startIndex;
-  int32_t start = boundaries.startIndex;
-  int32_t end = boundaries.endIndex;
-  while (position < boundaries.endIndex) {
-    const int32_t codePointStart = position;
-    uint32_t codePoint = text[position++];
-    if (codePoint >= 0xD800 && codePoint <= 0xDBFF &&
-        position < boundaries.endIndex && text[position] >= 0xDC00 &&
-        text[position] <= 0xDFFF) {
-      codePoint = 0x10000 + ((codePoint - 0xD800) << 10) +
-                  (text[position++] - 0xDC00);
-    }
-
-    // GB11 no longer joins a Unicode 17 non-pictograph immediately after ZWJ
-    // to the preceding emoji cluster. The preceding ICU4X result contains
-    // both sides only when the older property table joined them.
-    if (codePointStart > boundaries.startIndex &&
-        text[codePointStart - 1] == 0x200D &&
-        IsUnicode17RemovedExtendedPictographic(codePoint)) {
-      if (codePointStart <= index) {
-        start = codePointStart;
-      } else {
-        end = codePointStart;
-        // ICU4X already advanced past its unsplit boundary. Restart its
-        // iterator at the corrected boundary so the next segment request
-        // remains in sync, scanning only the unconsumed suffix.
-        DestroyBreakIterator(segments.get());
-        segments->setBreakIterator(nullptr);
-        segments->setBreakIteratorOffset(end);
-        break;
-      }
-    }
-  }
-  return {start, end, boundaries.isWordLike};
+  return FindBoundaryFrom(iter, segments->getIndex(), index);
 }
 
 template <typename T>
@@ -875,10 +739,8 @@ static Boundaries GraphemeBoundaries(Handle<T*> segments, int32_t index) {
     return FindBoundaryFrom<GraphemeClusterSegmenter::BreakIteratorLatin1>(
         segments, index);
   }
-  Boundaries boundaries = FindBoundaryFrom<
-      GraphemeClusterSegmenter::BreakIteratorTwoByte>(segments, index);
-  boundaries = ApplyUnicode17IndicConjunctBreakDelta(segments, boundaries);
-  return ApplyUnicode17GraphemePropertyDelta(segments, index, boundaries);
+  return FindBoundaryFrom<GraphemeClusterSegmenter::BreakIteratorTwoByte>(
+      segments, index);
 }
 
 template <typename T>
@@ -925,7 +787,7 @@ static bool EnsureStringChars(JSContext* cx, Handle<T*> segments) {
     }
     segments->setStringChars(SegmentsStringChars{chars.release()});
 
-    intl::AddICUCellMemory(segments, length * sizeof(JS::Latin1Char));
+    AddICUCellMemory(segments, length * sizeof(JS::Latin1Char));
   } else {
     auto chars = DuplicateString(cx, string->twoByteChars(nogc), length);
     if (!chars) {
@@ -933,7 +795,7 @@ static bool EnsureStringChars(JSContext* cx, Handle<T*> segments) {
     }
     segments->setStringChars(SegmentsStringChars{chars.release()});
 
-    intl::AddICUCellMemory(segments, length * sizeof(char16_t));
+    AddICUCellMemory(segments, length * sizeof(char16_t));
   }
   return true;
 }
@@ -942,7 +804,7 @@ static bool EnsureStringChars(JSContext* cx, Handle<T*> segments) {
  * Create a new ICU4X break iterator instance.
  */
 template <typename Interface, typename T>
-static auto* CreateBreakIterator(Handle<T*> segments, size_t offset) {
+static auto* CreateBreakIterator(Handle<T*> segments) {
   void* segmenter = segments->getSegmenter()->getSegmenter();
   MOZ_ASSERT(segmenter);
 
@@ -950,28 +812,11 @@ static auto* CreateBreakIterator(Handle<T*> segments, size_t offset) {
   MOZ_ASSERT(chars);
 
   size_t length = segments->getString()->length();
-  MOZ_ASSERT(offset < length);
 
   auto* seg = static_cast<const typename Interface::Segmenter*>(segmenter);
-  auto* ch = chars.template data<typename Interface::Char>() + offset;
-  return Interface::create(seg, ch, length - offset);
-}
-
-template <typename Interface, typename T>
-static Boundaries FindPreviousGraphemeBoundary(Handle<T*> segments,
-                                               int32_t boundary) {
-  const int32_t offset = segments->getBreakIteratorOffset();
-  MOZ_ASSERT(boundary > offset);
-
-  auto* brk = CreateBreakIterator<Interface>(segments, offset);
-  SegmenterBreakIteratorType<Interface> iter(brk);
-  Boundaries previous =
-      FindBoundaryFrom(iter, 0, boundary - offset - 1);
-  DestroyBreakIterator<Interface>(brk);
-  previous.startIndex += offset;
-  previous.endIndex += offset;
-  MOZ_ASSERT(previous.endIndex == boundary);
-  return previous;
+  auto* ch = chars.template data<typename Interface::Char>();
+  typename Interface::StringView view{ch, length};
+  return Interface::create(seg, view);
 }
 
 /**
@@ -994,12 +839,14 @@ static bool EnsureBreakIterator(JSContext* cx, Handle<T*> segments,
     // Reset internal state.
     segments->setBreakIterator(nullptr);
     segments->setIndex(0);
-    segments->setBreakIteratorOffset(0);
-  } else if (index < segments->getIndex()) {
-    // A corrected grapheme boundary can discard an iterator after splitting
-    // one ICU4X segment. A backwards request must restart at the string start.
-    segments->setIndex(0);
-    segments->setBreakIteratorOffset(0);
+  }
+
+  // Ensure the locale is resolved.
+  if (!segments->getSegmenter()->isLocaleResolved()) {
+    Rooted<SegmenterObject*> segmenter(cx, segments->getSegmenter());
+    if (!ResolveLocale(cx, segmenter)) {
+      return false;
+    }
   }
 
   // Ensure the string characters can be passed to ICU4X.
@@ -1015,31 +862,28 @@ static bool EnsureBreakIterator(JSContext* cx, Handle<T*> segments,
     case SegmenterGranularity::Grapheme: {
       if (isLatin1) {
         brk = CreateBreakIterator<GraphemeClusterSegmenterBreakIteratorLatin1>(
-            segments, segments->getBreakIteratorOffset());
+            segments);
       } else {
         brk = CreateBreakIterator<GraphemeClusterSegmenterBreakIteratorTwoByte>(
-            segments, segments->getBreakIteratorOffset());
+            segments);
       }
       break;
     }
     case SegmenterGranularity::Word: {
       if (isLatin1) {
-        brk = CreateBreakIterator<WordSegmenterBreakIteratorLatin1>(
-            segments, segments->getBreakIteratorOffset());
+        brk = CreateBreakIterator<WordSegmenterBreakIteratorLatin1>(segments);
       } else {
-        brk = CreateBreakIterator<WordSegmenterBreakIteratorTwoByte>(
-            segments, segments->getBreakIteratorOffset());
+        brk = CreateBreakIterator<WordSegmenterBreakIteratorTwoByte>(segments);
       }
       break;
     }
     case SegmenterGranularity::Sentence: {
       if (isLatin1) {
         brk =
-            CreateBreakIterator<SentenceSegmenterBreakIteratorLatin1>(
-                segments, segments->getBreakIteratorOffset());
+            CreateBreakIterator<SentenceSegmenterBreakIteratorLatin1>(segments);
       } else {
         brk = CreateBreakIterator<SentenceSegmenterBreakIteratorTwoByte>(
-            segments, segments->getBreakIteratorOffset());
+            segments);
       }
       break;
     }
@@ -1048,8 +892,7 @@ static bool EnsureBreakIterator(JSContext* cx, Handle<T*> segments,
   MOZ_RELEASE_ASSERT(brk);
   segments->setBreakIterator(brk);
 
-  MOZ_ASSERT(segments->getIndex() == segments->getBreakIteratorOffset(),
-             "a new break iterator starts at its stored offset");
+  MOZ_ASSERT(segments->getIndex() == 0, "index is initially zero");
 
   return true;
 }
@@ -1107,28 +950,21 @@ static ArrayObject* FindSegmentBoundaries(JSContext* cx, Handle<T*> segments,
   return CreateBoundaries(cx, boundaries, segments->getGranularity());
 }
 
-bool js::intl_CreateSegmentsObject(JSContext* cx, unsigned argc, Value* vp) {
-  CallArgs args = CallArgsFromVp(argc, vp);
-  MOZ_ASSERT(args.length() == 2);
-
-  Rooted<SegmenterObject*> segmenter(cx,
-                                     &args[0].toObject().as<SegmenterObject>());
-  Rooted<JSString*> string(cx, args[1].toString());
-
-  // Ensure the internal properties are resolved.
-  if (!EnsureInternalsResolved(cx, segmenter)) {
-    return false;
-  }
-
+/**
+ * Create a new Segments object.
+ */
+static SegmentsObject* CreateSegmentsObject(JSContext* cx,
+                                            Handle<SegmenterObject*> segmenter,
+                                            Handle<JSString*> string) {
   Rooted<JSObject*> proto(
       cx, GlobalObject::getOrCreateSegmentsPrototype(cx, cx->global()));
   if (!proto) {
-    return false;
+    return nullptr;
   }
 
   auto* segments = NewObjectWithGivenProto<SegmentsObject>(cx, proto);
   if (!segments) {
-    return false;
+    return nullptr;
   }
 
   segments->setSegmenter(segmenter);
@@ -1136,8 +972,7 @@ bool js::intl_CreateSegmentsObject(JSContext* cx, unsigned argc, Value* vp) {
   segments->setString(string);
   segments->setIndex(0);
 
-  args.rval().setObject(*segments);
-  return true;
+  return segments;
 }
 
 bool js::intl_CreateSegmentIterator(JSContext* cx, unsigned argc, Value* vp) {
@@ -1207,5 +1042,105 @@ bool js::intl_FindNextSegmentBoundaries(JSContext* cx, unsigned argc,
   }
 
   args.rval().setObject(*result);
+  return true;
+}
+
+static bool IsSegmenter(Handle<JS::Value> v) {
+  return v.isObject() && v.toObject().is<SegmenterObject>();
+}
+
+/**
+ * Intl.Segmenter.prototype.segment ( string )
+ */
+static bool segmenter_segment(JSContext* cx, const CallArgs& args) {
+  Rooted<SegmenterObject*> segmenter(
+      cx, &args.thisv().toObject().as<SegmenterObject>());
+
+  // Step 3.
+  Rooted<JSString*> string(cx, JS::ToString(cx, args.get(0)));
+  if (!string) {
+    return false;
+  }
+
+  // Step 4.
+  auto* result = CreateSegmentsObject(cx, segmenter, string);
+  if (!result) {
+    return false;
+  }
+  args.rval().setObject(*result);
+  return true;
+}
+
+/**
+ * Intl.Segmenter.prototype.segment ( string )
+ */
+static bool segmenter_segment(JSContext* cx, unsigned argc, Value* vp) {
+  // Steps 1-2.
+  CallArgs args = CallArgsFromVp(argc, vp);
+  return CallNonGenericMethod<IsSegmenter, segmenter_segment>(cx, args);
+}
+
+/**
+ * Intl.Segmenter.prototype.resolvedOptions ( )
+ */
+static bool segmenter_resolvedOptions(JSContext* cx, const CallArgs& args) {
+  Rooted<SegmenterObject*> segmenter(
+      cx, &args.thisv().toObject().as<SegmenterObject>());
+
+  if (!ResolveLocale(cx, segmenter)) {
+    return false;
+  }
+
+  // Step 3.
+  Rooted<IdValueVector> options(cx, cx);
+
+  // Step 4.
+  if (!options.emplaceBack(NameToId(cx->names().locale),
+                           StringValue(segmenter->getLocale()))) {
+    return false;
+  }
+
+  auto* granularity = NewStringCopy<CanGC>(
+      cx, GranularityToString(segmenter->getGranularity()));
+  if (!granularity) {
+    return false;
+  }
+  if (!options.emplaceBack(NameToId(cx->names().granularity),
+                           StringValue(granularity))) {
+    return false;
+  }
+
+  // Step 5.
+  auto* result = NewPlainObjectWithUniqueNames(cx, options);
+  if (!result) {
+    return false;
+  }
+  args.rval().setObject(*result);
+  return true;
+}
+
+/**
+ * Intl.Segmenter.prototype.resolvedOptions ( )
+ */
+static bool segmenter_resolvedOptions(JSContext* cx, unsigned argc, Value* vp) {
+  // Steps 1-2.
+  CallArgs args = CallArgsFromVp(argc, vp);
+  return CallNonGenericMethod<IsSegmenter, segmenter_resolvedOptions>(cx, args);
+}
+
+/**
+ * Intl.Segmenter.supportedLocalesOf ( locales [ , options ] )
+ */
+static bool segmenter_supportedLocalesOf(JSContext* cx, unsigned argc,
+                                         Value* vp) {
+  CallArgs args = CallArgsFromVp(argc, vp);
+
+  // Steps 1-3.
+  auto* array = SupportedLocalesOf(cx, AvailableLocaleKind::Segmenter,
+                                   args.get(0), args.get(1));
+  if (!array) {
+    return false;
+  }
+  args.rval().setObject(*array);
   return true;
 }

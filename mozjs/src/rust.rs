@@ -19,23 +19,20 @@ use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::{Arc, Mutex, RwLock};
 
 use self::wrappers2::{
+    BuildStackString, CaptureCurrentStack, CreateRootedIdVector, CreateRootedObjectVector,
+    JS_DefineFunctions, JS_DefineProperties, JS_WrapObject, JS_WrapValue,
     StackGCVectorStringAtIndex, StackGCVectorStringLength, StackGCVectorValueAtIndex,
-    StackGCVectorValueLength, ToStringSlow,
+    StackGCVectorValueLength, ToInt32Slow, ToInt64Slow, ToNumberSlow, ToStringSlow, ToUint16Slow,
+    ToUint32Slow, ToUint64Slow,
 };
 use crate::consts::{JSCLASS_GLOBAL_SLOT_COUNT, JSCLASS_RESERVED_SLOTS_MASK};
 use crate::consts::{JSCLASS_IS_DOMJSCLASS, JSCLASS_IS_GLOBAL};
 use crate::default_heapsize;
 pub use crate::gc::*;
 use crate::glue::AppendToRootedObjectVector;
-use crate::glue::{CreateRootedIdVector, CreateRootedObjectVector};
-use crate::glue::{
-    DeleteCompileOptions, DeleteRootedObjectVector, DescribeScriptedCaller, DestroyRootedIdVector,
-    PendingExceptionStackInfo,
-};
+use crate::glue::{DeleteCompileOptions, DeleteRootedObjectVector, DestroyRootedIdVector};
 use crate::glue::{DeleteJSAutoStructuredCloneBuffer, NewJSAutoStructuredCloneBuffer};
-use crate::glue::{
-    GetIdVectorAddress, GetObjectVectorAddress, NewCompileOptions, SliceRootedIdVector,
-};
+use crate::glue::{GetIdVectorAddress, GetObjectVectorAddress, SliceRootedIdVector};
 use crate::jsapi;
 use crate::jsapi::glue::{DeleteRealmOptions, JS_Init, JS_NewRealmOptions};
 use crate::jsapi::js;
@@ -43,12 +40,11 @@ use crate::jsapi::js::frontend::InitialStencilAndDelazifications;
 use crate::jsapi::mozilla::Utf8Unit;
 use crate::jsapi::shadow::BaseShape;
 use crate::jsapi::HandleObjectVector as RawHandleObjectVector;
-use crate::jsapi::HandleValue as RawHandleValue;
 use crate::jsapi::JS_AddExtraGCRootsTracer;
 use crate::jsapi::MutableHandleIdVector as RawMutableHandleIdVector;
-use crate::jsapi::MutableHandleValue as RawMutableHandleValue;
+use crate::jsapi::StackFormat;
 use crate::jsapi::{already_AddRefed, jsid};
-use crate::jsapi::{BuildStackString, CaptureCurrentStack, StackFormat};
+use crate::jsapi::{BorrowedErrorReport, Rooted};
 use crate::jsapi::{HandleValueArray, StencilRelease};
 use crate::jsapi::{InitSelfHostedCode, IsWindowSlow};
 use crate::jsapi::{JSAutoStructuredCloneBuffer, JSStructuredCloneCallbacks, StructuredCloneScope};
@@ -56,18 +52,15 @@ use crate::jsapi::{JSClass, JSClassOps, JSContext, Realm, JSCLASS_RESERVED_SLOTS
 use crate::jsapi::{JSErrorReport, JSFunctionSpec, JSGCParamKey};
 use crate::jsapi::{JSObject, JSPropertySpec, JSRuntime};
 use crate::jsapi::{JSString, Object, PersistentRootedIdVector};
-use crate::jsapi::{JS_DefineFunctions, JS_DefineProperties, JS_DestroyContext, JS_ShutDown};
+use crate::jsapi::{JS_DestroyContext, JS_ShutDown};
 use crate::jsapi::{JS_EnumerateStandardClasses, JS_GlobalObjectTraceHook};
 use crate::jsapi::{JS_MayResolveStandardClass, JS_NewContext, JS_ResolveStandardClass};
 use crate::jsapi::{JS_RequestInterruptCallback, JS_RequestInterruptCallbackCanWait};
-use crate::jsapi::{JS_SetGCParameter, JS_SetNativeStackQuota, JS_WrapObject, JS_WrapValue};
+use crate::jsapi::{JS_SetGCParameter, JS_SetNativeStackQuota};
 use crate::jsapi::{JS_StackCapture_AllFrames, JS_StackCapture_MaxFrames};
 use crate::jsapi::{PersistentRootedObjectVector, ReadOnlyCompileOptions, RootingContext};
-use crate::jsapi::{
-    RootedObject, RootedValue, ToUint32Slow, ToUint64Slow, ToWindowProxyIfWindowSlow,
-};
+use crate::jsapi::{RootedObject, RootedValue, ToWindowProxyIfWindowSlow};
 use crate::jsapi::{SetWarningReporter, SourceText, ToBooleanSlow};
-use crate::jsapi::{ToInt32Slow, ToInt64Slow, ToNumberSlow, ToUint16Slow};
 use crate::jsval::{JSVal, ObjectValue, UndefinedValue};
 use crate::panic::maybe_resume_unwind;
 use crate::realm::AutoRealm;
@@ -78,10 +71,8 @@ pub use mozjs_sys::trace::Traceable as Trace;
 
 use crate::rooted;
 
-// From Gecko:
-// Our "default" stack is what we use in configurations where we don't have a compelling reason to
-// do things differently. This is effectively 1MB on 64-bit platforms.
-const STACK_QUOTA: usize = 128 * 8 * 1024;
+// Keep the embedding's stack budget for deeply nested JS applications.
+const STACK_QUOTA: usize = 4 * 1024 * 1024;
 
 // From Gecko:
 // The JS engine permits us to set different stack limits for system code,
@@ -327,6 +318,13 @@ impl Runtime {
         unsafe { Self::create(engine, None) }
     }
 
+    /// Creates a standalone context using SpiderMonkey's real Promise job queue.
+    /// Call `js::RunJobs` to drain it. Browser embeddings retain their existing
+    /// task scheduling through `new`; internal queues must precede self-hosting.
+    pub fn new_with_internal_job_queue(engine: JSEngineHandle) -> Runtime {
+        unsafe { Self::create_with_job_queue(engine, None, true) }
+    }
+
     /// Signal that a new child runtime will be created in the future, and ensure
     /// that this runtime will not allow itself to be destroyed before the new
     /// child runtime. Returns a handle that can be passed to `create_with_parent`
@@ -352,12 +350,24 @@ impl Runtime {
     }
 
     unsafe fn create(engine: JSEngineHandle, parent: Option<ParentRuntime>) -> Runtime {
+        Self::create_with_job_queue(engine, parent, false)
+    }
+
+    unsafe fn create_with_job_queue(
+        engine: JSEngineHandle,
+        parent: Option<ParentRuntime>,
+        internal_job_queue: bool,
+    ) -> Runtime {
         let parent_runtime = parent.as_ref().map_or(ptr::null_mut(), |r| r.parent);
         let js_context = NonNull::new(JS_NewContext(
             default_heapsize + (ChunkSize as u32),
             parent_runtime,
         ))
         .unwrap();
+
+        if internal_job_queue {
+            assert!(crate::jsapi::js::UseInternalJobQueues(js_context.as_ptr()));
+        }
 
         // Unconstrain the runtime's threshold on nominal heap size, to avoid
         // triggering GC too often if operating continuously near an arbitrary
@@ -508,7 +518,7 @@ pub struct RootedObjectVectorWrapper {
 }
 
 impl RootedObjectVectorWrapper {
-    pub fn new(cx: *mut JSContext) -> RootedObjectVectorWrapper {
+    pub fn new(cx: &mut crate::context::JSContext) -> RootedObjectVectorWrapper {
         RootedObjectVectorWrapper {
             ptr: unsafe { CreateRootedObjectVector(cx) },
         }
@@ -539,15 +549,6 @@ pub struct CompileOptionsWrapper {
 impl CompileOptionsWrapper {
     pub fn new(cx: &crate::context::JSContext, filename: CString, line: u32) -> Self {
         let ptr = unsafe { wrappers2::NewCompileOptions(cx, filename.as_ptr(), line) };
-        assert!(!ptr.is_null());
-        Self { ptr, filename }
-    }
-    /// # Safety
-    /// `cx` must point to a non-null, valid [`JSContext`].
-    /// To create an instance from safe code, use [`Runtime::new_compile_options`].
-    #[deprecated(note = "Use CompileOptionsWrapper::new instead")]
-    pub unsafe fn new_raw(cx: *mut JSContext, filename: CString, line: u32) -> Self {
-        let ptr = NewCompileOptions(cx, filename.as_ptr(), line);
         assert!(!ptr.is_null());
         Self { ptr, filename }
     }
@@ -679,14 +680,14 @@ pub unsafe fn ToBoolean(v: HandleValue) -> bool {
 }
 
 #[inline]
-pub unsafe fn ToNumber(cx: *mut JSContext, v: HandleValue) -> Result<f64, ()> {
+pub unsafe fn ToNumber(cx: &mut crate::context::JSContext, v: HandleValue) -> Result<f64, ()> {
     let val = *v.ptr.as_ptr();
     if val.is_number() {
         return Ok(val.to_number());
     }
 
     let mut out = Default::default();
-    if ToNumberSlow(cx, v.into_handle(), &mut out) {
+    if ToNumberSlow(cx, v, &mut out) {
         Ok(out)
     } else {
         Err(())
@@ -695,9 +696,9 @@ pub unsafe fn ToNumber(cx: *mut JSContext, v: HandleValue) -> Result<f64, ()> {
 
 #[inline]
 unsafe fn convert_from_int32<T: Default + Copy>(
-    cx: *mut JSContext,
+    cx: &mut crate::context::JSContext,
     v: HandleValue,
-    conv_fn: unsafe extern "C" fn(*mut JSContext, RawHandleValue, *mut T) -> bool,
+    conv_fn: unsafe fn(&mut crate::context::JSContext, HandleValue, *mut T) -> bool,
 ) -> Result<T, ()> {
     let val = *v.ptr.as_ptr();
     if val.is_int32() {
@@ -708,7 +709,7 @@ unsafe fn convert_from_int32<T: Default + Copy>(
     }
 
     let mut out = Default::default();
-    if conv_fn(cx, v.into(), &mut out) {
+    if conv_fn(cx, v, &mut out) {
         Ok(out)
     } else {
         Err(())
@@ -716,27 +717,27 @@ unsafe fn convert_from_int32<T: Default + Copy>(
 }
 
 #[inline]
-pub unsafe fn ToInt32(cx: *mut JSContext, v: HandleValue) -> Result<i32, ()> {
+pub unsafe fn ToInt32(cx: &mut crate::context::JSContext, v: HandleValue) -> Result<i32, ()> {
     convert_from_int32::<i32>(cx, v, ToInt32Slow)
 }
 
 #[inline]
-pub unsafe fn ToUint32(cx: *mut JSContext, v: HandleValue) -> Result<u32, ()> {
+pub unsafe fn ToUint32(cx: &mut crate::context::JSContext, v: HandleValue) -> Result<u32, ()> {
     convert_from_int32::<u32>(cx, v, ToUint32Slow)
 }
 
 #[inline]
-pub unsafe fn ToUint16(cx: *mut JSContext, v: HandleValue) -> Result<u16, ()> {
+pub unsafe fn ToUint16(cx: &mut crate::context::JSContext, v: HandleValue) -> Result<u16, ()> {
     convert_from_int32::<u16>(cx, v, ToUint16Slow)
 }
 
 #[inline]
-pub unsafe fn ToInt64(cx: *mut JSContext, v: HandleValue) -> Result<i64, ()> {
+pub unsafe fn ToInt64(cx: &mut crate::context::JSContext, v: HandleValue) -> Result<i64, ()> {
     convert_from_int32::<i64>(cx, v, ToInt64Slow)
 }
 
 #[inline]
-pub unsafe fn ToUint64(cx: *mut JSContext, v: HandleValue) -> Result<u64, ()> {
+pub unsafe fn ToUint64(cx: &mut crate::context::JSContext, v: HandleValue) -> Result<u64, ()> {
     convert_from_int32::<u64>(cx, v, ToUint64Slow)
 }
 
@@ -790,8 +791,8 @@ pub unsafe extern "C" fn report_warning(_cx: *mut JSContext, report: *mut JSErro
 pub struct IdVector(*mut PersistentRootedIdVector);
 
 impl IdVector {
-    pub unsafe fn new(cx: *mut JSContext) -> IdVector {
-        let vector = CreateRootedIdVector(cx);
+    pub fn new(cx: &mut crate::context::JSContext) -> IdVector {
+        let vector = unsafe { CreateRootedIdVector(cx) };
         assert!(!vector.is_null());
         IdVector(vector)
     }
@@ -834,10 +835,9 @@ impl Deref for IdVector {
 ///
 /// # Safety
 ///
-/// - `cx` must be valid.
 /// - This function calls into unaudited C++ code.
 pub unsafe fn define_methods(
-    cx: *mut JSContext,
+    cx: &mut crate::context::JSContext,
     obj: HandleObject,
     methods: &'static [JSFunctionSpec],
 ) -> Result<(), ()> {
@@ -860,7 +860,7 @@ pub unsafe fn define_methods(
         }
     });
 
-    JS_DefineFunctions(cx, obj.into(), methods.as_ptr()).to_result()
+    JS_DefineFunctions(cx, obj, methods.as_ptr()).to_result()
 }
 
 /// Defines attributes on `obj`. The last entry of `properties` must contain
@@ -876,10 +876,9 @@ pub unsafe fn define_methods(
 ///
 /// # Safety
 ///
-/// - `cx` must be valid.
 /// - This function calls into unaudited C++ code.
 pub unsafe fn define_properties(
-    cx: *mut JSContext,
+    cx: &mut crate::context::JSContext,
     obj: HandleObject,
     properties: &'static [JSPropertySpec],
 ) -> Result<(), ()> {
@@ -890,7 +889,7 @@ pub unsafe fn define_properties(
         }
     });
 
-    JS_DefineProperties(cx, obj.into(), properties.as_ptr()).to_result()
+    JS_DefineProperties(cx, obj, properties.as_ptr()).to_result()
 }
 
 static SIMPLE_GLOBAL_CLASS_OPS: JSClassOps = JSClassOps {
@@ -976,38 +975,44 @@ pub unsafe fn try_to_outerize_object(mut rval: MutableHandleObject) {
 }
 
 #[inline]
-pub unsafe fn maybe_wrap_object(cx: *mut JSContext, mut obj: MutableHandleObject) {
-    if get_object_realm(*obj) != get_context_realm(cx) {
-        assert!(JS_WrapObject(cx, obj.reborrow().into()));
+pub unsafe fn maybe_wrap_object(cx: &mut crate::context::JSContext, mut obj: MutableHandleObject) {
+    if get_object_realm(*obj) != get_context_realm(cx.raw_cx()) {
+        assert!(JS_WrapObject(cx, obj.reborrow()));
     }
     try_to_outerize_object(obj);
 }
 
 #[inline]
-pub unsafe fn maybe_wrap_object_value(cx: *mut JSContext, rval: MutableHandleValue) {
+pub unsafe fn maybe_wrap_object_value(
+    cx: &mut crate::context::JSContext,
+    rval: MutableHandleValue,
+) {
     assert!(rval.is_object());
     let obj = rval.to_object();
-    if get_object_realm(obj) != get_context_realm(cx) {
-        assert!(JS_WrapValue(cx, rval.into()));
+    if get_object_realm(obj) != get_context_realm(cx.raw_cx()) {
+        assert!(JS_WrapValue(cx, rval));
     } else if is_dom_object(obj) {
         try_to_outerize(rval);
     }
 }
 
 #[inline]
-pub unsafe fn maybe_wrap_object_or_null_value(cx: *mut JSContext, rval: MutableHandleValue) {
+pub fn maybe_wrap_object_or_null_value(
+    cx: &mut crate::context::JSContext,
+    rval: MutableHandleValue,
+) {
     assert!(rval.is_object_or_null());
     if !rval.is_null() {
-        maybe_wrap_object_value(cx, rval);
+        unsafe { maybe_wrap_object_value(cx, rval) };
     }
 }
 
 #[inline]
-pub unsafe fn maybe_wrap_value(cx: *mut JSContext, rval: MutableHandleValue) {
+pub fn maybe_wrap_value(cx: &mut crate::context::JSContext, rval: MutableHandleValue) {
     if rval.is_string() {
-        assert!(JS_WrapValue(cx, rval.into()));
+        assert!(unsafe { JS_WrapValue(cx, rval) });
     } else if rval.is_object() {
-        maybe_wrap_object_value(cx, rval);
+        unsafe { maybe_wrap_object_value(cx, rval) };
     }
 }
 
@@ -1046,23 +1051,7 @@ pub struct ScriptedCaller {
     pub col: u32,
 }
 
-#[deprecated(note = "Use describe_scripted_caller_safe instead")]
-pub unsafe fn describe_scripted_caller(cx: *mut JSContext) -> Result<ScriptedCaller, ()> {
-    let mut buf = [0; 1024];
-    let mut line = 0;
-    let mut col = 0;
-    if !DescribeScriptedCaller(cx, buf.as_mut_ptr(), buf.len(), &mut line, &mut col) {
-        return Err(());
-    }
-    let filename = CStr::from_ptr((&buf) as *const _ as *const _);
-    Ok(ScriptedCaller {
-        filename: String::from_utf8_lossy(filename.to_bytes()).into_owned(),
-        line,
-        col,
-    })
-}
-
-pub fn describe_scripted_caller_safe(cx: &crate::context::JSContext) -> Result<ScriptedCaller, ()> {
+pub fn describe_scripted_caller(cx: &crate::context::JSContext) -> Result<ScriptedCaller, ()> {
     let mut buf = [0; 1024];
     let mut line = 0;
     let mut col = 0;
@@ -1096,7 +1085,7 @@ unsafe extern "C" fn fill_string_callback(ptr: *const c_char, len: usize, target
 
 /// Retrieve error info from the pending exception stack, by clearing it.
 /// Return None if there isn't one or if it is a warning.
-pub fn error_info_from_exception_stack_safe(
+pub fn error_info_from_exception_stack(
     cx: &mut crate::context::JSContext,
     rval: MutableHandleValue,
 ) -> Option<ErrorInfo> {
@@ -1128,45 +1117,14 @@ pub fn error_info_from_exception_stack_safe(
     })
 }
 
-#[deprecated(note = "Use error_info_from_exception_stack_safe instead")]
-pub unsafe fn error_info_from_exception_stack(
-    cx: *mut JSContext,
-    rval: RawMutableHandleValue,
-) -> Option<ErrorInfo> {
-    let mut message = String::new();
-    let mut filename = String::new();
-
-    let mut line = 0;
-    let mut col = 0;
-
-    if !PendingExceptionStackInfo(
-        cx,
-        Some(fill_string_callback),
-        &raw mut message as *mut c_void,
-        &raw mut filename as *mut c_void,
-        &mut line,
-        &mut col,
-        rval,
-    ) {
-        return None;
-    }
-
-    Some(ErrorInfo {
-        message,
-        filename,
-        line,
-        col,
-    })
-}
-
 pub struct CapturedJSStack<'a> {
-    cx: *mut JSContext,
+    cx: &'a mut crate::context::JSContext,
     stack: RootedGuard<'a, *mut JSObject>,
 }
 
 impl<'a> CapturedJSStack<'a> {
     pub unsafe fn new(
-        cx: *mut JSContext,
+        cx: &'a mut crate::context::JSContext,
         mut guard: RootedGuard<'a, *mut JSObject>,
         max_frame_count: Option<u32>,
     ) -> Option<Self> {
@@ -1177,60 +1135,53 @@ impl<'a> CapturedJSStack<'a> {
         };
         let ref mut stack_capture = stack_capture.assume_init();
 
-        if !CaptureCurrentStack(
-            cx,
-            guard.handle_mut().raw(),
-            stack_capture,
-            HandleObject::null().into(),
-        ) {
+        if !CaptureCurrentStack(cx, guard.handle_mut(), stack_capture, HandleObject::null()) {
             None
         } else {
             Some(CapturedJSStack { cx, stack: guard })
         }
     }
 
-    pub fn as_string(&self, indent: Option<usize>, format: StackFormat) -> Option<String> {
-        unsafe {
-            let stack_handle = self.stack.handle();
-            rooted!(in(self.cx) let mut js_string = ptr::null_mut::<JSString>());
-            let mut string_handle = js_string.handle_mut();
+    pub fn as_string(&mut self, indent: Option<usize>, format: StackFormat) -> Option<String> {
+        let stack_handle = self.stack.handle();
+        rooted!(&in(self.cx) let mut js_string = ptr::null_mut::<JSString>());
 
+        unsafe {
             if !BuildStackString(
                 self.cx,
                 ptr::null_mut(),
-                stack_handle.into(),
-                string_handle.raw(),
+                stack_handle,
+                js_string.handle_mut(),
                 indent.unwrap_or(0),
                 format,
             ) {
                 return None;
             }
 
-            #[expect(deprecated)]
-            Some(crate::conversions::unsafe_jsstr_to_string(
+            Some(crate::conversions::jsstr_to_string(
                 self.cx,
-                NonNull::new(string_handle.get())?,
+                NonNull::new(js_string.get())?,
             ))
         }
     }
 
     /// Executes the provided closure for each frame on the js stack
-    pub fn for_each_stack_frame<F>(&self, mut f: F)
+    pub fn for_each_stack_frame<F>(&mut self, mut f: F)
     where
-        F: FnMut(Handle<*mut JSObject>),
+        F: FnMut(&mut crate::context::JSContext, Handle<*mut JSObject>),
     {
-        rooted!(in(self.cx) let mut current_element = self.stack.clone());
-        rooted!(in(self.cx) let mut next_element = ptr::null_mut::<JSObject>());
+        rooted!(&in(self.cx) let mut current_element = self.stack.clone());
+        rooted!(&in(self.cx) let mut next_element = ptr::null_mut::<JSObject>());
 
         loop {
-            f(current_element.handle());
+            f(self.cx, current_element.handle());
 
             unsafe {
-                let result = jsapi::GetSavedFrameParent(
+                let result = wrappers2::GetSavedFrameParent(
                     self.cx,
                     ptr::null_mut(),
-                    current_element.handle().into_handle(),
-                    next_element.handle_mut().into_handle_mut(),
+                    current_element.handle(),
+                    next_element.handle_mut(),
                     jsapi::SavedFrameSelfHosted::Include,
                 );
 
@@ -1245,15 +1196,12 @@ impl<'a> CapturedJSStack<'a> {
 
 #[macro_export]
 macro_rules! capture_stack {
-    (&in($cx:expr) $($t:tt)*) => {
-        capture_stack!(in(unsafe {$cx.raw_cx()}) $($t)*);
-    };
-    (in($cx:expr) let $name:ident = with max depth($max_frame_count:expr)) => {
-        rooted!(in($cx) let mut __obj = ::std::ptr::null_mut());
+    (&in($cx:expr) let $name:ident = with max depth($max_frame_count:expr)) => {
+        rooted!(&in($cx) let mut __obj = ::std::ptr::null_mut());
         let $name = $crate::rust::CapturedJSStack::new($cx, __obj, Some($max_frame_count));
     };
-    (in($cx:expr) let $name:ident ) => {
-        rooted!(in($cx) let mut __obj = ::std::ptr::null_mut());
+    (&in($cx:expr) let $name:ident ) => {
+        rooted!(&in($cx) let mut __obj = ::std::ptr::null_mut());
         let $name = $crate::rust::CapturedJSStack::new($cx, __obj, None);
     }
 }
@@ -1264,13 +1212,11 @@ pub struct EnvironmentChain {
 
 impl EnvironmentChain {
     pub fn new(
-        cx: *mut JSContext,
+        cx: &mut crate::context::JSContext,
         support_unscopeables: crate::jsapi::JS::SupportUnscopables,
     ) -> Self {
-        unsafe {
-            Self {
-                chain: crate::jsapi::glue::NewEnvironmentChain(cx, support_unscopeables),
-            }
+        Self {
+            chain: unsafe { wrappers2::NewEnvironmentChain(cx, support_unscopeables) },
         }
     }
 
@@ -1284,6 +1230,10 @@ impl EnvironmentChain {
 
     pub fn get(&self) -> *mut crate::jsapi::JS::EnvironmentChain {
         self.chain
+    }
+    /// Use object bindings for extension globals without `with` semantics.
+    pub fn set_global_object_environment(&self) -> bool {
+        unsafe { crate::jsapi::glue::SetEnvironmentChainGlobalObject(self.chain) }
     }
 }
 
@@ -1345,14 +1295,20 @@ impl<OtherError> From<OtherError> for ForOfIterationFailure<OtherError> {
 ///
 /// The callback returns `Err()` to indicate a pending exception or `Ok()` containing a boolean
 /// value that is `true` if the iterator should continue iterating.
-pub fn for_of<Callback, OtherError>(
-    cx: *mut JSContext,
+pub fn for_of<Context, Callback, OtherError>(
+    cx: &mut Context,
     iterable: HandleValue<'_>,
     mut callback: Callback,
 ) -> Result<(), ForOfIterationFailure<OtherError>>
 where
-    Callback: FnMut(HandleValue<'_>) -> Result<ControlFlow<()>, ForOfIterationFailure<OtherError>>,
+    Context: AsMut<crate::context::JSContext>,
+    Callback: FnMut(
+        &mut Context,
+        HandleValue<'_>,
+    ) -> Result<ControlFlow<()>, ForOfIterationFailure<OtherError>>,
 {
+    let raw_cx = unsafe { cx.as_mut().raw_cx() };
+
     // Depending on the version of LLVM in use, bindgen can end up including
     // a padding field in the ForOfIterator. To support multiple versions of
     // LLVM that may not have the same fields as a result, we create an empty
@@ -1361,7 +1317,7 @@ where
     #[allow(unused_variables)]
     let zero = unsafe { mem::zeroed() };
     let mut iterator = jsapi::ForOfIterator {
-        cx_: cx,
+        cx_: raw_cx,
         iterator: RootedObject::new_unrooted(ptr::null_mut()),
         nextMethod: RootedValue::new_unrooted(JSVal { asBits_: 0 }),
         index: ::std::u32::MAX, // NOT_ARRAY
@@ -1388,8 +1344,8 @@ where
     let iterator = &mut *guard.inner;
 
     unsafe {
-        RootedObject::add_to_root_stack(&raw mut iterator.iterator, cx);
-        RootedValue::add_to_root_stack(&raw mut iterator.nextMethod, cx);
+        RootedObject::add_to_root_stack(&raw mut iterator.iterator, raw_cx);
+        RootedValue::add_to_root_stack(&raw mut iterator.nextMethod, raw_cx);
     }
 
     let success = unsafe {
@@ -1406,7 +1362,7 @@ where
     }
 
     let mut done = false;
-    rooted!(in(cx) let mut value = UndefinedValue());
+    rooted!(&in(cx.as_mut()) let mut value = UndefinedValue());
     loop {
         if !unsafe { iterator.next(value.handle_mut().into(), &mut done) } {
             return Err(ForOfIterationFailure::JSFailed);
@@ -1416,7 +1372,7 @@ where
             break;
         }
 
-        if callback(value.handle())?.is_break() {
+        if callback(cx, value.handle())?.is_break() {
             break;
         }
     }
@@ -1424,157 +1380,31 @@ where
     Ok(())
 }
 
-/// Wrappers for JSAPI methods that accept lifetimed Handle and MutableHandle arguments
-#[deprecated(note = "Use wrappers2 instead")]
-pub mod wrappers {
-    macro_rules! wrap {
-        // The invocation of @inner has the following form:
-        // @inner (input args) <> (accumulator) <> unparsed tokens
-        // when `unparsed tokens == \eps`, accumulator contains the final result
-
-        (@inner $saved:tt <> ($($acc:expr,)*) <> $arg:ident: Handle<$gentype:ty>, $($rest:tt)*) => {
-            wrap!(@inner $saved <> ($($acc,)* $arg.into(),) <> $($rest)*);
-        };
-        (@inner $saved:tt <> ($($acc:expr,)*) <> $arg:ident: MutableHandle<$gentype:ty>, $($rest:tt)*) => {
-            wrap!(@inner $saved <> ($($acc,)* $arg.into(),) <> $($rest)*);
-        };
-        (@inner $saved:tt <> ($($acc:expr,)*) <> $arg:ident: Handle, $($rest:tt)*) => {
-            wrap!(@inner $saved <> ($($acc,)* $arg.into(),) <> $($rest)*);
-        };
-        (@inner $saved:tt <> ($($acc:expr,)*) <> $arg:ident: MutableHandle, $($rest:tt)*) => {
-            wrap!(@inner $saved <> ($($acc,)* $arg.into(),) <> $($rest)*);
-        };
-        (@inner $saved:tt <> ($($acc:expr,)*) <> $arg:ident: HandleFunction , $($rest:tt)*) => {
-            wrap!(@inner $saved <> ($($acc,)* $arg.into(),) <> $($rest)*);
-        };
-        (@inner $saved:tt <> ($($acc:expr,)*) <> $arg:ident: HandleId , $($rest:tt)*) => {
-            wrap!(@inner $saved <> ($($acc,)* $arg.into(),) <> $($rest)*);
-        };
-        (@inner $saved:tt <> ($($acc:expr,)*) <> $arg:ident: HandleObject , $($rest:tt)*) => {
-            wrap!(@inner $saved <> ($($acc,)* $arg.into(),) <> $($rest)*);
-        };
-        (@inner $saved:tt <> ($($acc:expr,)*) <> $arg:ident: HandleScript , $($rest:tt)*) => {
-            wrap!(@inner $saved <> ($($acc,)* $arg.into(),) <> $($rest)*);
-        };
-        (@inner $saved:tt <> ($($acc:expr,)*) <> $arg:ident: HandleString , $($rest:tt)*) => {
-            wrap!(@inner $saved <> ($($acc,)* $arg.into(),) <> $($rest)*);
-        };
-        (@inner $saved:tt <> ($($acc:expr,)*) <> $arg:ident: HandleSymbol , $($rest:tt)*) => {
-            wrap!(@inner $saved <> ($($acc,)* $arg.into(),) <> $($rest)*);
-        };
-        (@inner $saved:tt <> ($($acc:expr,)*) <> $arg:ident: HandleValue , $($rest:tt)*) => {
-            wrap!(@inner $saved <> ($($acc,)* $arg.into(),) <> $($rest)*);
-        };
-        (@inner $saved:tt <> ($($acc:expr,)*) <> $arg:ident: MutableHandleFunction , $($rest:tt)*) => {
-            wrap!(@inner $saved <> ($($acc,)* $arg.into(),) <> $($rest)*);
-        };
-        (@inner $saved:tt <> ($($acc:expr,)*) <> $arg:ident: MutableHandleId , $($rest:tt)*) => {
-            wrap!(@inner $saved <> ($($acc,)* $arg.into(),) <> $($rest)*);
-        };
-        (@inner $saved:tt <> ($($acc:expr,)*) <> $arg:ident: MutableHandleObject , $($rest:tt)*) => {
-            wrap!(@inner $saved <> ($($acc,)* $arg.into(),) <> $($rest)*);
-        };
-        (@inner $saved:tt <> ($($acc:expr,)*) <> $arg:ident: MutableHandleScript , $($rest:tt)*) => {
-            wrap!(@inner $saved <> ($($acc,)* $arg.into(),) <> $($rest)*);
-        };
-        (@inner $saved:tt <> ($($acc:expr,)*) <> $arg:ident: MutableHandleString , $($rest:tt)*) => {
-            wrap!(@inner $saved <> ($($acc,)* $arg.into(),) <> $($rest)*);
-        };
-        (@inner $saved:tt <> ($($acc:expr,)*) <> $arg:ident: MutableHandleSymbol , $($rest:tt)*) => {
-            wrap!(@inner $saved <> ($($acc,)* $arg.into(),) <> $($rest)*);
-        };
-        (@inner $saved:tt <> ($($acc:expr,)*) <> $arg:ident: MutableHandleValue , $($rest:tt)*) => {
-            wrap!(@inner $saved <> ($($acc,)* $arg.into(),) <> $($rest)*);
-        };
-        (@inner $saved:tt <> ($($acc:expr,)*) <> $arg:ident: $type:ty, $($rest:tt)*) => {
-            wrap!(@inner $saved <> ($($acc,)* $arg,) <> $($rest)*);
-        };
-        (@inner ($module:tt: $func_name:ident ($($args:tt)*) -> $outtype:ty) <> ($($argexprs:expr,)*) <> ) => {
-            #[inline]
-            pub unsafe fn $func_name($($args)*) -> $outtype {
-                $module::$func_name($($argexprs),*)
-            }
-        };
-        ($module:tt: pub fn $func_name:ident($($args:tt)*) -> $outtype:ty) => {
-            wrap!(@inner ($module: $func_name ($($args)*) -> $outtype) <> () <> $($args)* ,);
-        };
-        ($module:tt: pub fn $func_name:ident($($args:tt)*)) => {
-            wrap!($module: pub fn $func_name($($args)*) -> ());
-        }
-    }
-
-    use super::*;
-    use crate::glue;
-    use crate::glue::EncodedStringCallback;
-    use crate::glue::StringCallback;
-    use crate::jsapi;
-    use crate::jsapi::js::TempAllocPolicy;
-    use crate::jsapi::jsid;
-    use crate::jsapi::mozilla::Utf8Unit;
-    use crate::jsapi::BigInt;
-    use crate::jsapi::CallArgs;
-    use crate::jsapi::CloneDataPolicy;
-    use crate::jsapi::ColumnNumberOneOrigin;
-    use crate::jsapi::CompartmentTransplantCallback;
-    use crate::jsapi::EnvironmentChain;
-    use crate::jsapi::JSONParseHandler;
-    use crate::jsapi::Latin1Char;
-    use crate::jsapi::PropertyKey;
-    use crate::jsapi::TaggedColumnNumberOneOrigin;
-    //use jsapi::DynamicImportStatus;
-    use crate::jsapi::ESClass;
-    use crate::jsapi::ExceptionStackBehavior;
-    use crate::jsapi::ForOfIterator;
-    use crate::jsapi::ForOfIterator_NonIterableBehavior;
-    use crate::jsapi::HandleObjectVector;
-    use crate::jsapi::InstantiateOptions;
-    use crate::jsapi::JSClass;
-    use crate::jsapi::JSErrorReport;
-    use crate::jsapi::JSExnType;
-    use crate::jsapi::JSFunctionSpecWithHelp;
-    use crate::jsapi::JSJitInfo;
-    use crate::jsapi::JSONWriteCallback;
-    use crate::jsapi::JSPrincipals;
-    use crate::jsapi::JSPropertySpec;
-    use crate::jsapi::JSPropertySpec_Name;
-    use crate::jsapi::JSProtoKey;
-    use crate::jsapi::JSScript;
-    use crate::jsapi::JSStructuredCloneData;
-    use crate::jsapi::JSType;
-    use crate::jsapi::ModuleErrorBehaviour;
-    use crate::jsapi::ModuleType;
-    use crate::jsapi::MutableHandleIdVector;
-    use crate::jsapi::PromiseState;
-    use crate::jsapi::PromiseUserInputEventHandlingState;
-    use crate::jsapi::ReadOnlyCompileOptions;
-    use crate::jsapi::Realm;
-    use crate::jsapi::RefPtr;
-    use crate::jsapi::RegExpFlags;
-    use crate::jsapi::ScriptEnvironmentPreparer_Closure;
-    use crate::jsapi::SourceText;
-    use crate::jsapi::StackCapture;
-    use crate::jsapi::Stencil;
-    use crate::jsapi::StructuredCloneScope;
-    use crate::jsapi::Symbol;
-    use crate::jsapi::SymbolCode;
-    use crate::jsapi::TranscodeBuffer;
-    use crate::jsapi::TwoByteChars;
-    use crate::jsapi::UniqueChars;
-    use crate::jsapi::Value;
-    use crate::jsapi::WasmModule;
-    use crate::jsapi::{ElementAdder, IsArrayAnswer, PropertyDescriptor};
-    use crate::jsapi::{JSContext, JSFunction, JSNative, JSObject, JSString};
-    use crate::jsapi::{
-        JSStructuredCloneCallbacks, JSStructuredCloneReader, JSStructuredCloneWriter,
+/// Helper for creating a `BorrowedErrorReport`
+///
+/// `BorrowedErrorReport` needs to be pinned and rooted.
+pub fn borrowed_error_report<F, R>(cx: &crate::context::JSContext, f: F) -> R
+where
+    F: FnOnce(&crate::context::JSContext, &mut BorrowedErrorReport) -> R,
+{
+    let mut report = BorrowedErrorReport {
+        owner_: Rooted::new_unrooted(ptr::null_mut()),
+        report_: ptr::null_mut(),
     };
-    use crate::jsapi::{MallocSizeOf, ObjectOpResult, ObjectPrivateVisitor, TabSizes};
-    use crate::jsapi::{SavedFrameResult, SavedFrameSelfHosted};
-    include!("jsapi_wrappers.in.rs");
-    include!("glue_wrappers.in.rs");
+    unsafe {
+        Rooted::add_to_root_stack(&mut report.owner_, cx.raw_cx_no_gc());
+    }
+    let result = f(cx, &mut report);
+    unsafe {
+        report.owner_.remove_from_root_stack();
+    }
+    result
 }
 
 /// Wrappers for JSAPI/glue methods that accept lifetimed [crate::rust::Handle] and [crate::rust::MutableHandle] arguments and [crate::context::JSContext]
 pub mod wrappers2 {
+    pub use crate::jsapi::JS_SetDefaultLocale;
+
     macro_rules! wrap {
         // The invocation of @inner has the following form:
         // @inner (input args) <> (arg signture accumulator) <> (arg expr accumulator) <> unparsed tokens
@@ -1676,7 +1506,6 @@ pub mod wrappers2 {
     use crate::jsapi::BigInt;
     use crate::jsapi::CallArgs;
     use crate::jsapi::CloneDataPolicy;
-    use crate::jsapi::ColumnNumberOneOrigin;
     use crate::jsapi::CompartmentTransplantCallback;
     use crate::jsapi::ESClass;
     use crate::jsapi::EnvironmentChain;
@@ -1719,7 +1548,6 @@ pub mod wrappers2 {
     use crate::jsapi::Symbol;
     use crate::jsapi::SymbolCode;
     use crate::jsapi::TaggedColumnNumberOneOrigin;
-    use crate::jsapi::TranscodeBuffer;
     use crate::jsapi::TwoByteChars;
     use crate::jsapi::UniqueChars;
     use crate::jsapi::Value;

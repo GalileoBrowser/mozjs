@@ -1,6 +1,4 @@
-/* -*- Mode: C++; tab-width: 8; indent-tabs-mode: nil; c-basic-offset: 2 -*-
- * vim: set ts=8 sts=2 et sw=2 tw=80:
- * This Source Code Form is subject to the terms of the Mozilla Public
+/* This Source Code Form is subject to the terms of the Mozilla Public
  * License, v. 2.0. If a copy of the MPL was not distributed with this
  * file, You can obtain one at http://mozilla.org/MPL/2.0/. */
 
@@ -10,11 +8,7 @@
 
 #include "gc/Tenuring.h"
 
-#include <atomic>
-#include <chrono>
-#include <cstdio>
-#include <cstdlib>
-#include <cstring>
+#include <bit>
 
 #include "gc/Cell.h"
 #include "gc/GCInternals.h"
@@ -43,61 +37,6 @@ using namespace js::gc;
 
 constexpr size_t MAX_DEDUPLICATABLE_STRING_LENGTH = 500;
 
-namespace {
-const bool PackedSurvivorHash = [] {
-  const char* value = std::getenv("GALILEO_PACKED_SURVIVOR_HASH");
-  return !value || value[0] != '0';
-}();
-const bool TraceSurvivorHash = [] {
-  const char* value = std::getenv("GALILEO_SURVIVOR_HASH_TRACE");
-  return value && value[0] == '1';
-}();
-struct SurvivorHashStats {
-  uint64_t calls = 0, latin = 0, twoByte = 0, units = 0, bytes = 0, words = 0;
-};
-thread_local SurvivorHashStats survivorHashStats;
-
-template <typename CharT>
-MOZ_ALWAYS_INLINE HashNumber HashSurvivorContents(const CharT* chars,
-                                                  size_t length) {
-  size_t bytes = length * sizeof(CharT);
-  if (TraceSurvivorHash) {
-    survivorHashStats.calls++;
-    survivorHashStats.latin += sizeof(CharT) == 1;
-    survivorHashStats.twoByte += sizeof(CharT) == 2;
-    survivorHashStats.units += length;
-    survivorHashStats.bytes += bytes;
-    survivorHashStats.words +=
-        PackedSurvivorHash ? (bytes + sizeof(size_t) - 1) / sizeof(size_t)
-                           : length;
-  }
-  if (!PackedSurvivorHash) {
-    return mozilla::HashString(chars, length);
-  }
-
-  // This hash belongs only to the collection-local content-dedup table.
-  // Equality still checks every character, length, flags, zone and alloc kind.
-  // Encoding is part of the flags, so equal keys have equal byte sequences.
-  // memcpy permits unaligned slices and never reads past the specified bytes.
-  const unsigned char* data = reinterpret_cast<const unsigned char*>(chars);
-  HashNumber hash = 0;
-  while (bytes >= sizeof(size_t)) {
-    size_t word;
-    std::memcpy(&word, data, sizeof(word));
-    hash = mozilla::AddToHash(hash, word);
-    data += sizeof(word);
-    bytes -= sizeof(word);
-  }
-  if (bytes) {
-    size_t tail = 0;
-    std::memcpy(&tail, data, bytes);
-    hash = mozilla::AddToHash(hash, tail);
-  }
-  // Distinguish zero-padded tails and different byte lengths.
-  return mozilla::AddToHash(hash, length);
-}
-}  // namespace
-
 #ifdef JS_GC_ZEAL
 class js::gc::PromotionStats {
   static constexpr size_t AttentionThreshold = 100;
@@ -105,6 +44,7 @@ class js::gc::PromotionStats {
   size_t objectCount = 0;
   size_t stringCount = 0;
   size_t bigIntCount = 0;
+  size_t getterSetterCount = 0;
 
   using BaseShapeCountMap =
       HashMap<BaseShape*, size_t, PointerHasher<BaseShape*>, SystemAllocPolicy>;
@@ -126,6 +66,7 @@ class js::gc::PromotionStats {
   void notePromotedObject(JSObject* obj);
   void notePromotedString(JSString* str);
   void notePromotedBigInt(JS::BigInt* bi);
+  void notePromotedGetterSetter(GetterSetter* gs);
 
   bool shouldPrintReport() const;
   void printReport(JSContext* cx, const JS::AutoRequireNoGC& nogc);
@@ -142,6 +83,12 @@ class js::gc::PromotionStats {
 };
 #endif  // JS_GC_ZEAL
 
+/* static */
+TenuringTracer* TenuringTracer::From(JSTracer* trc) {
+  MOZ_ASSERT(trc->isTenuringTracer());
+  return static_cast<TenuringTracer*>(trc);
+}
+
 TenuringTracer::TenuringTracer(JSRuntime* rt, Nursery* nursery,
                                bool tenureEverything)
     : JSTracer(rt, JS::TracerKind::Tenuring,
@@ -149,40 +96,9 @@ TenuringTracer::TenuringTracer(JSRuntime* rt, Nursery* nursery,
       nursery_(*nursery),
       tenureEverything(tenureEverything) {
   stringDeDupSet.emplace();
-  if (TraceSurvivorHash) {
-    hashStartCalls = survivorHashStats.calls;
-    hashStartLatin = survivorHashStats.latin;
-    hashStartTwoByte = survivorHashStats.twoByte;
-    hashStartUnits = survivorHashStats.units;
-    hashStartBytes = survivorHashStats.bytes;
-    hashStartWords = survivorHashStats.words;
-  }
 }
 
-TenuringTracer::~TenuringTracer() {
-  if (!TraceSurvivorHash) {
-    return;
-  }
-  static std::atomic<uint32_t> records{0};
-  uint32_t record = records.fetch_add(1, std::memory_order_relaxed);
-  if (record < 65536) {
-    double stamp = std::chrono::duration<double, std::milli>(
-                       std::chrono::system_clock::now().time_since_epoch())
-                       .count();
-    std::fprintf(
-        stderr,
-        "[galileo survivor hash] at_unix_ms=%.6f enabled=%u "
-        "calls=%llu latin=%llu twobyte=%llu units=%llu bytes=%llu "
-        "words=%llu record=%u\n",
-        stamp, unsigned(PackedSurvivorHash),
-        (unsigned long long)(survivorHashStats.calls - hashStartCalls),
-        (unsigned long long)(survivorHashStats.latin - hashStartLatin),
-        (unsigned long long)(survivorHashStats.twoByte - hashStartTwoByte),
-        (unsigned long long)(survivorHashStats.units - hashStartUnits),
-        (unsigned long long)(survivorHashStats.bytes - hashStartBytes),
-        (unsigned long long)(survivorHashStats.words - hashStartWords), record);
-  }
-}
+TenuringTracer::~TenuringTracer() = default;
 
 size_t TenuringTracer::getPromotedSize() const {
   return promotedSize + promotedCells * sizeof(NurseryCellHeader);
@@ -190,15 +106,20 @@ size_t TenuringTracer::getPromotedSize() const {
 
 size_t TenuringTracer::getPromotedCells() const { return promotedCells; }
 
-void TenuringTracer::onObjectEdge(JSObject** objp, const char* name) {
+bool TenuringTracer::onObjectEdge(JSObject** objp, const char* name) {
   JSObject* obj = *objp;
+  if (!obj) {
+    return true;
+  }
+
   if (!nursery_.inCollectedRegion(obj)) {
     MOZ_ASSERT(!obj->isForwarded());
-    return;
+    return true;
   }
 
   *objp = promoteOrForward(obj);
   MOZ_ASSERT(!(*objp)->isForwarded());
+  return true;
 }
 
 JSObject* TenuringTracer::promoteOrForward(JSObject* obj) {
@@ -235,13 +156,18 @@ JSObject* TenuringTracer::promoteObject(JSObject* obj) {
   return promoteObjectSlow(obj);
 }
 
-void TenuringTracer::onStringEdge(JSString** strp, const char* name) {
+bool TenuringTracer::onStringEdge(JSString** strp, const char* name) {
   JSString* str = *strp;
-  if (!nursery_.inCollectedRegion(str)) {
-    return;
+  if (!str) {
+    return true;
+  }
+
+  if (!str || !nursery_.inCollectedRegion(str)) {
+    return true;
   }
 
   *strp = promoteOrForward(str);
+  return true;
 }
 
 JSString* TenuringTracer::promoteOrForward(JSString* str) {
@@ -259,13 +185,14 @@ JSString* TenuringTracer::promoteOrForward(JSString* str) {
   return promoteString(str);
 }
 
-void TenuringTracer::onBigIntEdge(JS::BigInt** bip, const char* name) {
+bool TenuringTracer::onBigIntEdge(JS::BigInt** bip, const char* name) {
   JS::BigInt* bi = *bip;
-  if (!nursery_.inCollectedRegion(bi)) {
-    return;
+  if (!bi || !nursery_.inCollectedRegion(bi)) {
+    return true;
   }
 
   *bip = promoteOrForward(bi);
+  return true;
 }
 
 JS::BigInt* TenuringTracer::promoteOrForward(JS::BigInt* bi) {
@@ -283,18 +210,56 @@ JS::BigInt* TenuringTracer::promoteOrForward(JS::BigInt* bi) {
   return promoteBigInt(bi);
 }
 
+bool TenuringTracer::onGetterSetterEdge(GetterSetter** gsp, const char* name) {
+  GetterSetter* gs = *gsp;
+  if (!gs || !nursery_.inCollectedRegion(gs)) {
+    return true;
+  }
+
+  *gsp = promoteOrForward(gs);
+  return true;
+}
+
+GetterSetter* TenuringTracer::promoteOrForward(GetterSetter* gs) {
+  MOZ_ASSERT(nursery_.inCollectedRegion(gs));
+
+  if (gs->isForwarded()) {
+    const gc::RelocationOverlay* overlay = gc::RelocationOverlay::fromCell(gs);
+    gs = static_cast<GetterSetter*>(overlay->forwardingAddress());
+    if (IsInsideNursery(gs)) {
+      promotedToNursery = true;
+    }
+    return gs;
+  }
+
+  return promoteGetterSetter(gs);
+}
+
 // Ignore edges to cell kinds that are not allocated in the nursery.
-void TenuringTracer::onSymbolEdge(JS::Symbol** symp, const char* name) {}
-void TenuringTracer::onScriptEdge(BaseScript** scriptp, const char* name) {}
-void TenuringTracer::onShapeEdge(Shape** shapep, const char* name) {}
-void TenuringTracer::onRegExpSharedEdge(RegExpShared** sharedp,
-                                        const char* name) {}
-void TenuringTracer::onBaseShapeEdge(BaseShape** basep, const char* name) {}
-void TenuringTracer::onGetterSetterEdge(GetterSetter** gsp, const char* name) {}
-void TenuringTracer::onPropMapEdge(PropMap** mapp, const char* name) {}
-void TenuringTracer::onJitCodeEdge(jit::JitCode** codep, const char* name) {}
-void TenuringTracer::onScopeEdge(Scope** scopep, const char* name) {}
-void TenuringTracer::onSmallBufferEdge(SmallBuffer** sizedp, const char* name) {
+bool TenuringTracer::onSymbolEdge(JS::Symbol** symp, const char* name) {
+  return true;
+}
+bool TenuringTracer::onScriptEdge(BaseScript** scriptp, const char* name) {
+  return true;
+}
+bool TenuringTracer::onShapeEdge(Shape** shapep, const char* name) {
+  return true;
+}
+bool TenuringTracer::onRegExpSharedEdge(RegExpShared** sharedp,
+                                        const char* name) {
+  return true;
+}
+bool TenuringTracer::onBaseShapeEdge(BaseShape** basep, const char* name) {
+  return true;
+}
+bool TenuringTracer::onPropMapEdge(PropMap** mapp, const char* name) {
+  return true;
+}
+bool TenuringTracer::onJitCodeEdge(jit::JitCode** codep, const char* name) {
+  return true;
+}
+bool TenuringTracer::onScopeEdge(Scope** scopep, const char* name) {
+  return true;
 }
 
 void TenuringTracer::traverse(JS::Value* thingp) {
@@ -335,6 +300,13 @@ void TenuringTracer::traverse(JS::Value* thingp) {
     JSString* str = promoteString(value.toString());
     MOZ_ASSERT(str != value.toString());
     *thingp = JS::StringValue(str);
+    return;
+  }
+  if (value.isPrivateGCThing()) {
+    GetterSetter* gs =
+        promoteGetterSetter(value.toGCThing()->as<GetterSetter>());
+    MOZ_ASSERT(gs != value.toGCThing());
+    *thingp = JS::PrivateGCThingValue(gs);
     return;
   }
   MOZ_ASSERT(value.isBigInt());
@@ -389,6 +361,24 @@ class MOZ_RAII TenuringTracer::AutoPromotedAnyToNursery {
   TenuringTracer& trc_;
 };
 
+class MOZ_RAII TenuringTracer::AutoSetSourceHeap {
+ public:
+  AutoSetSourceHeap(TenuringTracer& trc, Cell* cell)
+      : trc_(trc), prev_(std::move(trc_.sourceIsInNursery)) {
+    trc_.sourceIsInNursery.emplace(IsInsideNursery(cell));
+  }
+  ~AutoSetSourceHeap() {
+    trc_.sourceIsInNursery = std::move(prev_);
+    ;
+  }
+
+  explicit operator bool() const { return trc_.promotedToNursery; }
+
+ private:
+  TenuringTracer& trc_;
+  mozilla::Maybe<bool> prev_;
+};
+
 template <typename T>
 void js::gc::StoreBuffer::MonoTypeBuffer<T>::trace(TenuringTracer& mover,
                                                    StoreBuffer* owner) {
@@ -399,8 +389,8 @@ void js::gc::StoreBuffer::MonoTypeBuffer<T>::trace(TenuringTracer& mover,
     last_.trace(mover);
   }
 
-  for (typename StoreSet::Range r = stores_.all(); !r.empty(); r.popFront()) {
-    r.front().trace(mover);
+  for (auto iter = stores_.iter(); !iter.done(); iter.next()) {
+    iter.get().trace(mover);
   }
 }
 
@@ -413,17 +403,14 @@ template void StoreBuffer::MonoTypeBuffer<StoreBuffer::WasmAnyRefEdge>::trace(
     TenuringTracer&, StoreBuffer* owner);
 template struct StoreBuffer::MonoTypeBuffer<StoreBuffer::StringPtrEdge>;
 template struct StoreBuffer::MonoTypeBuffer<StoreBuffer::BigIntPtrEdge>;
+template struct StoreBuffer::MonoTypeBuffer<StoreBuffer::GetterSetterPtrEdge>;
 template struct StoreBuffer::MonoTypeBuffer<StoreBuffer::ObjectPtrEdge>;
 }  // namespace js::gc
 
 void js::gc::StoreBuffer::SlotsEdge::trace(TenuringTracer& mover) const {
   NativeObject* obj = object();
   MOZ_ASSERT(IsCellPointerValid(obj));
-
-  // Beware JSObject::swap exchanging a native object for a non-native one.
-  if (!obj->is<NativeObject>()) {
-    return;
-  }
+  MOZ_ASSERT(obj->is<NativeObject>());
 
   MOZ_ASSERT(!IsInsideNursery(obj), "obj shouldn't live in nursery.");
 
@@ -496,21 +483,20 @@ static void TraceWholeCell(TenuringTracer& mover, JSString* str) {
   str->traceChildren(&mover);
 }
 
-static inline void TraceWholeCell(TenuringTracer& mover, BaseScript* script) {
-  script->traceChildren(&mover);
-}
-
 static inline void TraceWholeCell(TenuringTracer& mover,
                                   jit::JitCode* jitcode) {
   jitcode->traceChildren(&mover);
 }
 
 template <typename T>
-bool TenuringTracer::traceBufferedCells(Arena* arena, ArenaCellSet* cells) {
+void TenuringTracer::traceBufferedCells(Arena* arena, ArenaCellSet* cells) {
   for (size_t i = 0; i < MaxArenaCellIndex; i += cells->BitsPerWord) {
     ArenaCellSet::WordT bitset = cells->getWord(i / cells->BitsPerWord);
+    static_assert(std::is_same_v<ArenaCellSet::WordT, uint32_t>,
+                  "unexpected word type");
+
     while (bitset) {
-      size_t bit = i + js::detail::CountTrailingZeroes(bitset);
+      size_t bit = i + std::countr_zero(bitset);
       bitset &= bitset - 1;  // Clear the low bit.
 
       auto cell =
@@ -525,11 +511,9 @@ bool TenuringTracer::traceBufferedCells(Arena* arena, ArenaCellSet* cells) {
       }
     }
   }
-
-  return false;
 }
 
-bool ArenaCellSet::trace(TenuringTracer& mover) {
+void ArenaCellSet::trace(TenuringTracer& mover) {
   check();
 
   arena->bufferedCells() = &ArenaCellSet::Empty;
@@ -537,16 +521,13 @@ bool ArenaCellSet::trace(TenuringTracer& mover) {
   JS::TraceKind kind = MapAllocToTraceKind(arena->getAllocKind());
   switch (kind) {
     case JS::TraceKind::Object:
-      return mover.traceBufferedCells<JSObject>(arena, this);
+      mover.traceBufferedCells<JSObject>(arena, this);
       break;
     case JS::TraceKind::String:
-      return mover.traceBufferedCells<JSString>(arena, this);
-      break;
-    case JS::TraceKind::Script:
-      return mover.traceBufferedCells<BaseScript>(arena, this);
+      mover.traceBufferedCells<JSString>(arena, this);
       break;
     case JS::TraceKind::JitCode:
-      return mover.traceBufferedCells<jit::JitCode>(arena, this);
+      mover.traceBufferedCells<jit::JitCode>(arena, this);
       break;
     default:
       MOZ_CRASH("Unexpected trace kind");
@@ -557,16 +538,9 @@ void js::gc::StoreBuffer::WholeCellBuffer::trace(TenuringTracer& mover,
                                                  StoreBuffer* owner) {
   MOZ_ASSERT(owner->isEnabled());
 
-  ArenaCellSet** sweepListTail = &sweepHead_;
-
   for (LifoAlloc::Enum e(*storage_); !e.empty();) {
     ArenaCellSet* cellSet = e.read<ArenaCellSet>();
-    bool needsSweep = cellSet->trace(mover);
-    if (needsSweep) {
-      MOZ_ASSERT(!*sweepListTail);
-      *sweepListTail = cellSet;
-      sweepListTail = &cellSet->next;
-    }
+    cellSet->trace(mover);
   }
 }
 
@@ -726,16 +700,43 @@ void JSLinearString::maybeCloneCharsOnPromotionTyped(JSLinearString* str) {
   MOZ_ASSERT(!InCollectedNurseryRegion(str), "str should have been promoted");
   MOZ_ASSERT(str->isDependent());
   JSLinearString* root = str->asDependent().rootBaseDuringMinorGC();
-  if (InCollectedNurseryRegion(root)) {
-    // Can still fixup the original chars pointer.
-    return;
-  }
-
-  // If the base has not moved its chars, continue using them.
   JS::AutoCheckCannotGC nogc;
   const CharT* chars = str->chars<CharT>(nogc);
-  if (PtrIsWithinRange(chars, root->range<CharT>(nogc))) {
-    return;
+
+  // If a dependent string is using a small percentage of its base string's
+  // data, and it is not (yet) known whether anything else might be keeping
+  // that base string alive, then clone the chars (and avoid marking the base)
+  // in order to hopefully allow the base to be freed (assuming nothing later
+  // during marking needs the base for other reasons).
+  //
+  // "Nothing else is yet known to keep the base alive" == "the base is not
+  // currently forwarded".
+  //
+  // If something else depends on this string, then avoid this cloning to make
+  // sure we have a reference to the base string (without adding additional
+  // complexity to maintain one.)
+  bool baseKnownLiveYet = IsForwarded(root);
+  bool cloneToSaveSpace =
+      !baseKnownLiveYet && !str->isDependedOn() &&
+      JSDependentString::smallComparedToBase(str->length(), root->length());
+
+  if (!cloneToSaveSpace) {
+    // If the root base (going through the nursery) is going to be collected,
+    // then it will record enough information for this dependent string's chars
+    // to be updated.
+    if (InCollectedNurseryRegion(root)) {
+      return;  // Remain dependent.
+    }
+
+    // If the base has not moved its chars, continue using them.
+    if (PtrIsWithinRange(chars, root->range<CharT>(nogc))) {
+      return;  // Remain dependent.
+    }
+
+    // Must clone for correctness. The reachable root base string has already
+    // been promoted (and so can't store information needed for fixup) and the
+    // dependent string uses chars from somewhere else. Clone the chars before
+    // the minor GC ends and frees or reuses them.
   }
 
   // Clone the chars.
@@ -749,8 +750,17 @@ void JSLinearString::maybeCloneCharsOnPromotionTyped(JSLinearString* str) {
   }
   js_memcpy(data, chars, nbytes);
 
+  // The dependent string will be overwritten with a new non-dependent linear
+  // string with a fresh set of flags appropriate for its new type. Preserve
+  // flags that still apply to the new string.
+  uint32_t saved_flags =
+      str->flags() & StringFlags::PRESERVE_LINEAR_NONATOM_BITS_ON_REPLACE;
+
   // Overwrite the dest string with a new linear string.
   new (str) JSLinearString(data, len, false /* hasBuffer */);
+  MOZ_ASSERT((str->flags() &
+              StringFlags::PRESERVE_LINEAR_NONATOM_BITS_ON_REPLACE) == 0);
+  str->setHeaderLengthAndFlags(len, str->flags() | saved_flags);
   if (str->isTenured()) {
     str->zone()->addCellMemory(str, nbytes, js::MemoryUse::StringContents);
   } else {
@@ -787,7 +797,7 @@ void JSDependentString::updateToPromotedBaseImpl(JSLinearString* base) {
   const CharT* oldChars = JSString::nonInlineCharsRaw<CharT>();
   size_t offset = oldChars - oldBaseChars;
   JSLinearString* promotedBase = Forwarded(base);
-  MOZ_ASSERT(offset < promotedBase->length());
+  MOZ_ASSERT(offset + this->length() <= promotedBase->length());
 
   const CharT* newBaseChars =
       promotedBase->JSString::nonInlineCharsRaw<CharT>();
@@ -871,6 +881,7 @@ void js::gc::TenuringTracer::traceObject(JSObject* obj) {
   MOZ_ASSERT(clasp);
 
   if (clasp->hasTrace()) {
+    AutoSetSourceHeap setHeap(*this, obj);
     clasp->doTrace(this, obj);
   }
 
@@ -909,6 +920,7 @@ void js::gc::TenuringTracer::traceSlots(Value* vp, Value* end) {
 
 void js::gc::TenuringTracer::traceString(JSString* str) {
   AutoPromotedAnyToNursery promotedToNursery(*this);
+  AutoSetSourceHeap setHeap(*this, str);
   str->traceChildren(this);
   if (str->isTenured() && promotedToNursery) {
     runtime()->gc.storeBuffer().putWholeCell(str);
@@ -1004,14 +1016,15 @@ JSObject* js::gc::TenuringTracer::promoteObjectSlow(JSObject* src) {
 
   size_t srcSize = Arena::thingSize(dstKind);
 
-  // Arrays and Tuples do not necessarily have the same AllocKind between src
-  // and dst. We deal with this by copying elements manually, possibly
-  // re-inlining them if there is adequate room inline in dst.
+  // Arrays do not necessarily have the same AllocKind between src and dst. We
+  // deal with this by copying elements manually, possibly re-inlining them if
+  // there is adequate room inline in dst.
   //
-  // For Arrays and Tuples we're reducing promotedSize to the smaller srcSize
-  // because moveElements() accounts for all Array or Tuple elements,
-  // even if they are inlined.
-  if (src->is<FixedLengthTypedArrayObject>()) {
+  // For Arrays we're reducing promotedSize to the smaller srcSize because
+  // moveElements() accounts for all Array elements, even if they are inlined.
+  if (src->is<ArrayObject>()) {
+    srcSize = sizeof(NativeObject);
+  } else if (src->is<FixedLengthTypedArrayObject>()) {
     auto* tarray = &src->as<FixedLengthTypedArrayObject>();
     // Typed arrays with inline data do not necessarily have the same
     // AllocKind between src and dst. The nursery does not allocate an
@@ -1027,8 +1040,6 @@ JSObject* js::gc::TenuringTracer::promoteObjectSlow(JSObject* src) {
       size_t headerSize = Arena::thingSize(srcKind);
       srcSize = headerSize + tarray->byteLength();
     }
-  } else if (src->canHaveFixedElements()) {
-    srcSize = sizeof(NativeObject);
   }
 
   promotedSize += srcSize;
@@ -1134,8 +1145,8 @@ size_t js::gc::TenuringTracer::moveElements(NativeObject* dst,
 
   void* unshiftedHeader = src->getUnshiftedElementsHeader();
 
-  /* Unlike other objects, Arrays and Tuples can have fixed elements. */
-  if (src->canHaveFixedElements() && nslots <= GetGCKindSlots(dstKind)) {
+  /* Unlike other objects, Arrays can have fixed elements. */
+  if (src->is<ArrayObject>() && nslots <= GetGCKindSlots(dstKind)) {
     dst->as<NativeObject>().setFixedElements();
     js_memcpy(dst->getElementsHeader(), unshiftedHeader, allocSize);
     dst->elements_ += numShifted;
@@ -1292,7 +1303,7 @@ JSString* js::gc::TenuringTracer::promoteString(JSString* src) {
     MOZ_ASSERT(!promotedBase->isDependent());
 
     dst->asDependent().setBase(&promotedBase->asLinear());
-    if (InCollectedNurseryRegion(base)) {
+    if (base != promotedBase) {
       dst->asDependent().updateToPromotedBase(base);
     }
 
@@ -1334,6 +1345,44 @@ JS::BigInt* js::gc::TenuringTracer::promoteBigInt(JS::BigInt* src) {
   RelocationOverlay::forwardCell(src, dst);
 
   gcprobes::PromoteToTenured(src, dst);
+  return dst;
+}
+
+GetterSetter* js::gc::TenuringTracer::promoteGetterSetter(GetterSetter* src) {
+  MOZ_ASSERT(IsInsideNursery(src));
+  MOZ_ASSERT(!src->isForwarded());
+
+#ifdef JS_GC_ZEAL
+  if (promotionStats) {
+    promotionStats->notePromotedGetterSetter(src);
+  }
+#endif
+
+  AllocKind dstKind = AllocKind::GETTER_SETTER;
+  MOZ_ASSERT(src->getAllocKind() == dstKind);
+  Zone* zone = src->nurseryZone();
+
+  GetterSetter* dst = alloc<GetterSetter>(zone, dstKind, src);
+  promotedSize += moveGetterSetter(dst, src, dstKind);
+  promotedCells++;
+
+  RelocationOverlay::forwardCell(src, dst);
+  gcprobes::PromoteToTenured(src, dst);
+
+  // GetterSetter only has pointers to the getter/setter JSObjects. We can trace
+  // those directly without using a fixup list. AutoPromotedAnyToNursery will
+  // reset promotedToNursery to false so we save/restore the current value.
+  bool promotedToNurseryPrev = promotedToNursery;
+  {
+    AutoPromotedAnyToNursery promotedAnyToNursery(*this);
+    AutoSetSourceHeap setHeap(*this, src);
+    dst->traceChildren(this);
+    if (dst->isTenured() && promotedAnyToNursery) {
+      runtime()->gc.storeBuffer().putWholeCell(dst);
+    }
+  }
+  promotedToNursery = promotedToNurseryPrev;
+
   return dst;
 }
 
@@ -1458,12 +1507,28 @@ size_t js::gc::TenuringTracer::moveBigInt(JS::BigInt* dst, JS::BigInt* src,
   size_t nbytes = length * sizeof(JS::BigInt::Digit);
 
   Nursery::WasBufferMoved result =
-      nursery().maybeMoveNurseryOrMallocBufferOnPromotion(
-          &dst->heapDigits_, dst, nbytes, MemoryUse::BigIntDigits);
+      nursery().maybeMoveBufferOnPromotion(&dst->heapDigits_, dst, nbytes);
   if (result == Nursery::BufferMoved) {
     nursery().setDirectForwardingPointer(src->heapDigits_, dst->heapDigits_);
     size += nbytes;
   }
+
+  return size;
+}
+
+size_t js::gc::TenuringTracer::moveGetterSetter(GetterSetter* dst,
+                                                GetterSetter* src,
+                                                AllocKind dstKind) {
+  size_t size = Arena::thingSize(dstKind);
+
+  MOZ_ASSERT_IF(dst->isTenured(),
+                dst->asTenured().getAllocKind() == src->getAllocKind());
+
+  // Copy the Cell contents.
+  MOZ_ASSERT(OffsetToChunkEnd(src) >= size);
+  js_memcpy(dst, src, size);
+
+  MOZ_ASSERT(dst->zone() == src->nurseryZone());
 
   return size;
 }
@@ -1482,12 +1547,12 @@ inline HashNumber DeduplicationStringHasher<Key>::hash(const Lookup& lookup) {
   // be unreachable.
 
   if (lookup->asLinear().hasLatin1Chars()) {
-    strHash = HashSurvivorContents(lookup->asLinear().latin1Chars(nogc),
-                                   lookup->length());
+    strHash = mozilla::HashString(lookup->asLinear().latin1Chars(nogc),
+                                  lookup->length());
   } else {
     MOZ_ASSERT(lookup->asLinear().hasTwoByteChars());
-    strHash = HashSurvivorContents(lookup->asLinear().twoByteChars(nogc),
-                                   lookup->length());
+    strHash = mozilla::HashString(lookup->asLinear().twoByteChars(nogc),
+                                  lookup->length());
   }
 
   return mozilla::HashGeneric(strHash, lookup->zone(), lookup->flags());
@@ -1541,7 +1606,7 @@ void TenuringTracer::printPromotionReport(
   fprintf(stderr, "  Reason: %s\n", ExplainGCReason(reason));
   fprintf(stderr, "  Nursery size: %4.1f MB used of %4.1f MB\n", usedMB,
           capacityMB);
-  fprintf(stderr, "  Promotion rate: %5.1f%%\n", fractionPromoted);
+  fprintf(stderr, "  Promotion rate: %5.1f%%\n", 100 * fractionPromoted);
 
   promotionStats->printReport(cx, nogc);
 }
@@ -1569,12 +1634,16 @@ void PromotionStats::notePromotedString(JSString* str) {
 
 void PromotionStats::notePromotedBigInt(JS::BigInt* bi) { bigIntCount++; }
 
+void PromotionStats::notePromotedGetterSetter(GetterSetter* gs) {
+  getterSetterCount++;
+}
+
 bool PromotionStats::shouldPrintReport() const {
   if (hadOOM) {
     return false;
   }
 
-  return objectCount || stringCount || bigIntCount;
+  return objectCount || stringCount || bigIntCount || getterSetterCount;
 }
 
 void PromotionStats::printReport(JSContext* cx,
@@ -1592,19 +1661,23 @@ void PromotionStats::printReport(JSContext* cx,
   if (bigIntCount) {
     fprintf(stderr, "  BigInts promoted: %zu\n", bigIntCount);
   }
+
+  if (getterSetterCount) {
+    fprintf(stderr, "  GetterSetters promoted: %zu\n", getterSetterCount);
+  }
 }
 
 void PromotionStats::printObjectCounts(JSContext* cx,
                                        const JS::AutoRequireNoGC& nogc) {
   CountsVector counts;
 
-  for (auto r = objectCountByBaseShape.all(); !r.empty(); r.popFront()) {
-    size_t count = r.front().value();
+  for (auto iter = objectCountByBaseShape.iter(); !iter.done(); iter.next()) {
+    size_t count = iter.get().value();
     if (count < AttentionThreshold) {
       continue;
     }
 
-    BaseShape* baseShape = r.front().key();
+    BaseShape* baseShape = iter.get().key();
 
     const char* className = baseShape->clasp()->name;
 
@@ -1705,18 +1778,22 @@ MinorSweepingTracer::MinorSweepingTracer(JSRuntime* rt)
 }
 
 template <typename T>
-inline void MinorSweepingTracer::onEdge(T** thingp, const char* name) {
+inline bool MinorSweepingTracer::onEdge(T** thingp, const char* name) {
   T* thing = *thingp;
+  if (!thing) {
+    return true;
+  }
+
   if (thing->isTenured()) {
     MOZ_ASSERT(!IsForwarded(thing));
-    return;
+    return true;
   }
 
   MOZ_ASSERT(runtime()->gc.nursery().inCollectedRegion(thing));
   if (IsForwarded(thing)) {
     *thingp = Forwarded(thing);
-    return;
+    return true;
   }
 
-  *thingp = nullptr;
+  return false;
 }

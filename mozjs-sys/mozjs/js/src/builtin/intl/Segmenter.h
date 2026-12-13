@@ -1,6 +1,4 @@
-/* -*- Mode: C++; tab-width: 8; indent-tabs-mode: nil; c-basic-offset: 2 -*-
- * vim: set ts=8 sts=2 et sw=2 tw=80:
- * This Source Code Form is subject to the terms of the Mozilla Public
+/* This Source Code Form is subject to the terms of the Mozilla Public
  * License, v. 2.0. If a copy of the MPL was not distributed with this
  * file, You can obtain one at http://mozilla.org/MPL/2.0/. */
 
@@ -14,6 +12,7 @@
 #include "js/Class.h"
 #include "js/Value.h"
 #include "vm/NativeObject.h"
+#include "vm/StringType.h"
 
 struct JS_PUBLIC_API JSContext;
 class JSString;
@@ -22,7 +21,7 @@ namespace JS {
 class GCContext;
 }
 
-namespace js {
+namespace js::intl {
 
 enum class SegmenterGranularity : int8_t { Grapheme, Word, Sentence };
 
@@ -31,26 +30,35 @@ class SegmenterObject : public NativeObject {
   static const JSClass class_;
   static const JSClass& protoClass_;
 
-  static constexpr uint32_t INTERNALS_SLOT = 0;
-  static constexpr uint32_t LOCALE_SLOT = 1;
-  static constexpr uint32_t GRANULARITY_SLOT = 2;
-  static constexpr uint32_t SEGMENTER_SLOT = 3;
-  static constexpr uint32_t SLOT_COUNT = 4;
+  static constexpr uint32_t LOCALE_SLOT = 0;
+  static constexpr uint32_t GRANULARITY_SLOT = 1;
+  static constexpr uint32_t SEGMENTER_SLOT = 2;
+  static constexpr uint32_t SLOT_COUNT = 3;
 
-  static_assert(INTERNALS_SLOT == INTL_INTERNALS_OBJECT_SLOT,
-                "INTERNALS_SLOT must match self-hosting define for internals "
-                "object slot");
+  bool isLocaleResolved() const { return getFixedSlot(LOCALE_SLOT).isString(); }
 
-  JSString* getLocale() const {
+  JSObject* getRequestedLocales() const {
     const auto& slot = getFixedSlot(LOCALE_SLOT);
     if (slot.isUndefined()) {
       return nullptr;
     }
-    return slot.toString();
+    return &slot.toObject();
   }
 
-  void setLocale(JSString* locale) {
-    setFixedSlot(LOCALE_SLOT, StringValue(locale));
+  void setRequestedLocales(JSObject* requestedLocales) {
+    setFixedSlot(LOCALE_SLOT, JS::ObjectValue(*requestedLocales));
+  }
+
+  JSLinearString* getLocale() const {
+    const auto& slot = getFixedSlot(LOCALE_SLOT);
+    if (slot.isUndefined()) {
+      return nullptr;
+    }
+    return &slot.toString()->asLinear();
+  }
+
+  void setLocale(JSLinearString* locale) {
+    setFixedSlot(LOCALE_SLOT, JS::StringValue(locale));
   }
 
   SegmenterGranularity getGranularity() const {
@@ -155,8 +163,7 @@ class SegmentsObject : public NativeObject {
   static constexpr uint32_t INDEX_SLOT = 3;
   static constexpr uint32_t GRANULARITY_SLOT = 4;
   static constexpr uint32_t BREAK_ITERATOR_SLOT = 5;
-  static constexpr uint32_t BREAK_ITERATOR_OFFSET_SLOT = 6;
-  static constexpr uint32_t SLOT_COUNT = 7;
+  static constexpr uint32_t SLOT_COUNT = 6;
 
   static_assert(STRING_SLOT == INTL_SEGMENTS_STRING_SLOT,
                 "STRING_SLOT must match self-hosting define for string slot");
@@ -239,15 +246,6 @@ class SegmentsObject : public NativeObject {
     setFixedSlot(BREAK_ITERATOR_SLOT, PrivateValue(brk));
   }
 
-  int32_t getBreakIteratorOffset() const {
-    const auto& slot = getFixedSlot(BREAK_ITERATOR_OFFSET_SLOT);
-    return slot.isUndefined() ? 0 : slot.toInt32();
-  }
-
-  void setBreakIteratorOffset(int32_t offset) {
-    setFixedSlot(BREAK_ITERATOR_OFFSET_SLOT, Int32Value(offset));
-  }
-
  private:
   static const JSClassOps classOps_;
 
@@ -264,8 +262,7 @@ class SegmentIteratorObject : public NativeObject {
   static constexpr uint32_t INDEX_SLOT = 3;
   static constexpr uint32_t GRANULARITY_SLOT = 4;
   static constexpr uint32_t BREAK_ITERATOR_SLOT = 5;
-  static constexpr uint32_t BREAK_ITERATOR_OFFSET_SLOT = 6;
-  static constexpr uint32_t SLOT_COUNT = 7;
+  static constexpr uint32_t SLOT_COUNT = 6;
 
   static_assert(STRING_SLOT == INTL_SEGMENT_ITERATOR_STRING_SLOT,
                 "STRING_SLOT must match self-hosting define for string slot");
@@ -351,28 +348,15 @@ class SegmentIteratorObject : public NativeObject {
     setFixedSlot(BREAK_ITERATOR_SLOT, PrivateValue(brk));
   }
 
-  int32_t getBreakIteratorOffset() const {
-    const auto& slot = getFixedSlot(BREAK_ITERATOR_OFFSET_SLOT);
-    return slot.isUndefined() ? 0 : slot.toInt32();
-  }
-
-  void setBreakIteratorOffset(int32_t offset) {
-    setFixedSlot(BREAK_ITERATOR_OFFSET_SLOT, Int32Value(offset));
-  }
-
  private:
   static const JSClassOps classOps_;
 
   static void finalize(JS::GCContext* gcx, JSObject* obj);
 };
 
-/**
- * Create a new Segments object.
- *
- * Usage: segment = intl_CreateSegmentsObject(segmenter, string)
- */
-[[nodiscard]] extern bool intl_CreateSegmentsObject(JSContext* cx,
-                                                    unsigned argc, Value* vp);
+}  // namespace js::intl
+
+namespace js {
 
 /**
  * Create a new Segment Iterator object.

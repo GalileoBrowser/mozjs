@@ -20,6 +20,7 @@
 #include <algorithm>
 #include <atomic>
 #include <chrono>
+#include <cmath>
 #include <cstdio>
 #include <cstdlib>
 #include <charconv>
@@ -1001,7 +1002,11 @@ static bool num_toString(JSContext* cx, unsigned argc, Value* vp) {
     }
 
     if (d2 < 2 || d2 > 36) {
-      JS_ReportErrorNumberASCII(cx, GetErrorMessage, nullptr, JSMSG_BAD_RADIX);
+      JS_ReportErrorNumberASCII(
+          cx, GetErrorMessage, nullptr,
+          cx->realm()->creationOptions().compactNativeFunctionSource()
+              ? JSMSG_CHROMIUM_BAD_RADIX
+              : JSMSG_BAD_RADIX);
       return false;
     }
 
@@ -1784,6 +1789,78 @@ static JSLinearString* Int32ToStringWithBase(JSContext* cx, int32_t i,
   return s;
 }
 
+// For non-decimal radices Chromium stops at the precision of the input
+// double, including when the least significant integer digits aren't
+// representable. Keep the decimal formatter and integer fast paths shared.
+template <AllowGC allowGC>
+static JSLinearString* FormatChromiumRadix(JSContext* cx, double d, int base) {
+  MOZ_ASSERT(std::isfinite(d) && d != 0 && base >= 2 && base <= 36);
+  using Limits = std::numeric_limits<double>;
+  static constexpr char digits[] = "0123456789abcdefghijklmnopqrstuvwxyz";
+
+  // Binary is the longest representation in either direction. Leave one
+  // extra character on each side for the sign and radix point.
+  constexpr size_t left = Limits::max_exponent + 1;
+  constexpr size_t right = Limits::digits - Limits::min_exponent + 1;
+  char buffer[left + right];
+  char* const point = buffer + left;
+  char* end = point;
+
+  double integer;
+  double magnitude = std::abs(d);
+  double tail = std::modf(magnitude, &integer);
+  if (tail > 0) {
+    double next = std::nextafter(magnitude, Limits::infinity());
+    double tolerance = std::max(Limits::denorm_min(), (next - magnitude) / 2);
+    *end++ = '.';
+
+    // Remember where a carry would land, so trailing maximal digits can
+    // be discarded without converting the output back to numbers.
+    char* carry = nullptr;
+    while (tail > 0 && tail >= tolerance && end < std::end(buffer)) {
+      double part;
+      tail = std::modf(tail * base, &part);
+      tolerance *= base;
+      int digit = int(part);
+      MOZ_ASSERT(0 <= digit && digit < base);
+      if (digit < base - 1) {
+        carry = end;
+      }
+      *end++ = digits[digit];
+      bool roundUp = tail > 0.5 || (tail == 0.5 && (digit & 1));
+      if (roundUp && tail + tolerance > 1) {
+        if (carry) {
+          *carry = digits[AsciiAlphanumericToNumber(*carry) + 1];
+          end = carry + 1;
+        } else {
+          integer += 1;
+          end = point;
+        }
+        break;
+      }
+    }
+  }
+
+  char* start = point;
+  // Once the quotient has unit precision, the remaining digits can be
+  // extracted normally. Until then, each division loses one radix place.
+  constexpr double unitPrecisionLimit = double(uint64_t(1) << Limits::digits);
+  while (integer / base >= unitPrecisionLimit) {
+    integer /= base;
+    *--start = '0';
+  }
+  do {
+    double remainder = std::fmod(integer, base);
+    *--start = digits[int(remainder)];
+    integer = (integer - remainder) / base;
+  } while (integer > 0);
+  if (d < 0) {
+    *--start = '-';
+  }
+  MOZ_ASSERT(start >= buffer);
+  return NewStringCopyN<allowGC>(cx, start, end - start);
+}
+
 template <AllowGC allowGC>
 static JSString* NumberToStringWithBase(JSContext* cx, double d, int32_t base) {
   MOZ_ASSERT(2 <= base && base <= 36);
@@ -1806,6 +1883,12 @@ static JSString* NumberToStringWithBase(JSContext* cx, double d, int32_t base) {
     MOZ_ASSERT(numStrLen == strlen(cbuf.sbuf));
 
     s = NewStringCopyN<allowGC>(cx, cbuf.sbuf, numStrLen);
+    if (!s) {
+      return nullptr;
+    }
+  } else if (std::isfinite(d) &&
+             cx->realm()->creationOptions().compactNativeFunctionSource()) {
+    s = FormatChromiumRadix<allowGC>(cx, d, base);
     if (!s) {
       return nullptr;
     }

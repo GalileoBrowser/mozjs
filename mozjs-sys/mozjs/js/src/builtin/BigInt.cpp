@@ -10,6 +10,7 @@
 #include "js/friend/ErrorMessages.h"  // js::GetErrorMessage, JSMSG_*
 #include "js/PropertySpec.h"
 #include "vm/BigIntType.h"
+#include "vm/Realm.h"
 
 #include "vm/GeckoProfiler-inl.h"
 #include "vm/JSObject-inl.h"
@@ -104,7 +105,11 @@ bool BigIntObject::toString_impl(JSContext* cx, const CallArgs& args) {
       return false;
     }
     if (d < 2 || d > 36) {
-      JS_ReportErrorNumberASCII(cx, GetErrorMessage, nullptr, JSMSG_BAD_RADIX);
+      JS_ReportErrorNumberASCII(
+          cx, GetErrorMessage, nullptr,
+          cx->realm()->creationOptions().compactNativeFunctionSource()
+              ? JSMSG_CHROMIUM_BAD_RADIX
+              : JSMSG_BAD_RADIX);
       return false;
     }
     radix = d;

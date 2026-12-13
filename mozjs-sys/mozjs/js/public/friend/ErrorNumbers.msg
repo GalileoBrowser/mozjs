@@ -1028,3 +1028,6 @@ MSG_DEF(JSMSG_CHROMIUM_JSON_FRACTION, 3, JSEXN_SYNTAXERR, "Unterminated fraction
 MSG_DEF(JSMSG_CHROMIUM_JSON_EXPONENT, 3, JSEXN_SYNTAXERR, "Exponent part is missing a number in JSON at position {0} (line {1} column {2})")
 MSG_DEF(JSMSG_CHROMIUM_JSON_NUMBER, 3, JSEXN_SYNTAXERR, "Unexpected number in JSON at position {0} (line {1} column {2})")
 MSG_DEF(JSMSG_CHROMIUM_JSON_INVALID, 1, JSEXN_SYNTAXERR, "\"{0}\" is not valid JSON")
+
+MSG_DEF(JSMSG_CHROMIUM_BAD_RADIX, 0, JSEXN_RANGEERR, "toString() radix argument must be between 2 and 36")
+MSG_DEF(JSMSG_CHROMIUM_BIGINT_ZERO, 0, JSEXN_RANGEERR, "Division by zero")

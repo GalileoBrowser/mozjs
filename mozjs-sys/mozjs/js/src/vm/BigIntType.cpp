@@ -1979,12 +1979,19 @@ BigInt* BigInt::mul(JSContext* cx, HandleBigInt x, HandleBigInt y) {
   return destructivelyTrimHighZeroDigits(cx, result);
 }
 
+static void ReportBigIntDivisionByZero(JSContext* cx) {
+  JS_ReportErrorNumberASCII(
+      cx, GetErrorMessage, nullptr,
+      cx->realm() && cx->realm()->creationOptions().compactNativeFunctionSource()
+          ? JSMSG_CHROMIUM_BIGINT_ZERO
+          : JSMSG_BIGINT_DIVISION_BY_ZERO);
+}
+
 // BigInt proposal section 1.1.5
 BigInt* BigInt::div(JSContext* cx, HandleBigInt x, HandleBigInt y) {
   // 1. If y is 0n, throw a RangeError exception.
   if (y->isZero()) {
-    JS_ReportErrorNumberASCII(cx, GetErrorMessage, nullptr,
-                              JSMSG_BIGINT_DIVISION_BY_ZERO);
+    ReportBigIntDivisionByZero(cx);
     return nullptr;
   }
 
@@ -2026,8 +2033,7 @@ BigInt* BigInt::div(JSContext* cx, HandleBigInt x, HandleBigInt y) {
 BigInt* BigInt::mod(JSContext* cx, HandleBigInt x, HandleBigInt y) {
   // 1. If y is 0n, throw a RangeError exception.
   if (y->isZero()) {
-    JS_ReportErrorNumberASCII(cx, GetErrorMessage, nullptr,
-                              JSMSG_BIGINT_DIVISION_BY_ZERO);
+    ReportBigIntDivisionByZero(cx);
     return nullptr;
   }
 
@@ -2078,8 +2084,7 @@ bool BigInt::divmod(JSContext* cx, Handle<BigInt*> x, Handle<BigInt*> y,
                     MutableHandle<BigInt*> remainder) {
   // 1. If y is 0n, throw a RangeError exception.
   if (y->isZero()) {
-    JS_ReportErrorNumberASCII(cx, GetErrorMessage, nullptr,
-                              JSMSG_BIGINT_DIVISION_BY_ZERO);
+    ReportBigIntDivisionByZero(cx);
     return false;
   }
 

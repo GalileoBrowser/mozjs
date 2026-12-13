@@ -710,7 +710,7 @@ function String_repeat(count) {
   var S = ToString(this);
 
   // Step 3.
-  var numberCount = ToNumber(count);
+  var numberCount = TO_NUMBER(count);
   var n = ToInteger(numberCount);
 
   // Step 4.

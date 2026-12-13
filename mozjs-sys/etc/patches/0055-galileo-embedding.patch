@@ -1562,7 +1562,7 @@ index 2c83f856..9d864d49 100644
    // Optional padding to ensure proper alignment of the comparator JIT frame.
  #if !defined(JS_64BIT) && !defined(DEBUG)
 diff --git a/js/src/builtin/String.js b/js/src/builtin/String.js
-index 6e05cbb6..0ac194e9 100644
+index 6e05cbb6..159aca25 100644
 --- a/js/src/builtin/String.js
 +++ b/js/src/builtin/String.js
 @@ -710,11 +710,12 @@ function String_repeat(count) {
@@ -1570,7 +1570,7 @@ index 6e05cbb6..0ac194e9 100644
  
    // Step 3.
 -  var n = ToInteger(count);
-+  var numberCount = ToNumber(count);
++  var numberCount = TO_NUMBER(count);
 +  var n = ToInteger(numberCount);
  
    // Step 4.

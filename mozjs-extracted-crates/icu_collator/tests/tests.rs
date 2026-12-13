@@ -141,61 +141,69 @@ fn test_currency() {
     }
 }
 
+// The extracted data includes the "bo" tailoring. The original cases
+// exercise root order, which differs for two pairs. Check both orders.
+// Reference rules for the Tibetan column (also checked against ICU 78)
+// https://github.com/unicode-org/cldr/blob/225136a3bd3eff573f3d64c8fa25d6f9afa974ad/common/collation/bo.xml
+const TIBETAN_PAIRS: [(&str, &str, Ordering, Ordering); 7] = [
+    (
+        "\u{0F40}\u{0F71}\u{0F62}\u{0F92}\u{0F72}",
+        "\u{0F40}\u{0F71}\u{0F62}\u{0F0B}\u{0F92}\u{0F72}",
+        Ordering::Greater,
+        Ordering::Less,
+    ),
+    (
+        "\u{0F40}\u{0F71}\u{0F62}\u{0F0B}\u{0F92}\u{0F72}",
+        "\u{0F40}\u{0F62}\u{0F92}\u{0F72}",
+        Ordering::Greater,
+        Ordering::Greater,
+    ),
+    (
+        "\u{0F40}\u{0F62}\u{0F92}\u{0F72}",
+        "\u{0F42}\u{0F7C}\u{0F51}\u{0F0B}",
+        Ordering::Less,
+        Ordering::Less,
+    ),
+    (
+        "\u{0F42}\u{0F7C}\u{0F51}\u{0F0B}",
+        "\u{0F42}\u{0F7C}\u{0F51}",
+        Ordering::Greater,
+        Ordering::Greater,
+    ),
+    (
+        "\u{0F42}\u{0F7C}\u{0F51}",
+        "\u{0F40}\u{0FB1}\u{0F72}",
+        Ordering::Greater,
+        Ordering::Greater,
+    ),
+    (
+        "\u{0F40}\u{0FB1}\u{0F72}",
+        "\u{0F40}\u{0F71}\u{0FB1}\u{0F72}",
+        Ordering::Less,
+        Ordering::Greater,
+    ),
+    (
+        "\u{0F40}\u{0F71}\u{0FB1}\u{0F72}",
+        "\u{0F40}\u{0F71}",
+        Ordering::Greater,
+        Ordering::Greater,
+    ),
+];
+
+#[test]
+fn test_tibetan_root_order() {
+    let root = Collator::try_new(Default::default(), CollatorOptions::default()).unwrap();
+    for (a, b, expected, _) in TIBETAN_PAIRS {
+        assert_eq!(root.compare(a, b), expected, "{a:?} vs {b:?}");
+    }
+}
+
 #[test]
 fn test_bo() {
-    let prefs = locale!("bo").into();
-    let options = CollatorOptions::default();
-    let collator = Collator::try_new(prefs, options).unwrap();
-
-    assert_eq!(
-        collator.compare(
-            "\u{0F40}\u{0F71}\u{0F62}\u{0F92}\u{0F72}",
-            "\u{0F40}\u{0F71}\u{0F62}\u{0F0B}\u{0F92}\u{0F72}"
-        ),
-        Ordering::Greater
-    );
-
-    assert_eq!(
-        collator.compare(
-            "\u{0F40}\u{0F71}\u{0F62}\u{0F0B}\u{0F92}\u{0F72}",
-            "\u{0F40}\u{0F62}\u{0F92}\u{0F72}"
-        ),
-        Ordering::Greater
-    );
-
-    assert_eq!(
-        collator.compare(
-            "\u{0F40}\u{0F62}\u{0F92}\u{0F72}",
-            "\u{0F42}\u{0F7C}\u{0F51}\u{0F0B}"
-        ),
-        Ordering::Less
-    );
-
-    assert_eq!(
-        collator.compare(
-            "\u{0F42}\u{0F7C}\u{0F51}\u{0F0B}",
-            "\u{0F42}\u{0F7C}\u{0F51}"
-        ),
-        Ordering::Greater
-    );
-
-    assert_eq!(
-        collator.compare("\u{0F42}\u{0F7C}\u{0F51}", "\u{0F40}\u{0FB1}\u{0F72}"),
-        Ordering::Greater
-    );
-
-    assert_eq!(
-        collator.compare(
-            "\u{0F40}\u{0FB1}\u{0F72}",
-            "\u{0F40}\u{0F71}\u{0FB1}\u{0F72}"
-        ),
-        Ordering::Less
-    );
-
-    assert_eq!(
-        collator.compare("\u{0F40}\u{0F71}\u{0FB1}\u{0F72}", "\u{0F40}\u{0F71}"),
-        Ordering::Greater
-    );
+    let tibetan = Collator::try_new(locale!("bo").into(), CollatorOptions::default()).unwrap();
+    for (a, b, _, expected) in TIBETAN_PAIRS {
+        assert_eq!(tibetan.compare(a, b), expected, "{a:?} vs {b:?}");
+    }
 }
 
 #[test]

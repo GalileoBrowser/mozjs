@@ -16,7 +16,9 @@ use mozjs::rust::{
 #[test]
 fn iterator_sequencing_and_async_wait_use_native_algorithms_in_release_realms() {
     let engine = JSEngine::init().unwrap();
-    let mut runtime = Runtime::new(engine.handle());
+    // Atomics.waitAsync requires a promise dispatcher, including for immediate
+    // results. The standalone test has no browser event loop.
+    let mut runtime = Runtime::new_with_internal_job_queue(engine.handle());
     let context = runtime.cx();
     for compact in [false, true] {
         let mut options = RealmOptions::default();

@@ -29,14 +29,19 @@ jobs:
           ram=$(awk '/^MemTotal:/ {print int($2 / 1024 * 0.75)}' /proc/meminfo)
           jobs=$(nproc)
           echo "Testing $GITHUB_SHA with $jobs jobs and a $ram MiB RAM cap"
-          run_tests() {
+          # The JS stack quota is 4 MiB. Give libtest threads room for the
+          # runtime, Rust frames and the exception path above that quota.
+          run_guarded() {
             sudo systemd-run --wait --pipe --collect --working-directory="$PWD" \
               --uid="$(id -un)" --gid="$(id -gn)" \
               -p "MemoryHigh=$((ram * 9 / 10))M" -p "MemoryMax=${ram}M" -p MemorySwapMax=0 \
               /usr/bin/env HOME="$HOME" PATH="/usr/lib/llvm-18/bin:$PATH" LIBCLANG_PATH=/usr/lib/llvm-18/lib \
               MOZJS_FROM_SOURCE=1 CARGO_INCREMENTAL=0 CARGO_PROFILE_DEV_DEBUG=0 \
               CARGO_BUILD_JOBS="$jobs" CXXFLAGS="-g0" CFLAGS="-g0" \
-              cargo +1.95.0 test --tests --examples --no-fail-fast --jobs "$jobs" "$@"
+              RUST_MIN_STACK=8388608 "$@"
+          }
+          run_tests() {
+            run_guarded cargo +1.95.0 test --tests --examples --no-fail-fast --jobs "$jobs" "$@"
           }
 
           # Workspace path dependencies include the extracted ICU test suites.
@@ -45,6 +50,16 @@ jobs:
           engine=0
           run_tests --workspace --exclude mozjs --exclude mozjs_sys \
             --features mozjs_icu_normalizer/icu_properties,mozjs_icu_collections/databake,mozjs_icu_collections/serde || deps=$?
-          run_tests -p mozjs -p mozjs_sys || engine=$?
+          set -o pipefail
+          log="$RUNNER_TEMP/engine-tests.log"
+          run_tests -p mozjs -p mozjs_sys 2>&1 | tee "$log" || engine=$?
+          if (( engine != 0 )) && command -v gdb >/dev/null; then
+            for binary in target/debug/deps/{servo_sizes,profile_native_error_diagnostics,stack_limit,native_iterator_sequence_and_async_wait}-*; do
+              if [[ -x "$binary" ]] && grep -F "$binary" "$log" | grep -q "signal:"; then
+                run_guarded timeout 40s gdb -nx -batch -quiet -iex 'set auto-load off' \
+                  -ex 'set print frame-arguments none' -ex run -ex 'bt 14' --args "$binary" || true
+              fi
+            done
+          fi
           echo "Test exits for extracted crates ($deps) and SpiderMonkey ($engine)"
           test "$deps" -eq 0 && test "$engine" -eq 0

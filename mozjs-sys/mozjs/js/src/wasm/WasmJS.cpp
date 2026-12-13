@@ -20,8 +20,10 @@
 
 #include "mozilla/EndianUtils.h"
 #include "mozilla/Maybe.h"
+#include "mozilla/Sprintf.h"
 
 #include <algorithm>
+#include <cinttypes>
 #include <cstdint>
 
 #include "jsapi.h"
@@ -54,6 +56,7 @@
 #include "vm/PlainObject.h"    // js::PlainObject
 #include "vm/PromiseObject.h"  // js::PromiseObject
 #include "vm/SharedArrayObject.h"
+#include "vm/Realm.h"
 #include "vm/StringType.h"
 #include "vm/Warnings.h"  // js::WarnNumberASCII
 #include "wasm/WasmBaselineCompile.h"
@@ -113,7 +116,19 @@ static bool ThrowCompileOutOfMemory(JSContext* cx) {
 // ============================================================================
 // Imports
 
-static bool ThrowBadImportArg(JSContext* cx) {
+static bool ChromiumWasmDiagnostics(JSContext* cx) {
+  return cx->realm() &&
+         cx->realm()->creationOptions().compactNativeFunctionSource();
+}
+
+static bool ThrowBadImportArg(JSContext* cx, const char* api, bool missing) {
+  if (ChromiumWasmDiagnostics(cx)) {
+    JS_ReportErrorNumberASCII(cx, GetErrorMessage, nullptr,
+                              missing ? JSMSG_CHROMIUM_WASM_IMPORT_MISSING
+                                      : JSMSG_CHROMIUM_WASM_IMPORT_ARG,
+                              api);
+    return false;
+  }
   JS_ReportErrorNumberUTF8(cx, GetErrorMessage, nullptr,
                            JSMSG_WASM_BAD_IMPORT_ARG);
   return false;
@@ -163,13 +178,14 @@ static bool IsWasmSuspendingWrapper(const Value& v) {
 }
 
 bool js::wasm::GetImports(JSContext* cx, const Module& module,
-                          HandleObject importObj, ImportValues* imports) {
+                          HandleObject importObj, ImportValues* imports,
+                          const char* api) {
   const ModuleMetadata& moduleMeta = module.moduleMeta();
   const CodeMetadata& codeMeta = module.codeMeta();
   const BuiltinModuleIds& builtinModules = codeMeta.features().builtinModules;
 
   if (!moduleMeta.imports.empty() && !importObj) {
-    return ThrowBadImportArg(cx);
+    return ThrowBadImportArg(cx, api, true);
   }
 
   BuiltinModuleInstances builtinInstances(cx);
@@ -184,7 +200,8 @@ bool js::wasm::GetImports(JSContext* cx, const Module& module,
   const GlobalDescVector& globals = codeMeta.globals;
   uint32_t tableIndex = 0;
   const TableDescVector& tables = codeMeta.tables;
-  for (const Import& import : moduleMeta.imports) {
+  for (size_t i = 0; i < moduleMeta.imports.length(); i++) {
+    const Import& import = moduleMeta.imports[i];
     Maybe<BuiltinModuleId> builtinModule =
         ImportMatchesBuiltinModule(import.module.utf8Bytes(), builtinModules);
     if (builtinModule) {
@@ -213,6 +230,25 @@ bool js::wasm::GetImports(JSContext* cx, const Module& module,
       }
 
       if (!importModuleValue.isObject()) {
+        if (ChromiumWasmDiagnostics(cx)) {
+          // Use the declared import index across all kinds of imports.
+          // Never consult the import object again to describe the failure.
+          char index[24];
+          SprintfLiteral(index, "%zu", i);
+          // Import names are length-delimited UTF-8. A NUL inside a name
+          // must not truncate the remainder of the diagnostic.
+          auto bytes = import.module.utf8Bytes();
+          UniqueChars utf8(cx->pod_malloc<char>(bytes.size() + 1));
+          if (!utf8) {
+            return false;
+          }
+          std::replace_copy(bytes.begin(), bytes.end(), utf8.get(), '\0', ' ');
+          utf8.get()[bytes.size()] = '\0';
+          JS_ReportErrorNumberUTF8(cx, GetErrorMessage, nullptr,
+                                   JSMSG_CHROMIUM_WASM_IMPORT_FIELD, api,
+                                   index, utf8.get());
+          return false;
+        }
         UniqueChars moduleQuoted = import.module.toQuotedString(cx);
         if (!moduleQuoted) {
           ReportOutOfMemory(cx);
@@ -554,7 +590,8 @@ bool wasm::DeserializeModule(JSContext* cx, const Bytes& serialized,
 // integer in double form.
 
 static bool EnforceRange(JSContext* cx, HandleValue v, const char* kind,
-                         const char* noun, uint64_t max, uint64_t* val) {
+                         const char* noun, uint64_t max, uint64_t* val,
+                         const char* property = nullptr) {
   // Step 4.
   double x;
   if (!ToNumber(cx, v, &x)) {
@@ -568,6 +605,12 @@ static bool EnforceRange(JSContext* cx, HandleValue v, const char* kind,
 
   // Step 6.1.
   if (!std::isfinite(x)) {
+    if (property && ChromiumWasmDiagnostics(cx)) {
+      JS_ReportErrorNumberASCII(cx, GetErrorMessage, nullptr,
+                                JSMSG_CHROMIUM_WASM_PROPERTY, kind, property,
+                                "must be convertible to a valid number");
+      return false;
+    }
     JS_ReportErrorNumberUTF8(cx, GetErrorMessage, nullptr,
                              JSMSG_WASM_BAD_ENFORCE_RANGE, kind, noun);
     return false;
@@ -578,6 +621,13 @@ static bool EnforceRange(JSContext* cx, HandleValue v, const char* kind,
 
   // Step 6.3.
   if (x < 0 || x > double(max)) {
+    if (property && ChromiumWasmDiagnostics(cx)) {
+      JS_ReportErrorNumberASCII(cx, GetErrorMessage, nullptr,
+                                JSMSG_CHROMIUM_WASM_PROPERTY, kind, property,
+                                x < 0 ? "must be non-negative"
+                                      : "must be in the unsigned long range");
+      return false;
+    }
     JS_ReportErrorNumberUTF8(cx, GetErrorMessage, nullptr,
                              JSMSG_WASM_BAD_ENFORCE_RANGE, kind, noun);
     return false;
@@ -686,6 +736,9 @@ static bool GetDescriptorAddressValue(JSContext* cx, HandleObject obj,
   }
   *found = true;
 
+  if (addressType == AddressType::I32) {
+    return EnforceRange(cx, val, noun, msg, UINT32_MAX, value, name);
+  }
   return EnforceAddressValue(cx, val, addressType, noun, msg, value);
 }
 
@@ -745,6 +798,12 @@ static bool GetLimits(JSContext* cx, HandleObject obj, LimitsKind kind,
 #endif
 
   if (!(haveInitial || haveMinimum)) {
+    if (ChromiumWasmDiagnostics(cx)) {
+      JS_ReportErrorNumberASCII(cx, GetErrorMessage, nullptr,
+                                JSMSG_CHROMIUM_WASM_PROPERTY, noun, "initial",
+                                "is required");
+      return false;
+    }
     JS_ReportErrorNumberUTF8(cx, GetErrorMessage, nullptr,
                              JSMSG_WASM_MISSING_REQUIRED, "initial");
     return false;
@@ -806,6 +865,24 @@ static bool GetLimits(JSContext* cx, HandleObject obj, LimitsKind kind,
   return true;
 }
 
+static void ReportWasmLimit(JSContext* cx, const char* noun,
+                            const char* property, uint64_t value,
+                            uint64_t bound, bool lower) {
+  char actual[24], limit[24];
+  SprintfLiteral(actual, "%" PRIu64, value);
+  // Chromium prints the descriptor's lower bound in hexadecimal, and
+  // the implementation's upper bound in decimal.
+  if (lower) {
+    SprintfLiteral(limit, "%" PRIx64, bound);
+  } else {
+    SprintfLiteral(limit, "%" PRIu64, bound);
+  }
+  JS_ReportErrorNumberASCII(cx, GetErrorMessage, nullptr,
+                            JSMSG_CHROMIUM_WASM_BOUND, noun, property, actual,
+                            lower ? "below the lower" : "above the upper",
+                            limit);
+}
+
 static bool CheckLimits(JSContext* cx, uint64_t validationMax, LimitsKind kind,
                         Limits* limits) {
   const char* noun = ToString(kind);
@@ -826,8 +903,21 @@ static bool CheckLimits(JSContext* cx, uint64_t validationMax, LimitsKind kind,
   // read this the spec will hopefully have been updated to reflect this. See
   // the following issue: https://github.com/WebAssembly/spec/issues/1792
 
+  // The descriptor has already been converted. Use those values for
+  // diagnostics without re-reading a getter or changing allocation limits.
+  const bool chromium = ChromiumWasmDiagnostics(cx);
+  if (chromium && limits->initial > validationMax) {
+    ReportWasmLimit(cx, noun, "initial", limits->initial, validationMax, false);
+    return false;
+  }
+
   // Check that initial <= maximum
   if (limits->maximum.isSome() && *limits->maximum < limits->initial) {
+    if (chromium) {
+      ReportWasmLimit(cx, noun, "maximum", *limits->maximum, limits->initial,
+                      true);
+      return false;
+    }
     JS_ReportErrorNumberUTF8(cx, GetErrorMessage, nullptr,
                              JSMSG_WASM_MAX_LT_INITIAL, noun);
     return false;
@@ -840,6 +930,11 @@ static bool CheckLimits(JSContext* cx, uint64_t validationMax, LimitsKind kind,
     return false;
   }
   if (limits->maximum.isSome() && *limits->maximum > validationMax) {
+    if (chromium) {
+      ReportWasmLimit(cx, noun, "maximum", *limits->maximum, validationMax,
+                      false);
+      return false;
+    }
     JS_ReportErrorNumberUTF8(cx, GetErrorMessage, nullptr, JSMSG_WASM_BAD_RANGE,
                              noun, "maximum size");
     return false;
@@ -1963,10 +2058,10 @@ void WasmInstanceObject::initExportsObj(JSObject& exportsObj) {
 }
 
 static bool GetImportArg(JSContext* cx, HandleValue importArg,
-                         MutableHandleObject importObj) {
+                         MutableHandleObject importObj, const char* api) {
   if (!importArg.isUndefined()) {
     if (!importArg.isObject()) {
-      return ThrowBadImportArg(cx);
+      return ThrowBadImportArg(cx, api, false);
     }
     importObj.set(&importArg.toObject());
   }
@@ -1995,7 +2090,7 @@ bool WasmInstanceObject::construct(JSContext* cx, unsigned argc, Value* vp) {
   }
 
   RootedObject importObj(cx);
-  if (!GetImportArg(cx, args.get(1), &importObj)) {
+  if (!GetImportArg(cx, args.get(1), &importObj, "Instance")) {
     return false;
   }
 
@@ -4475,7 +4570,7 @@ static bool AsyncInstantiate(JSContext* cx, const Module& module,
     return false;
   }
 
-  if (!GetImports(cx, module, importObj, &task->imports())) {
+  if (!GetImports(cx, module, importObj, &task->imports(), "instantiate")) {
     return RejectWithPendingException(cx, promise);
   }
 
@@ -4635,7 +4730,8 @@ static bool WebAssembly_compile(JSContext* cx, unsigned argc, Value* vp) {
 static bool GetInstantiateArgs(JSContext* cx, const CallArgs& callArgs,
                                MutableHandleObject firstArg,
                                MutableHandleObject importObj,
-                               MutableHandleValue featureOptions) {
+                               MutableHandleValue featureOptions,
+                               const char* api) {
   if (!callArgs.requireAtLeast(cx, "WebAssembly.instantiate", 1)) {
     return false;
   }
@@ -4648,7 +4744,7 @@ static bool GetInstantiateArgs(JSContext* cx, const CallArgs& callArgs,
 
   firstArg.set(&callArgs[0].toObject());
 
-  if (!GetImportArg(cx, callArgs.get(1), importObj)) {
+  if (!GetImportArg(cx, callArgs.get(1), importObj, api)) {
     return false;
   }
 
@@ -4674,7 +4770,7 @@ static bool WebAssembly_instantiate(JSContext* cx, unsigned argc, Value* vp) {
   RootedObject importObj(cx);
   RootedValue featureOptions(cx);
   if (!GetInstantiateArgs(cx, callArgs, &firstArg, &importObj,
-                          &featureOptions)) {
+                          &featureOptions, "instantiate")) {
     return RejectWithPendingException(cx, promise, callArgs);
   }
 
@@ -5378,7 +5474,7 @@ static bool WebAssembly_instantiateStreaming(JSContext* cx, unsigned argc,
   Rooted<JSObject*> importObj(cx);
   Rooted<Value> featureOptions(cx);
   if (!GetInstantiateArgs(cx, callArgs, &firstArg, &importObj,
-                          &featureOptions)) {
+                          &featureOptions, "instantiateStreaming")) {
     return RejectWithPendingException(cx, resultPromise, callArgs);
   }
   Rooted<Value> responsePromise(cx, ObjectValue(*firstArg.get()));

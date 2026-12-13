@@ -1031,3 +1031,9 @@ MSG_DEF(JSMSG_CHROMIUM_JSON_INVALID, 1, JSEXN_SYNTAXERR, "\"{0}\" is not valid J
 
 MSG_DEF(JSMSG_CHROMIUM_BAD_RADIX, 0, JSEXN_RANGEERR, "toString() radix argument must be between 2 and 36")
 MSG_DEF(JSMSG_CHROMIUM_BIGINT_ZERO, 0, JSEXN_RANGEERR, "Division by zero")
+
+MSG_DEF(JSMSG_CHROMIUM_WASM_IMPORT_MISSING, 1, JSEXN_TYPEERR, "WebAssembly.{0}(): Imports argument must be present and must be an object")
+MSG_DEF(JSMSG_CHROMIUM_WASM_IMPORT_ARG, 1, JSEXN_TYPEERR, "WebAssembly.{0}(): Argument 1 must be an object")
+MSG_DEF(JSMSG_CHROMIUM_WASM_IMPORT_FIELD, 3, JSEXN_TYPEERR, "WebAssembly.{0}(): Import #{1} \"{2}\": module is not an object or function")
+MSG_DEF(JSMSG_CHROMIUM_WASM_PROPERTY, 3, JSEXN_TYPEERR, "WebAssembly.{0}(): Property '{1}' {2}")
+MSG_DEF(JSMSG_CHROMIUM_WASM_BOUND, 5, JSEXN_RANGEERR, "WebAssembly.{0}(): Property '{1}': value {2} is {3} bound {4}")

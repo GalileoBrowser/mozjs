@@ -84,7 +84,8 @@ struct ImportValues;
 
 struct ImportValues;
 [[nodiscard]] bool GetImports(JSContext* cx, const Module& module,
-                              HandleObject importObj, ImportValues* imports);
+                              HandleObject importObj, ImportValues* imports,
+                              const char* api = "Instance");
 
 // For testing cross-process (de)serialization, this pair of functions are
 // responsible for, in the child process, compiling the given wasm bytecode

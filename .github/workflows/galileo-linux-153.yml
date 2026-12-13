@@ -18,9 +18,9 @@ jobs:
       - name: Prepare the Linux toolchain
         run: |
           rustup toolchain install 1.95.0 --profile minimal --no-self-update
-          if ! test -e /usr/lib/llvm-18/lib/libclang.so || ! test -x /usr/lib/llvm-18/bin/llvm-objdump; then
+          if ! command -v gdb >/dev/null || ! test -e /usr/lib/llvm-18/lib/libclang.so || ! test -x /usr/lib/llvm-18/bin/llvm-objdump; then
             sudo apt-get update -qq
-            sudo apt-get install -y --no-install-recommends libclang-18-dev llvm-18 clang-18
+            sudo apt-get install -y --no-install-recommends libclang-18-dev llvm-18 clang-18 gdb
           fi
       - name: Compile SpiderMonkey and run the native tests
         run: |
@@ -53,10 +53,11 @@ jobs:
           set -o pipefail
           log="$RUNNER_TEMP/engine-tests.log"
           run_tests -p mozjs -p mozjs_sys 2>&1 | tee "$log" || engine=$?
-          if (( engine != 0 )) && command -v gdb >/dev/null; then
+          if (( engine != 0 )); then
             for binary in target/debug/deps/{servo_sizes,profile_native_error_diagnostics,stack_limit,native_iterator_sequence_and_async_wait}-*; do
-              if [[ -x "$binary" ]] && grep -F "$binary" "$log" | grep -q "signal:"; then
-                run_guarded timeout 40s gdb -nx -batch -quiet -iex 'set auto-load off' \
+              if [[ -x "$binary" ]] && grep -F "$binary" "$log" | grep "signal:"; then
+                echo "Inspecting $binary"
+                run_guarded timeout 40s /usr/bin/gdb -nx -batch -quiet -iex 'set auto-load off' \
                   -ex 'set print frame-arguments none' -ex run -ex 'bt 14' --args "$binary" || true
               fi
             done

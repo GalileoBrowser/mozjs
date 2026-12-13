@@ -8,11 +8,14 @@
 
 #include "jsapi.h"
 
+#include "builtin/Symbol.h"
 #include "gc/FinalizationObservers.h"
+#include "js/WeakMap.h"
 #include "js/friend/ErrorMessages.h"  // js::GetErrorMessage, JSMSG_*
 #include "vm/GlobalObject.h"
 #include "vm/JSContext.h"
 
+#include "builtin/WeakMapObject-inl.h"
 #include "gc/PrivateIterators-inl.h"
 #include "vm/JSObject-inl.h"
 #include "vm/NativeObject-inl.h"
@@ -32,8 +35,8 @@ bool WeakRefObject::construct(JSContext* cx, unsigned argc, Value* vp) {
 
   // https://tc39.es/proposal-weakrefs/#sec-weak-ref-target
   // 1. If NewTarget is undefined, throw a TypeError exception.
-  // 2. If Type(target) is not Object, throw a TypeError exception.
-  if (!args.get(0).isObject()) {
+  // 2. If CanBeHeldWeakly(target) is false, throw a TypeError exception.
+  if (!CanBeHeldWeakly(cx, args.get(0))) {
     ReportNotObject(cx, args.get(0));
     return false;
   }
@@ -52,15 +55,34 @@ bool WeakRefObject::construct(JSContext* cx, unsigned argc, Value* vp) {
   }
 
   RootedObject target(cx);
-  target = CheckedUnwrapDynamic(&args[0].toObject(), cx);
-  if (!target) {
-    ReportAccessDenied(cx);
-    return false;
-  }
+  if (args[0].isSymbol()) {
+    // This collector tracks object targets. Keep a private box alive through
+    // a weak map keyed by the symbol. A live symbol keeps the box alive, but
+    // the box-to-symbol edge alone cannot retain either across collections.
+    // The existing kept-objects list roots the box (and thus the symbol)
+    // until the end of the job after construction or a successful deref.
+    RootedSymbol symbol(cx, args[0].toSymbol());
+    target = SymbolObject::create(cx, symbol);
+    if (!target) {
+      return false;
+    }
+    RootedObject map(cx, JS::NewWeakMapObject(cx));
+    RootedValue box(cx, ObjectValue(*target));
+    if (!map || !JS::SetWeakMapEntry(cx, map, args[0], box)) {
+      return false;
+    }
+    weakRef->setReservedSlot(SymbolMapSlot, ObjectValue(*map));
+  } else {
+    target = CheckedUnwrapDynamic(&args[0].toObject(), cx);
+    if (!target) {
+      ReportAccessDenied(cx);
+      return false;
+    }
 
-  // If the target is a DOM wrapper, preserve it.
-  if (!preserveDOMWrapper(cx, target)) {
-    return false;
+    // If the target is a DOM wrapper, preserve it.
+    if (!preserveDOMWrapper(cx, target)) {
+      return false;
+    }
   }
 
   // Wrap the weakRef into the target's Zone. This is a cross-compartment
@@ -219,6 +241,13 @@ bool WeakRefObject::deref(JSContext* cx, unsigned argc, Value* vp) {
   RootedObject target(cx, weakRef->target());
   if (!target->zone()->addToKeptObjects(target)) {
     return false;
+  }
+
+  // Only unbox our internal target. A user-supplied Object(symbol)
+  // is an ordinary object target and must retain its identity.
+  if (weakRef->getReservedSlot(SymbolMapSlot).isObject()) {
+    args.rval().setSymbol(target->as<SymbolObject>().unbox());
+    return true;
   }
 
   // Target should be wrapped into the current realm before returning it.

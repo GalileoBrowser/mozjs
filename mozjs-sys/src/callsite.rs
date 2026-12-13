@@ -7,10 +7,9 @@
 use sha2::{Digest, Sha256};
 use std::slice;
 
-fn hash_utf16(units: &[u16]) -> [u8; 32] {
+fn update_utf16(digest: &mut Sha256, units: &[u16]) {
     // Stream the UTF-8 representation without allocating a second copy of
     // a potentially large script. JS strings can contain isolated surrogates.
-    let mut digest = Sha256::new();
     let mut bytes = [0; 4096];
     let mut used = 0;
     for ch in char::decode_utf16(units.iter().copied()) {
@@ -24,7 +23,6 @@ fn hash_utf16(units: &[u16]) -> [u8; 32] {
             .len();
     }
     digest.update(&bytes[..used]);
-    digest.finalize().into()
 }
 
 /// # Safety
@@ -32,18 +30,30 @@ fn hash_utf16(units: &[u16]) -> [u8; 32] {
 /// u16 when `utf16` is true, and bytes otherwise. `out` must point to
 /// a disjoint writable buffer of at least 32 bytes.
 #[no_mangle]
-unsafe extern "C" fn mozjs_callsite_source_hash(
+unsafe extern "C" fn mozjs_callsite_script_hash(
     source: *const u8,
     len: usize,
     utf16: bool,
+    parenthesized: bool,
     out: *mut [u8; 32],
 ) {
-    let hash = if utf16 {
-        hash_utf16(unsafe { slice::from_raw_parts(source.cast::<u16>(), len) })
+    // Dynamic functions are compiled as expressions. Stream the delimiters
+    // around the retained source so even large scripts need no extra copy.
+    let mut digest = Sha256::new();
+    if parenthesized {
+        digest.update(b"(");
+    }
+    if utf16 {
+        update_utf16(&mut digest, unsafe {
+            slice::from_raw_parts(source.cast::<u16>(), len)
+        });
     } else {
-        Sha256::digest(unsafe { slice::from_raw_parts(source, len) }).into()
-    };
-    unsafe { out.write(hash) };
+        digest.update(unsafe { slice::from_raw_parts(source, len) });
+    }
+    if parenthesized {
+        digest.update(b")");
+    }
+    unsafe { out.write(digest.finalize().into()) };
 }
 
 #[cfg(test)]
@@ -55,9 +65,33 @@ mod tests {
         let mut units: Vec<_> = "x".repeat(4094).encode_utf16().collect();
         units.extend("🚀λ\r\n".encode_utf16());
         units.extend([0xD800, 0, 0xDC00]);
-        assert_eq!(
-            hash_utf16(&units),
-            <[u8; 32]>::from(Sha256::digest(String::from_utf16_lossy(&units)))
-        );
+        let text = String::from_utf16_lossy(&units);
+        for parenthesized in [false, true] {
+            let mut utf16 = [0; 32];
+            let mut utf8 = [0; 32];
+            unsafe {
+                mozjs_callsite_script_hash(
+                    units.as_ptr().cast(),
+                    units.len(),
+                    true,
+                    parenthesized,
+                    &mut utf16,
+                );
+                mozjs_callsite_script_hash(
+                    text.as_ptr(),
+                    text.len(),
+                    false,
+                    parenthesized,
+                    &mut utf8,
+                );
+            }
+            let script = if parenthesized {
+                format!("({text})")
+            } else {
+                text.clone()
+            };
+            assert_eq!(utf16, <[u8; 32]>::from(Sha256::digest(script)));
+            assert_eq!(utf16, utf8);
+        }
     }
 }

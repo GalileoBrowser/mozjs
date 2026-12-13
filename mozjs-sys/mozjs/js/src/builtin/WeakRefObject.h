@@ -13,7 +13,7 @@ namespace js {
 
 class WeakRefObject : public NativeObject {
  public:
-  enum { TargetSlot, SlotCount };
+  enum { TargetSlot, SymbolMapSlot, SlotCount };
 
   static const JSClass class_;
   static const JSClass protoClass_;

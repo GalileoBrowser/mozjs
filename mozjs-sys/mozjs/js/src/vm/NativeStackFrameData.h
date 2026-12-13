@@ -22,7 +22,9 @@ class NativeStackFrameData : public NativeObject {
   static const JSClass class_;
   enum Slots {
     Function, Receiver, SourceObject, Flags, ScriptName, SourceURL,
-    PromiseKind, PromiseIndex, SlotCount
+    // A promise combinator kind (integer), the name of the generator
+    // being resumed (atom), or undefined for other invocations.
+    BuiltinMetadata, PromiseIndex, SlotCount
   };
   enum Flag : uint32_t {
     HasFunction = 1 << 0,

@@ -68,9 +68,12 @@ fn native_collection_insertions_keep_semantics_and_realm_function_policy() {
     const weak = new WeakMap(), key = {};
     check(weak.getOrInsert(key, 17) === 17 && weak.getOrInsert(key, 18) === 17,
         'weak insertion preserves existing value');
-    // Symbol weak keys are a separate missing feature in the pinned engine.
-    // The full browser Test262 run retains every symbols-as-weakmap-keys case;
-    // this smoke test covers insertion algorithms over supported object keys.
+    for (const symbol of [Symbol('local'), Symbol.iterator]) {
+        check(weak.getOrInsert(symbol, 12) === 12, 'weak symbol key');
+        check(weak.getOrInsertComputed(symbol, () => 99) === 12, 'existing symbol entry');
+        check(weak.delete(symbol), 'delete symbol entry');
+        check(weak.getOrInsertComputed(symbol, k => k) === symbol, 'symbol callback key');
+    }
     const computedKey = {};
     check(weak.getOrInsertComputed(computedKey, value => value === computedKey ? 19 : 0) === 19,
         'computed weak insertion passes its key to the callback');

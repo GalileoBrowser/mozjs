@@ -90,6 +90,20 @@ bool NativeStackFrameData::isEvalSource(ScriptSource* source) {
          strcmp(kind, "AsyncGenerator") == 0;
 }
 
+// A generator clears its callee when it closes. Save its actual function
+// name while the stack is live, without inspecting public properties.
+static void CaptureGeneratorName(NativeStackFrameData* record,
+                                 const Value& receiver) {
+  if (!receiver.isObject() || !receiver.toObject().is<GeneratorObject>()) return;
+  auto& generator = receiver.toObject().as<GeneratorObject>();
+  if (generator.isClosed() || !generator.isRunning()) return;
+  JSAtom* name = generator.callee().fullExplicitOrInferredName();
+  if (name && !name->empty()) {
+    record->initReservedSlot(NativeStackFrameData::BuiltinMetadata,
+                             StringValue(name));
+  }
+}
+
 bool NativeStackFrameData::capture(JSContext* cx, FrameIter& iter,
                                    Handle<JSAtom*> locationSource,
                                    MutableHandleObject result) {
@@ -192,6 +206,7 @@ bool NativeStackFrameData::capture(JSContext* cx, FrameIter& iter,
   record->initReservedSlot(Flags, Int32Value(flags));
   record->initReservedSlot(ScriptName, scriptName);
   record->initReservedSlot(SourceURL, sourceURL);
+  if (flags & PublicBuiltin) CaptureGeneratorName(record, receiver);
   result.set(record);
   return true;
 }
@@ -216,6 +231,7 @@ bool NativeStackFrameData::captureNative(JSContext* cx, const NativeInvocationSn
   record->initReservedSlot(Flags, Int32Value(flags));
   record->initReservedSlot(ScriptName, NullValue());
   record->initReservedSlot(SourceURL, NullValue());
+  CaptureGeneratorName(record, receiver);
   result.set(record);
   return true;
 }
@@ -307,7 +323,7 @@ bool NativeStackFrameData::capturePromise(JSContext* cx,
   record->initReservedSlot(Flags, Int32Value(flags));
   record->initReservedSlot(ScriptName, scriptName);
   record->initReservedSlot(SourceURL, sourceURL);
-  record->initReservedSlot(PromiseKind, Int32Value(uint32_t(snapshot.kind)));
+  record->initReservedSlot(BuiltinMetadata, Int32Value(uint32_t(snapshot.kind)));
   record->initReservedSlot(PromiseIndex, snapshot.generator ? NullValue() : NumberValue(snapshot.index));
   result.set(record);
   return true;

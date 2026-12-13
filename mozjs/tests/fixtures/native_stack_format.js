@@ -96,6 +96,53 @@
         check(frame.getEnclosingLineNumber() === 2 &&
               frame.getEnclosingColumnNumber() === 3, 'function start');
     }
+    // A dynamic function's script is the expression containing the
+    // constructor-generated function. Compare against actual evaluated
+    // source, including nested sites and UTF-16 offsets after a line break.
+    for (const fn of [
+        Function('return new Error()'),
+        Function('a=new Error()', 'return a'),
+        Function('a=(()=>new Error())()', 'return a'),
+        Function('a=\nnew Error()', 'return a'),
+        Function('a', 'b', '/*🦁*/\r\nreturn new Error(a)'),
+        Function('return function inner() { return new Error(); }()'),
+        Function('return new Error()\n//# sourceURL=dynamic-λ.js')
+    ]) {
+        const source = '(' + Function.prototype.toString.call(fn) + ')';
+        const direct = fn().stack[0];
+        const expression = eval(source)().stack[0];
+        check(direct.getScriptHash() === expression.getScriptHash(), 'dynamic script text');
+        check(direct.getPosition() === source.indexOf('new Error'), 'dynamic offset');
+        check(direct.getColumnNumber() === expression.getColumnNumber(),
+              'dynamic column');
+        check(direct.getEnclosingLineNumber() === expression.getEnclosingLineNumber() &&
+              direct.getEnclosingColumnNumber() === expression.getEnclosingColumnNumber(),
+              'dynamic function start');
+    }
+    class Initializers {
+        static #saved = new Error();
+        static get saved() { return this.#saved; }
+        static { this.block = new Error(); }
+        instance = new Error();
+    }
+    for (const error of [Initializers.saved, Initializers.block]) {
+        check(error.stack[0].getFunctionName() === '<static_initializer>', 'static frame');
+    }
+    const field = new Initializers().instance.stack;
+    check(field[0].getFunctionName() === '<instance_members_initializer>', 'field frame');
+    check(field[1].getFunctionName() === 'Initializers', 'implicit constructor');
+    function* entries() {
+        yield new Error();
+        return new Error();
+    }
+    const iterator = entries();
+    const yielded = iterator.next().value;
+    const returned = iterator.next().value;
+    for (const error of [yielded, returned]) {
+        const next = error.stack[1];
+        check(next.getTypeName() === 'entries' &&
+              next.toString().startsWith('entries.next ('), 'retained generator name');
+    }
     const alias = object.alias().stack[0];
     check(alias.toString().startsWith('Object.getError [as alias] ('), 'method alias');
     const normal = obj.method().stack[1];

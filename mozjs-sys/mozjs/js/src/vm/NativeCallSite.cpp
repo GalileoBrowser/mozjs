@@ -129,6 +129,26 @@ bool FunctionName(JSContext* cx, HandleObject function, MutableHandleValue out,
   out.set(name);
   return true;
 }
+
+const char* InitializerName(HandleObject function, HandleValue receiver) {
+  JSObject* actual = function ? CheckedUnwrapStatic(function) : nullptr;
+  if (!actual || !actual->is<JSFunction>()) return nullptr;
+  JSFunction& fun = actual->as<JSFunction>();
+  // The parser synthesizes methods for fields and static blocks, as well
+  // as constructors and accessors that retain their own names.
+  if (!fun.isSyntheticFunction() || fun.isClassConstructor() ||
+      fun.isGetter() || fun.isSetter()) {
+    return nullptr;
+  }
+  if (!receiver.isObject()) return nullptr;
+  JSObject* object = CheckedUnwrapStatic(&receiver.toObject());
+  if (!object) return nullptr;
+  if (object->is<JSFunction>() && object->as<JSFunction>().isClassConstructor()) {
+    return "<static_initializer>";
+  }
+  return "<instance_members_initializer>";
+}
+
 bool IsGlobalReceiver(HandleValue receiver) {
   if (!receiver.isObject()) return false;
   JSObject* actual = CheckedUnwrapStatic(&receiver.toObject());
@@ -295,8 +315,43 @@ bool EvalOrigin(JSContext* cx, HandleObject source, MutableHandleValue out) {
 // No source text is copied into a stack frame. Only structured CallSite
 // requests pin the source, after the same principals check as the other
 // accessors. Source offsets are zero-based, lines and columns are one-based.
-extern "C" void mozjs_callsite_source_hash(const void* source, size_t length,
-                                          bool utf16, uint8_t* digest);
+extern "C" void mozjs_callsite_script_hash(const void* source, size_t length,
+                                           bool utf16, bool parenthesized,
+                                           uint8_t* digest);
+
+// A dynamic function's script is the parenthesized expression containing
+// its source. SpiderMonkey stores only the function text. The leading '('
+// shifts absolute offsets and first-line columns, including in nested frames.
+bool IsDynamicScript(ScriptSource* source) {
+  return source->isFunctionBody() &&
+         NativeStackFrameData::isEvalSource(source);
+}
+
+bool AdjustDynamicColumn(JSContext* cx, ScriptSource* source,
+                         HandleObject function, uint32_t* column) {
+  ++*column;  // The expression's opening parenthesis.
+  JSObject* callee = function ? CheckedUnwrapStatic(function) : nullptr;
+  if (!callee || !callee->is<JSFunction>()) return true;
+  JSFunction& fun = callee->as<JSFunction>();
+  // Standalone functions count default parameters from the parameter list.
+  // In nested functions the first-line column already includes the prelude.
+  if (!fun.hasBaseScript() || fun.baseScript()->scriptSource() != source ||
+      fun.baseScript()->toStringStart() != 0 ||
+      !source->hasSourceType<char16_t>()) {
+    return true;
+  }
+  UncompressedSourceCache::AutoHoldEntry holder;
+  ScriptSource::PinnedUnits<char16_t> units(cx, source, holder, 0,
+                                           source->length());
+  if (!units.get()) return false;
+  for (size_t i = 0; i < source->length(); i++) {
+    if (units.asChars()[i] == '(') {
+      *column += uint32_t(i);
+      break;
+    }
+  }
+  return true;
+}
 
 template <typename CharT>
 size_t CallSiteLineBreak(const CharT* text, size_t length) {
@@ -319,16 +374,14 @@ bool ReadSourceField(JSContext* cx, ScriptSource* source, Method field,
                      MutableHandleValue out) {
   const bool enclosing = field == Method::EnclosingLine ||
                          field == Method::EnclosingColumn;
+  const uint32_t prefix = IsDynamicScript(source) ? 1 : 0;
   size_t length = enclosing ? functionStart : source->length();
   MOZ_ASSERT(length <= source->length());
   uint32_t current = source->startLine();
   uint32_t initialColumn = source->startColumn().oneOriginValue();
   if (enclosing && !length) {
-    out.setNumber(field == Method::EnclosingLine ? current : initialColumn);
-    return true;
-  }
-  if (field == Method::Position && line == current) {
-    if (column >= initialColumn) out.setNumber(column - initialColumn);
+    out.setNumber(field == Method::EnclosingLine ? current
+                                                  : initialColumn + prefix);
     return true;
   }
 
@@ -340,7 +393,8 @@ bool ReadSourceField(JSContext* cx, ScriptSource* source, Method field,
     const auto* text = units.asChars();
     if (field == Method::ScriptHash) {
       uint8_t digest[32];
-      mozjs_callsite_source_hash(text, length, sizeof(Unit) == 2, digest);
+      mozjs_callsite_script_hash(text, length, sizeof(Unit) == 2, prefix != 0,
+                                  digest);
       constexpr char hex[] = "0123456789abcdef";
       char result[64];
       for (size_t i = 0; i < sizeof(digest); i++) {
@@ -375,9 +429,10 @@ bool ReadSourceField(JSContext* cx, ScriptSource* source, Method field,
   if (field == Method::EnclosingColumn) {
     uint32_t offset;
     if (!source->utf16SourcePosition(cx, functionStart, &offset)) return false;
-    out.setNumber(double(offset - start) + initialColumn);
+    out.setNumber(double(offset - start) + initialColumn +
+                  (lineStart ? 0 : prefix));
   } else if (current == line && column >= initialColumn) {
-    out.setNumber(double(start) + (column - initialColumn));
+    out.setNumber(double(start) + (column - initialColumn) + prefix);
   }
   return true;
 }
@@ -410,6 +465,20 @@ bool ReadCallSiteSource(JSContext* cx, HandleObject sourceObject,
   }
   uint32_t line = frame->getLine();
   uint32_t column = frame->getColumn().toLimitedColumnNumber().oneOriginValue();
+  if (field == Method::Column ||
+      (field == Method::Position && line == source->startLine())) {
+    if (IsDynamicScript(source) &&
+        !AdjustDynamicColumn(cx, source, function, &column)) {
+      return false;
+    }
+    if (field == Method::Column) {
+      out.setNumber(column);
+    } else {
+      uint32_t start = source->startColumn().oneOriginValue();
+      if (column >= start) out.setNumber(column - start);
+    }
+    return true;
+  }
   if (source->hasSourceType<char16_t>()) {
     return ReadSourceField<char16_t>(cx, source, field, line, column,
                                     functionStart, out);
@@ -437,7 +506,7 @@ bool ReadFrame(JSContext* cx, HandleObject wrappedFrame, bool hide, Method metho
   RootedObject record(cx, frame->getNativeStackFrameData()), function(cx), source(cx);
   RootedValue receiver(cx, UndefinedValue());
   RootedValue scriptName(cx, UndefinedValue()), sourceURL(cx, UndefinedValue());
-  RootedValue promiseIndex(cx, NullValue());
+  RootedValue promiseIndex(cx, NullValue()), generatorName(cx, NullValue());
   NativePromiseCombinatorKind promiseKind = NativePromiseCombinatorKind::None;
   bool hasRecord = false;
   uint32_t flags = 0;
@@ -452,8 +521,11 @@ bool ReadFrame(JSContext* cx, HandleObject wrappedFrame, bool hide, Method metho
     scriptName = data.getReservedSlot(NativeStackFrameData::ScriptName);
     sourceURL = data.getReservedSlot(NativeStackFrameData::SourceURL);
     if (flags & NativeStackFrameData::PromiseCombinator) {
-      promiseKind = NativePromiseCombinatorKind(data.getReservedSlot(NativeStackFrameData::PromiseKind).toInt32());
+      promiseKind = NativePromiseCombinatorKind(
+          data.getReservedSlot(NativeStackFrameData::BuiltinMetadata).toInt32());
       promiseIndex = data.getReservedSlot(NativeStackFrameData::PromiseIndex);
+    } else if (flags & NativeStackFrameData::PublicBuiltin) {
+      generatorName = data.getReservedSlot(NativeStackFrameData::BuiltinMetadata);
     }
   }
   if (!cx->compartment()->wrap(cx, &function) || !cx->compartment()->wrap(cx, &source) ||
@@ -471,6 +543,12 @@ bool ReadFrame(JSContext* cx, HandleObject wrappedFrame, bool hide, Method metho
       case Method::Function:
         value.set(!hide && function ? ObjectValue(*function) : UndefinedValue()); return true;
       case Method::FunctionName:
+        if (const char* label = InitializerName(function, receiver)) {
+          JSString* name = JS_NewStringCopyZ(cx, label);
+          if (!name) return false;
+          value.setString(name);
+          return true;
+        }
         if (!FunctionName(cx, function, value, true)) return false;
         if (!function && value.isNull() && frame->getFunctionDisplayName())
           value.setString(frame->getFunctionDisplayName());
@@ -480,6 +558,10 @@ bool ReadFrame(JSContext* cx, HandleObject wrappedFrame, bool hide, Method metho
         // Constructor frames are not method calls. Keep their real receiver for
         // getThis; do not expose its class through method-call type metadata.
         if (constructing) return true;
+        if (generatorName.isString()) {
+          value.set(generatorName);
+          return cx->compartment()->wrap(cx, value);
+        }
         if ((flags & NativeStackFrameData::CppBuiltin) && receiver.isObject()) {
           RootedObject object(cx, CheckedUnwrapStatic(&receiver.toObject()));
           RootedValue tag(cx);
@@ -515,6 +597,11 @@ bool ReadFrame(JSContext* cx, HandleObject wrappedFrame, bool hide, Method metho
         if (flags & NativeStackFrameData::PublicBuiltin) return true;
         if (!frame->isWasm()) {
           uint32_t column = frame->getColumn().toLimitedColumnNumber().oneOriginValue();
+          if (column && eval && frame->getLine() == 1) {
+            value.setNumber(column);
+            return ReadCallSiteSource(cx, source, function, frame, flags,
+                                      field, value);
+          }
           if (column) value.setNumber(column);
         }
         return true;

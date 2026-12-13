@@ -36,7 +36,7 @@ jobs:
               /usr/bin/env HOME="$HOME" PATH="/usr/lib/llvm-18/bin:$PATH" LIBCLANG_PATH=/usr/lib/llvm-18/lib \
               MOZJS_FROM_SOURCE=1 CARGO_INCREMENTAL=0 CARGO_PROFILE_DEV_DEBUG=0 \
               CARGO_BUILD_JOBS="$jobs" CXXFLAGS="-g0" CFLAGS="-g0" \
-              cargo +1.95.0 test --tests --examples --no-fail-fast --jobs "$jobs" "$@"
+              cargo +1.95.0 test --tests --examples --keep-going --no-fail-fast --jobs "$jobs" "$@"
           }
 
           # Workspace path dependencies include the extracted ICU test suites.

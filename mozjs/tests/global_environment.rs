@@ -73,7 +73,7 @@ fn native_global_bindings_preserve_this_and_lexicals() {
             private_value.handle().into(),
             0
         ));
-        let chain = EnvironmentChain::new(context.raw_cx(), SupportUnscopables::Yes);
+        let chain = EnvironmentChain::new(context, SupportUnscopables::Yes);
         chain.append(target.get());
         assert!(chain.set_global_object_environment());
 
@@ -138,7 +138,7 @@ fn native_global_bindings_preserve_this_and_lexicals() {
         // A separate ordinary with-like embedding chain retains its original
         // implicit receiver. This policy must not change unrelated embedders.
         rooted!(&in(context) let ordinary = JS_NewPlainObject(context));
-        let ordinary_chain = EnvironmentChain::new(context.raw_cx(), SupportUnscopables::No);
+        let ordinary_chain = EnvironmentChain::new(context, SupportUnscopables::No);
         ordinary_chain.append(ordinary.get());
         let options = CompileOptionsWrapper::new(context, c"ordinary-scope-control".to_owned(), 1);
         let units: Vec<u16> = "var ordinarySelf=this;var ordinaryStrict=function(){'use strict';return this===ordinarySelf;};ordinaryStrict()&&scopePrivate===103;"

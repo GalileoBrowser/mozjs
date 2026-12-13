@@ -40,11 +40,11 @@ jobs:
           }
 
           # Workspace path dependencies include the extracted ICU test suites.
-          # Only those tests require the optional combining-class map API.
+          # Enable property maps and data serialization for their own tests.
           deps=0
           engine=0
           run_tests --workspace --exclude mozjs --exclude mozjs_sys \
-            --features mozjs_icu_normalizer/icu_properties || deps=$?
+            --features mozjs_icu_normalizer/icu_properties,mozjs_icu_collections/databake,mozjs_icu_collections/serde || deps=$?
           run_tests -p mozjs -p mozjs_sys || engine=$?
           echo "Test exits for extracted crates ($deps) and SpiderMonkey ($engine)"
           test "$deps" -eq 0 && test "$engine" -eq 0

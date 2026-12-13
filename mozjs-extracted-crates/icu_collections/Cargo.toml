@@ -140,6 +140,11 @@ features = [
 ]
 default-features = false
 
+[dev-dependencies.icu_properties]
+version = "2.1.1"
+features = ["compiled_data"]
+default-features = false
+
 [dev-dependencies.iai]
 version = "0.1.1"
 

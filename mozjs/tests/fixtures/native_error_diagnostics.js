@@ -99,5 +99,49 @@
     expect(() => JSON.parse('[2'), "SyntaxError: Expected ',' or ']' after array element in JSON at position 2 (line 1 column 3)", "SyntaxError: JSON.parse: end of data when ',' or ']' was expected at line 1 column 3 of the JSON data");
     expect(() => JSON.parse('2 3'), 'SyntaxError: Unexpected non-whitespace character after JSON at position 2 (line 1 column 3)', 'SyntaxError: JSON.parse: unexpected non-whitespace character after JSON data at line 1 column 3 of the JSON data');
     check(JSON.parse('{"x":[1,true,null]}').x[1] === true, 'valid native parser');
+    expect(() => JSON.parse('[012]'),
+           'SyntaxError: Unexpected number in JSON at position 2 (line 1 column 3)',
+           "SyntaxError: JSON.parse: expected ',' or ']' after array element at line 1 column 3 of the JSON data");
+    expect(() => JSON.parse('3e-'),
+           'SyntaxError: Exponent part is missing a number in JSON at position 3 (line 1 column 4)',
+           'SyntaxError: JSON.parse: missing digits after exponent sign at line 1 column 4 of the JSON data');
+    expect(() => JSON.parse('2.'),
+           'SyntaxError: Unterminated fractional number in JSON at position 2 (line 1 column 3)',
+           'SyntaxError: JSON.parse: missing digits after decimal point at line 1 column 3 of the JSON data');
+    expect(() => JSON.parse('"a\\u23'),
+           'SyntaxError: Bad Unicode escape in JSON at position 6 (line 1 column 7)',
+           'SyntaxError: JSON.parse: bad Unicode escape at line 1 column 7 of the JSON data');
+    expect(() => JSON.parse('"\uD83D\uDE00\\q"'),
+           'SyntaxError: Bad escaped character in JSON at position 4 (line 1 column 5)',
+           'SyntaxError: JSON.parse: bad escaped character at line 1 column 5 of the JSON data');
+    expect(() => JSON.parse('tru'),
+           'SyntaxError: Unexpected end of JSON input',
+           'SyntaxError: JSON.parse: unexpected keyword at line 1 column 1 of the JSON data');
+    expect(() => JSON.parse('turn'),
+           'SyntaxError: Unexpected token \'u\', "turn" is not valid JSON',
+           'SyntaxError: JSON.parse: unexpected keyword at line 1 column 1 of the JSON data');
+    let jsonConversions = 0;
+    expect(() => JSON.parse({toString() { jsonConversions++; return "undefined"; }}),
+           'SyntaxError: "undefined" is not valid JSON',
+           'SyntaxError: JSON.parse: unexpected character at line 1 column 1 of the JSON data');
+    check(jsonConversions === 1, 'JSON conversion must only run once');
+    check(JSON.parse('[0,-0,1.22e+2]')[2] === 122, 'valid numbers');
+    for (const [text, canonical] of [
+        ['2016-02-29t05:27:22.700z', '2016-02-29T05:27:22.700Z'],
+        ['2018-01-01t17:32-0300', '2018-01-01T17:32-03:00'],
+        ['10 2 UTC', '2001-10-02T00:00Z'],
+        ['9 28', '2001-09-28T00:00'],
+        ['1980 12', '1980-12-01T00:00'],
+        ['2017-02 05:27:22.7-0330', '2017-02-01T08:57:22.700Z'],
+    ]) {
+        const ms = Date.parse(text);
+        check(compact ? ms === Date.parse(canonical) : Number.isNaN(ms), 'parse ' + text);
+        check(Object.is(new Date(text).getTime(), ms), 'constructor ' + text);
+    }
+    check(Date.parse('-000000-01-02') === new Date(compact ? 2001 : 2000, 0, 2).getTime(),
+          'invalid expanded year and legacy month/day');
+    for (const invalid of ['13 7', '4 32', '2023-01-01t24:01z']) {
+        check(Number.isNaN(Date.parse(invalid)), 'invalid date ' + invalid);
+    }
     return true;
 })()

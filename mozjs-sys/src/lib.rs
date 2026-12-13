@@ -17,6 +17,8 @@ extern crate libz_rs_sys;
 #[cfg(feature = "libz-sys")]
 extern crate libz_sys;
 
+mod callsite;
+
 // The jsimpls module just implements traits so can be private
 mod jsimpls;
 

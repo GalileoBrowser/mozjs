@@ -143,5 +143,30 @@
     for (const invalid of ['13 7', '4 32', '2023-01-01t24:01z']) {
         check(Number.isNaN(Date.parse(invalid)), 'invalid date ' + invalid);
     }
+    for (const [value, base, chrome, firefox] of [
+        [1.23456789e22, 36, '20dgohwn51sw000', '20dgohwn51t9wxs'],
+        [9007199254740994, 3, '1121202011211211122211100012101111', '1121202011211211122211100012101121'],
+        [255.5, 7, '513.33333333333333334', '513.33333333333333333'],
+        [1 - 2 ** -53, 3, '0.' + '2'.repeat(33), '0.' + '2'.repeat(33) + '1'],
+    ]) {
+        const expected = compact ? chrome : firefox;
+        check(value.toString(base) === expected, 'radix ' + base);
+        check((-value).toString(base) === '-' + expected, 'negative radix ' + base);
+        check(value.toString(base) === expected, 'cached radix ' + base);
+    }
+    check(Number.MIN_VALUE.toString(2) === '0.' + '0'.repeat(1073) + '1', 'smallest binary fraction');
+    check((-Number.MAX_VALUE).toString(2) === '-' + '1'.repeat(53) + '0'.repeat(971), 'largest integer');
+    check((-0).toString(16) === '0' && (Infinity).toString(2) === 'Infinity', 'special numbers');
+    check((3.5).toString(2.9) === '11.1' && (1.5).toString() === '1.5', 'base coercion and default');
+    for (const receiver of [123, 123n]) {
+        let calls = 0;
+        expect(() => receiver.toString({valueOf() { ++calls; return 37; }}),
+               'RangeError: toString() radix argument must be between 2 and 36',
+               'RangeError: radix must be an integer at least 2 and no greater than 36');
+        check(calls === 1, 'convert radix once');
+    }
+    for (const divide of [() => 7n / 0n, () => -4n % 0n]) {
+        expect(divide, 'RangeError: Division by zero', 'RangeError: BigInt division by zero');
+    }
     return true;
 })()

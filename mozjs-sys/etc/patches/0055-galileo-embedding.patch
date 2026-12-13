@@ -5922,10 +5922,24 @@ index 0bdc7b91..147a1adf 100644
  
  /* ES6 draft rev 28 (2014 Oct 14) 7.1.14 */
 diff --git a/js/src/vm/JSScript.cpp b/js/src/vm/JSScript.cpp
-index 646ab99c..278d7da2 100644
+index 646ab99c..31e9ca53 100644
 --- a/js/src/vm/JSScript.cpp
 +++ b/js/src/vm/JSScript.cpp
-@@ -1384,6 +1384,28 @@ template const Utf8Unit* ScriptSource::ExclusiveSourceData::uncompressedUnits<
+@@ -1362,6 +1362,13 @@ ScriptSource::ExclusiveSourceData::unitsChars(
+       units<Unit>(maybeCx, holder, begin, len));
+ }
+ 
++// NativeCallSite reads either source encoding from a separate translation unit.
++// Emit both specializations even if the local calls are all inlined.
++template const char* ScriptSource::ExclusiveSourceData::unitsChars<Utf8Unit>(
++    JSContext*, UncompressedSourceCache::AutoHoldEntry&, size_t, size_t) const;
++template const char16_t* ScriptSource::ExclusiveSourceData::unitsChars<char16_t>(
++    JSContext*, UncompressedSourceCache::AutoHoldEntry&, size_t, size_t) const;
++
+ template <typename Unit>
+ const Unit* ScriptSource::ExclusiveSourceData::uncompressedUnits(
+     size_t begin, size_t len) const {
+@@ -1384,6 +1391,28 @@ template const Utf8Unit* ScriptSource::ExclusiveSourceData::uncompressedUnits<
  template const char16_t* ScriptSource::ExclusiveSourceData::uncompressedUnits<
      char16_t>(size_t begin, size_t len) const;
  

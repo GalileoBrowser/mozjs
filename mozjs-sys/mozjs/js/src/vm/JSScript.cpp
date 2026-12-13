@@ -1362,6 +1362,13 @@ ScriptSource::ExclusiveSourceData::unitsChars(
       units<Unit>(maybeCx, holder, begin, len));
 }
 
+// NativeCallSite reads either source encoding from a separate translation unit.
+// Emit both specializations even if the local calls are all inlined.
+template const char* ScriptSource::ExclusiveSourceData::unitsChars<Utf8Unit>(
+    JSContext*, UncompressedSourceCache::AutoHoldEntry&, size_t, size_t) const;
+template const char16_t* ScriptSource::ExclusiveSourceData::unitsChars<char16_t>(
+    JSContext*, UncompressedSourceCache::AutoHoldEntry&, size_t, size_t) const;
+
 template <typename Unit>
 const Unit* ScriptSource::ExclusiveSourceData::uncompressedUnits(
     size_t begin, size_t len) const {

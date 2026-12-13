@@ -1,3 +1,5 @@
+The checked-in CLDR corpus uses the release-48-1 tag (UCA 17) to match the bundled collation data.
+
 The checked-in files in this directory are placeholders (smaller versions of the full test data files created for size purposes).
 Both the placeholder file (labeled as "short") and the full test data file are available in the upstream ICU and CLDR repositories.
 
@@ -10,10 +12,10 @@ updating the collation test data files in ICU4X to the corresponding new version
 To run the full tests, replace the test data files in this directory with their full counterparts from the upstream repository.
 The latest correct versions of the full test files from upstream, as found in these commits :
 https://raw.githubusercontent.com/unicode-org/icu/289d9703a03494ef0d9dfec122169b22bd9fc84f/icu4c/source/test/testdata/riwords.txt
-https://raw.githubusercontent.com/unicode-org/cldr/3fca77eda21cb22fa3d201f50b975da15ec72b7c/common/uca/CollationTest_CLDR_NON_IGNORABLE.txt
-https://raw.githubusercontent.com/unicode-org/cldr/3fca77eda21cb22fa3d201f50b975da15ec72b7c/common/uca/CollationTest_CLDR_SHIFTED.txt
+https://raw.githubusercontent.com/unicode-org/cldr/225136a3bd3eff573f3d64c8fa25d6f9afa974ad/common/uca/CollationTest_CLDR_NON_IGNORABLE.txt
+https://raw.githubusercontent.com/unicode-org/cldr/225136a3bd3eff573f3d64c8fa25d6f9afa974ad/common/uca/CollationTest_CLDR_SHIFTED.txt
 
 
 The latest correct versions of the checked-in placeholder files ("short" version files) for the last two come from upstream, as found in these commits:
-https://raw.githubusercontent.com/unicode-org/cldr/3fca77eda21cb22fa3d201f50b975da15ec72b7c/common/uca/CollationTest_CLDR_NON_IGNORABLE_SHORT.txt
-https://raw.githubusercontent.com/unicode-org/cldr/3fca77eda21cb22fa3d201f50b975da15ec72b7c/common/uca/CollationTest_CLDR_SHIFTED_SHORT.txt
+https://raw.githubusercontent.com/unicode-org/cldr/225136a3bd3eff573f3d64c8fa25d6f9afa974ad/common/uca/CollationTest_CLDR_NON_IGNORABLE_SHORT.txt
+https://raw.githubusercontent.com/unicode-org/cldr/225136a3bd3eff573f3d64c8fa25d6f9afa974ad/common/uca/CollationTest_CLDR_SHIFTED_SHORT.txt

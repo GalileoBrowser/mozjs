@@ -1018,3 +1018,13 @@ MSG_DEF(JSMSG_CHROMIUM_IN_PRIMITIVE, 2, JSEXN_TYPEERR, "Cannot use 'in' operator
 MSG_DEF(JSMSG_CHROMIUM_INTERMEDIATE_CONSTRUCTOR, 0, JSEXN_TYPEERR, "(intermediate value) is not a constructor")
 
 MSG_DEF(JSMSG_CHROMIUM_SUPER_CONSTRUCTOR, 2, JSEXN_TYPEERR, "Super constructor {0} of {1} is not a constructor")
+
+MSG_DEF(JSMSG_CHROMIUM_JSON_STRING, 3, JSEXN_SYNTAXERR, "Unterminated string in JSON at position {0} (line {1} column {2})")
+MSG_DEF(JSMSG_CHROMIUM_JSON_CONTROL, 3, JSEXN_SYNTAXERR, "Bad control character in string literal in JSON at position {0} (line {1} column {2})")
+MSG_DEF(JSMSG_CHROMIUM_JSON_ESCAPE, 3, JSEXN_SYNTAXERR, "Bad escaped character in JSON at position {0} (line {1} column {2})")
+MSG_DEF(JSMSG_CHROMIUM_JSON_UNICODE, 3, JSEXN_SYNTAXERR, "Bad Unicode escape in JSON at position {0} (line {1} column {2})")
+MSG_DEF(JSMSG_CHROMIUM_JSON_MINUS, 3, JSEXN_SYNTAXERR, "No number after minus sign in JSON at position {0} (line {1} column {2})")
+MSG_DEF(JSMSG_CHROMIUM_JSON_FRACTION, 3, JSEXN_SYNTAXERR, "Unterminated fractional number in JSON at position {0} (line {1} column {2})")
+MSG_DEF(JSMSG_CHROMIUM_JSON_EXPONENT, 3, JSEXN_SYNTAXERR, "Exponent part is missing a number in JSON at position {0} (line {1} column {2})")
+MSG_DEF(JSMSG_CHROMIUM_JSON_NUMBER, 3, JSEXN_SYNTAXERR, "Unexpected number in JSON at position {0} (line {1} column {2})")
+MSG_DEF(JSMSG_CHROMIUM_JSON_INVALID, 1, JSEXN_SYNTAXERR, "\"{0}\" is not valid JSON")

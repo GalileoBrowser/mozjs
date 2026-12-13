@@ -64,6 +64,15 @@ enum class JSONErrorKind {
   ExpectedObjectSeparator,
   ExpectedArraySeparator,
   UnexpectedToken,
+  InvalidKeyword,
+  UnterminatedString,
+  ControlCharacter,
+  InvalidEscape,
+  InvalidUnicodeEscape,
+  MissingNumber,
+  MissingFraction,
+  MissingExponent,
+  UnexpectedNumber,
   TrailingContent
 };
 

@@ -40,6 +40,7 @@
 #include "js/Value.h"  // JS::Value, JS::BooleanValue, JS::NullValue, JS::NumberValue, JS::StringValue
 #include "js/Vector.h"           // Vector
 #include "util/StringBuilder.h"  // JSStringBuilder
+#include "util/Text.h"           // EqualChars
 #include "vm/ArrayObject.h"      // ArrayObject
 #include "vm/ErrorReporting.h"   // ReportCompileErrorLatin1, ErrorMetadata
 #include "vm/JSAtomUtils.h"      // AtomizeChars
@@ -125,7 +126,7 @@ JSONToken JSONTokenizer<CharT, ParserT>::advance() {
     case 't':
       if (end - current < 4 || current[1] != 'r' || current[2] != 'u' ||
           current[3] != 'e') {
-        error("unexpected keyword");
+        error("unexpected keyword", JSONErrorKind::InvalidKeyword);
         return token(JSONToken::Error);
       }
       current += 4;
@@ -137,7 +138,7 @@ JSONToken JSONTokenizer<CharT, ParserT>::advance() {
     case 'f':
       if (end - current < 5 || current[1] != 'a' || current[2] != 'l' ||
           current[3] != 's' || current[4] != 'e') {
-        error("unexpected keyword");
+        error("unexpected keyword", JSONErrorKind::InvalidKeyword);
         return token(JSONToken::Error);
       }
       current += 5;
@@ -149,7 +150,7 @@ JSONToken JSONTokenizer<CharT, ParserT>::advance() {
     case 'n':
       if (end - current < 4 || current[1] != 'u' || current[2] != 'l' ||
           current[3] != 'l') {
-        error("unexpected keyword");
+        error("unexpected keyword", JSONErrorKind::InvalidKeyword);
         return token(JSONToken::Error);
       }
       current += 4;
@@ -372,7 +373,7 @@ JSONToken JSONTokenizer<CharT, ParserT>::readString() {
    */
 
   if (++current == end) {
-    error("unterminated string literal");
+    error("unterminated string literal", JSONErrorKind::UnterminatedString);
     return token(JSONToken::Error);
   }
 
@@ -393,7 +394,7 @@ JSONToken JSONTokenizer<CharT, ParserT>::readString() {
     }
 
     if (*current <= 0x001F) {
-      error("bad control character in string literal");
+      error("bad control character in string literal", JSONErrorKind::ControlCharacter);
       return token(JSONToken::Error);
     }
   }
@@ -420,12 +421,13 @@ JSONToken JSONTokenizer<CharT, ParserT>::readString() {
 
     if (c != '\\') {
       --current;
-      error("bad character in string literal");
+      error("bad character in string literal", JSONErrorKind::ControlCharacter);
       return token(JSONToken::Error);
     }
 
     if (current >= end) {
-      break;
+      error("unterminated string", JSONErrorKind::UnexpectedEnd);
+      return token(JSONToken::Error);
     }
 
     switch (*current++) {
@@ -472,7 +474,7 @@ JSONToken JSONTokenizer<CharT, ParserT>::readString() {
             MOZ_CRASH("logic error determining first erroneous character");
           }
 
-          error("bad Unicode escape");
+          error("bad Unicode escape", JSONErrorKind::InvalidUnicodeEscape);
           return token(JSONToken::Error);
         }
         c = (AsciiAlphanumericToNumber(current[0]) << 12) |
@@ -484,7 +486,7 @@ JSONToken JSONTokenizer<CharT, ParserT>::readString() {
 
       default:
         current--;
-        error("bad escaped character");
+        error("bad escaped character", JSONErrorKind::InvalidEscape);
         return token(JSONToken::Error);
     }
     if (!builder.append(c)) {
@@ -499,7 +501,7 @@ JSONToken JSONTokenizer<CharT, ParserT>::readString() {
     }
   } while (current < end);
 
-  error("unterminated string");
+  error("unterminated string", JSONErrorKind::UnterminatedString);
   return token(JSONToken::Error);
 }
 
@@ -517,7 +519,7 @@ JSONToken JSONTokenizer<CharT, ParserT>::readNumber() {
 
   /* -? */
   if (negative && ++current == end) {
-    error("no number after minus sign");
+    error("no number after minus sign", JSONErrorKind::MissingNumber);
     return token(JSONToken::Error);
   }
 
@@ -525,7 +527,7 @@ JSONToken JSONTokenizer<CharT, ParserT>::readNumber() {
 
   /* 0|[1-9][0-9]+ */
   if (!IsAsciiDigit(*current)) {
-    error("unexpected non-digit");
+    error("unexpected non-digit", JSONErrorKind::MissingNumber);
     return token(JSONToken::Error);
   }
   if (*current++ != '0') {
@@ -561,11 +563,11 @@ JSONToken JSONTokenizer<CharT, ParserT>::readNumber() {
   /* (\.[0-9]+)? */
   if (current < end && *current == '.') {
     if (++current == end) {
-      error("missing digits after decimal point");
+      error("missing digits after decimal point", JSONErrorKind::MissingFraction);
       return token(JSONToken::Error);
     }
     if (!IsAsciiDigit(*current)) {
-      error("unterminated fractional number");
+      error("unterminated fractional number", JSONErrorKind::MissingFraction);
       return token(JSONToken::Error);
     }
     while (++current < end) {
@@ -578,17 +580,17 @@ JSONToken JSONTokenizer<CharT, ParserT>::readNumber() {
   /* ([eE][\+\-]?[0-9]+)? */
   if (current < end && (*current == 'e' || *current == 'E')) {
     if (++current == end) {
-      error("missing digits after exponent indicator");
+      error("missing digits after exponent indicator", JSONErrorKind::MissingExponent);
       return token(JSONToken::Error);
     }
     if (*current == '+' || *current == '-') {
       if (++current == end) {
-        error("missing digits after exponent sign");
+        error("missing digits after exponent sign", JSONErrorKind::MissingExponent);
         return token(JSONToken::Error);
       }
     }
     if (!IsAsciiDigit(*current)) {
-      error("exponent part is missing a number");
+      error("exponent part is missing a number", JSONErrorKind::MissingExponent);
       return token(JSONToken::Error);
     }
     while (++current < end) {
@@ -1079,6 +1081,31 @@ static bool ReportChromiumJSONError(JSContext* cx, JSONErrorKind kind,
     return false;
   }
 
+  // A keyword error points at its first letter in Gecko. Chromium
+  // reports the first mismatching code unit, or the end of a partial word.
+  if (kind == JSONErrorKind::InvalidKeyword) {
+    MOZ_ASSERT(offset < input.size());
+    const char* word = input[offset] == 't'   ? "true"
+                       : input[offset] == 'f' ? "false"
+                                              : "null";
+    while (offset < input.size() && *word && input[offset] == *word) {
+      ++offset;
+      ++word;
+    }
+    kind = offset == input.size() ? JSONErrorKind::UnexpectedEnd
+                                  : JSONErrorKind::UnexpectedToken;
+  }
+
+  // A leading zero ends the number token. Distinguish the immediately
+  // adjacent digit from a second value following whitespace.
+  if ((kind == JSONErrorKind::TrailingContent ||
+       kind == JSONErrorKind::ExpectedArraySeparator ||
+       kind == JSONErrorKind::ExpectedObjectSeparator) &&
+      offset && offset < input.size() && input[offset - 1] == '0' &&
+      IsAsciiDigit(input[offset])) {
+    kind = JSONErrorKind::UnexpectedNumber;
+  }
+
   if (kind == JSONErrorKind::UnexpectedEnd) {
     JS_ReportErrorNumberASCII(cx, GetErrorMessage, nullptr,
                               JSMSG_CHROMIUM_JSON_END);
@@ -1109,11 +1136,49 @@ static bool ReportChromiumJSONError(JSContext* cx, JSONErrorKind kind,
     case JSONErrorKind::ExpectedArraySeparator:
       errorNumber = JSMSG_CHROMIUM_JSON_ARRAY_SEPARATOR;
       break;
+    case JSONErrorKind::UnterminatedString:
+      errorNumber = JSMSG_CHROMIUM_JSON_STRING;
+      break;
+    case JSONErrorKind::ControlCharacter:
+      errorNumber = JSMSG_CHROMIUM_JSON_CONTROL;
+      break;
+    case JSONErrorKind::InvalidEscape:
+      errorNumber = JSMSG_CHROMIUM_JSON_ESCAPE;
+      break;
+    case JSONErrorKind::InvalidUnicodeEscape:
+      errorNumber = JSMSG_CHROMIUM_JSON_UNICODE;
+      break;
+    case JSONErrorKind::MissingNumber:
+      errorNumber = JSMSG_CHROMIUM_JSON_MINUS;
+      break;
+    case JSONErrorKind::MissingFraction:
+      errorNumber = JSMSG_CHROMIUM_JSON_FRACTION;
+      break;
+    case JSONErrorKind::MissingExponent:
+      errorNumber = JSMSG_CHROMIUM_JSON_EXPONENT;
+      break;
+    case JSONErrorKind::UnexpectedNumber:
+      errorNumber = JSMSG_CHROMIUM_JSON_NUMBER;
+      break;
     case JSONErrorKind::TrailingContent:
       errorNumber = JSMSG_CHROMIUM_JSON_TRAILING;
       break;
     case JSONErrorKind::UnexpectedToken: {
       MOZ_ASSERT(offset < input.size());
+      // V8's JsonParser::IsSpecialString uses a shorter diagnostic for
+      // common non-JSON results of converting a JS value to a string.
+      // Compare the entire input. Nested values and whitespace still use
+      // the token diagnostic, and conversion must happen only once.
+      static constexpr const char* conversions[] = {
+          "undefined", "NaN", "Infinity", "[object Object]"};
+      for (const char* value : conversions) {
+        if (input.size() == strlen(value) &&
+            EqualChars(input.data(), value, input.size())) {
+          JS_ReportErrorNumberASCII(cx, GetErrorMessage, nullptr,
+                                    JSMSG_CHROMIUM_JSON_INVALID, value);
+          return true;
+        }
+      }
       RootedString token(cx,
                          NewStringCopyN<CanGC>(cx, input.data() + offset, 1));
       if (!token) {

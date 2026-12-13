@@ -147,7 +147,7 @@ fn proxy_forwarding_retains_operation_realm_across_compartments() {
                     .is_err()
                 {
                     let info =
-                        mozjs::rust::error_info_from_exception_stack_safe(cx, result.handle_mut());
+                        mozjs::rust::error_info_from_exception_stack(cx, result.handle_mut());
                     panic!(
                         "operation realm policy {policy_index} {family} tier {tier}: {}",
                         info.map(|error| error.message).unwrap_or_default()

@@ -71,8 +71,11 @@
 
 typedef bool (*WantToMeasure)(JSObject* obj);
 typedef size_t (*GetSize)(JSObject* obj);
+typedef void (*StringCallback)(const char* ptr, size_t len, void* target);
 
 WantToMeasure gWantToMeasure = nullptr;
+
+class RustJobQueue;
 
 struct JobQueueTraps {
   bool (*getHostDefinedData)(
@@ -80,31 +83,16 @@ struct JobQueueTraps {
       JS::MutableHandle<JSObject*> optionalHostDefinedData);
   bool (*getHostDefinedGlobal)(JSContext* cx,
                                JS::MutableHandle<JSObject*> data);
-  void (*runJobs)(const void* queue, JSContext* cx);
+  void (*runJobs)(JSContext* cx);
   void (*traceNonGCThingMicroTask)(JSTracer* trc, JS::Value* valuePtr);
-
-  // Create a new queue, push it onto an embedder-side stack, and return the new
-  // queue.
-  const void* (*pushNewInterruptQueue)(void* aInterruptQueues);
-  // Destroy the queue most recently created by pushNewInterruptQueue(),
-  // returning its address so we can check if we are restoring the saved queue
-  // over the correct queue.
-  const void* (*popInterruptQueue)(void* aInterruptQueues);
-  // Destroy the embedder-side stack of interrupt queues.
-  void (*dropInterruptQueues)(void* aInterruptQueues);
 };
 
 class RustJobQueue : public JS::JobQueue {
   JobQueueTraps mTraps;
-  const void* mQueue;
-  void* mInterruptQueues;
+  bool draining;
 
  public:
-  RustJobQueue(const JobQueueTraps& aTraps, const void* aQueue,
-               void* aInterruptQueues)
-      : mTraps(aTraps), mQueue(aQueue), mInterruptQueues(aInterruptQueues) {}
-
-  ~RustJobQueue() override { mTraps.dropInterruptQueues(mInterruptQueues); }
+  RustJobQueue(const JobQueueTraps& aTraps) : mTraps(aTraps), draining(false) {}
 
   virtual bool getHostDefinedData(
       JSContext* cx, JS::MutableHandle<JSObject*> incumbentGlobal,
@@ -116,7 +104,7 @@ class RustJobQueue : public JS::JobQueue {
       JSContext* cx, JS::MutableHandle<JSObject*> data) const override {
     return mTraps.getHostDefinedGlobal(cx, data);
   }
-  virtual void runJobs(JSContext* cx) override { mTraps.runJobs(mQueue, cx); }
+  virtual void runJobs(JSContext* cx) override { mTraps.runJobs(cx); }
 
   bool isDrainingStopped() const override { return false; }
 
@@ -128,36 +116,21 @@ class RustJobQueue : public JS::JobQueue {
  private:
   class SavedQueue : public JS::JobQueue::SavedJobQueue {
    public:
-    explicit SavedQueue(const JobQueueTraps& aTraps, void* aInterruptQueues,
-                        const void** aCurrentQueue, const void* aNewQueue,
-                        JSContext* cx)
-        : mTraps(aTraps),
-          cx(cx),
-          mInterruptQueues(aInterruptQueues),
-          mCurrentQueue(aCurrentQueue),
-          mNewQueue(aNewQueue),
-          mSavedQueue(*aCurrentQueue) {
-      // TODO: assert that the context’s jobQueue hasn’t been cleared with
-      // SetJobQueue(nullptr) or DestroyContext(). Don’t know how to do this
-      // with only an opaque JSContext decl. Are we allowed to #include
-      // "vm/JSContext.h"?
-      //
-      // MOZ_ASSERT(cx->jobQueue.ref());
-      mSavedMicroTaskQueue = JS::SaveMicroTaskQueue(cx);
+    explicit SavedQueue(JSContext* cx, RustJobQueue* queue)
+        : cx(cx), mQueue(queue) {
+      // assert that the context’s jobQueue hasn’t been changed or cleared with
+      // SetJobQueue(nullptr) or DestroyContext().
+      MOZ_ASSERT(JS::GetJobQueue(cx) == mQueue);
 
-      // Set the current queue to mNewQueue.
-      // We need to take care of this, so that we can save the old queue in the
-      // member initializers above.
-      *mCurrentQueue = mNewQueue;
+      mSavedMicroTaskQueue = JS::SaveMicroTaskQueue(cx);
+      draining = mQueue->draining;
+      mQueue->draining = false;
     }
 
     ~SavedQueue() {
-      // TODO: assert that the context’s jobQueue hasn’t been cleared with
-      // SetJobQueue(nullptr) or DestroyContext(). Don’t know how to do this
-      // with only an opaque JSContext decl. Are we allowed to #include
-      // "vm/JSContext.h"?
-      //
-      // MOZ_ASSERT(cx->jobQueue.ref());
+      // assert that the context’s jobQueue hasn’t been changed or cleared with
+      // SetJobQueue(nullptr) or DestroyContext().
+      MOZ_ASSERT(JS::GetJobQueue(cx) == mQueue);
 
       // Check that the current queue is empty, as required by the SavedJobQueue
       // contract.
@@ -165,42 +138,18 @@ class RustJobQueue : public JS::JobQueue {
 
       JS::RestoreMicroTaskQueue(cx, std::move(mSavedMicroTaskQueue));
 
-      // Destroy the topmost queue, checking that it was the queue this
-      // SavedQueue expects to restore from. Imagine we have normal queue A,
-      // then we switch to B (SavedQueue from B to A), then we switch to C
-      // (SavedQueue from C to B). If the SavedQueue from B to A is restored
-      // before the SavedQueue from C to B, the embedder will destroy both C and
-      // B, but in the end, the queue will be set to B, a freed queue.
-      MOZ_ASSERT(mTraps.popInterruptQueue(mInterruptQueues) == mNewQueue);
-
-      *mCurrentQueue = mSavedQueue;
+      mQueue->draining = draining;
     }
 
    private:
-    // Required for embedder FFI.
-    JobQueueTraps mTraps;
     JSContext* cx;
     js::UniquePtr<JS::SavedMicroTaskQueue> mSavedMicroTaskQueue;
-
-    void* mInterruptQueues;
-
-    // Pointer to the RustJobQueue::mQueue field to write to when switching.
-    const void** mCurrentQueue;
-
-    // The queue to switch to when saving.
-    const void* mNewQueue;
-
-    // The queue to switch to when restoring.
-    const void* mSavedQueue;
+    RustJobQueue* mQueue;
+    bool draining;
   };
 
   virtual js::UniquePtr<SavedJobQueue> saveJobQueue(JSContext* cx) override {
-    auto newQueue = mTraps.pushNewInterruptQueue(mInterruptQueues);
-    // Servo uses infallible allocation here, so it should never return nullptr.
-    MOZ_ASSERT(!!newQueue);
-
-    auto result = js::MakeUnique<SavedQueue>(mTraps, mInterruptQueues, &mQueue,
-                                             newQueue, cx);
+    auto result = js::MakeUnique<SavedQueue>(cx, this);
     if (!result) {
       // “On OOM, this should call JS_ReportOutOfMemory on the given JSContext,
       // and return a null UniquePtr.”
@@ -362,7 +311,8 @@ bool RunScriptEnvironmentPreparerClosure(
   return result;
 }
 
-static int HandlerFamily;
+static int BaseHandlerFamily;
+static int ForwardingHandlerFamily;
 
 #define DEFER_TO_TRAP_OR_BASE_CLASS(_base)                                    \
                                                                               \
@@ -560,13 +510,15 @@ class WrapperProxyHandler : public js::Wrapper {
   }
 };
 
-class ForwardingProxyHandler : public js::BaseProxyHandler {
+class BaseProxyHandler : public js::BaseProxyHandler {
   ProxyTraps mTraps;
   const void* mExtra;
 
  public:
-  ForwardingProxyHandler(const ProxyTraps& aTraps, const void* aExtra)
-      : js::BaseProxyHandler(&HandlerFamily), mTraps(aTraps), mExtra(aExtra) {}
+  BaseProxyHandler(const ProxyTraps& aTraps, const void* aExtra)
+      : js::BaseProxyHandler(&BaseHandlerFamily),
+        mTraps(aTraps),
+        mExtra(aExtra) {}
 
   const void* getExtra() const { return mExtra; }
 
@@ -574,7 +526,74 @@ class ForwardingProxyHandler : public js::BaseProxyHandler {
     return false;
   }
 
-  DEFER_TO_TRAP_OR_BASE_CLASS(BaseProxyHandler)
+  DEFER_TO_TRAP_OR_BASE_CLASS(js::BaseProxyHandler)
+
+  virtual bool getOwnPropertyDescriptor(
+      JSContext* cx, JS::HandleObject proxy, JS::HandleId id,
+      JS::MutableHandle<mozilla::Maybe<JS::PropertyDescriptor>> desc)
+      const override {
+    JS::Rooted<JS::PropertyDescriptor> pd(cx);
+    bool isNone = true;
+    bool result = mTraps.getOwnPropertyDescriptor(cx, proxy, id, &pd, &isNone);
+    if (isNone) {
+      desc.set(mozilla::Nothing());
+    } else {
+      desc.set(mozilla::Some(pd.get()));
+    }
+    return result;
+  }
+
+  virtual bool defineProperty(JSContext* cx, JS::HandleObject proxy,
+                              JS::HandleId id,
+                              JS::Handle<JS::PropertyDescriptor> desc,
+                              JS::ObjectOpResult& result) const override {
+    return mTraps.defineProperty(cx, proxy, id, desc, result);
+  }
+
+  virtual bool ownPropertyKeys(JSContext* cx, JS::HandleObject proxy,
+                               JS::MutableHandleIdVector props) const override {
+    return mTraps.ownPropertyKeys(cx, proxy, props);
+  }
+
+  virtual bool delete_(JSContext* cx, JS::HandleObject proxy, JS::HandleId id,
+                       JS::ObjectOpResult& result) const override {
+    return mTraps.delete_(cx, proxy, id, result);
+  }
+
+  virtual bool getPrototypeIfOrdinary(
+      JSContext* cx, JS::HandleObject proxy, bool* isOrdinary,
+      JS::MutableHandleObject protop) const override {
+    return mTraps.getPrototypeIfOrdinary(cx, proxy, isOrdinary, protop);
+  }
+
+  virtual bool preventExtensions(JSContext* cx, JS::HandleObject proxy,
+                                 JS::ObjectOpResult& result) const override {
+    return mTraps.preventExtensions(cx, proxy, result);
+  }
+
+  virtual bool isExtensible(JSContext* cx, JS::HandleObject proxy,
+                            bool* succeeded) const override {
+    return mTraps.isExtensible(cx, proxy, succeeded);
+  }
+};
+
+class ForwardingProxyHandler : public js::ForwardingProxyHandler {
+  ProxyTraps mTraps;
+  const void* mExtra;
+
+ public:
+  ForwardingProxyHandler(const ProxyTraps& aTraps, const void* aExtra)
+      : js::ForwardingProxyHandler(&ForwardingHandlerFamily),
+        mTraps(aTraps),
+        mExtra(aExtra) {}
+
+  const void* getExtra() const { return mExtra; }
+
+  virtual bool finalizeInBackground(const JS::Value& priv) const override {
+    return false;
+  }
+
+  DEFER_TO_TRAP_OR_BASE_CLASS(js::ForwardingProxyHandler)
 
   virtual bool getOwnPropertyDescriptor(
       JSContext* cx, JS::HandleObject proxy, JS::HandleId id,
@@ -1064,13 +1083,14 @@ ScriptedFunctionSourceMetadata GetScriptedFunctionSourceMetadata(
     // SourceExtent uses the source buffer's native code units: UTF-8 bytes
     // for UTF-8 input and UTF-16 units for two-byte input. The Web API requires
     // UTF-16 units regardless of that internal representation. Normalize the
-    // actual stored text with the engine's shared encoding index; never
+    // actual stored text with the engine's source reader; never
     // parse Function.toString or apply a constant observed in a fixture.
+    js::ScriptSource::DataReader reader(source);
     if (has_cached_position) {
       metadata.source_start = cached_position;
-    } else if (source->hasSourceText()) {
+    } else if (reader.hasSourceText()) {
       uint32_t position;
-      if (!source->utf16SourcePosition(cx, native_start, &position)) {
+      if (!reader->utf16SourcePosition(cx, native_start, &position)) {
         return metadata;
       }
       metadata.source_start = position;
@@ -1106,7 +1126,7 @@ bool InvokeGetOwnPropertyDescriptor(
     const void* handler, JSContext* cx, JS::HandleObject proxy, JS::HandleId id,
     JS::MutableHandle<JS::PropertyDescriptor> desc, bool* isNone) {
   JS::Rooted<mozilla::Maybe<JS::PropertyDescriptor>> mpd(cx);
-  bool result = static_cast<const ForwardingProxyHandler*>(handler)
+  bool result = static_cast<const js::BaseProxyHandler*>(handler)
                     ->getOwnPropertyDescriptor(cx, proxy, id, &mpd);
   *isNone = mpd.isNothing();
   if (!*isNone) {
@@ -1160,6 +1180,11 @@ bool CallJitMethodOp(const JSJitInfo* info, JSContext* cx,
 }
 
 const void* CreateProxyHandler(const ProxyTraps* aTraps, const void* aExtra) {
+  return new BaseProxyHandler(*aTraps, aExtra);
+}
+
+const void* CreateForwardingProxyHandler(const ProxyTraps* aTraps,
+                                         const void* aExtra) {
   return new ForwardingProxyHandler(*aTraps, aExtra);
 }
 
@@ -1199,6 +1224,25 @@ JS::ReadOnlyCompileOptions* NewCompileOptions(JSContext* aCx, const char* aFile,
   }
 
   return owned;
+}
+
+JS::OwningCompileOptions* OwningCompileOptions_for_fc(
+    JS::FrontendContext* fc, const JS::ReadOnlyCompileOptions& rhs) {
+  JS::OwningCompileOptions* oco = new JS::OwningCompileOptions(
+      JS::OwningCompileOptions::ForFrontendContext());
+  if (!oco->copy(fc, rhs)) {
+    return nullptr;
+  }
+  return oco;
+}
+
+void CompileGlobalScriptToStencil_C(
+    JS::FrontendContext* fc, const JS::ReadOnlyCompileOptions& options,
+    JS::SourceText<mozilla::Utf8Unit>& srcBuf,
+    already_AddRefed<JS::Stencil>* out_stencil) {
+  already_AddRefed<JS::Stencil> stencil =
+      JS::CompileGlobalScriptToStencil(fc, options, srcBuf);
+  *out_stencil = std::move(stencil);
 }
 
 JSObject* NewProxyObject(JSContext* aCx, const void* aHandler,
@@ -1287,20 +1331,25 @@ const JSErrorFormatString* RUST_js_GetErrorMessage(void* userRef,
 
 bool IsProxyHandlerFamily(JSObject* obj) {
   auto family = js::GetProxyHandler(obj)->family();
-  return family == &HandlerFamily;
+  return family == &BaseHandlerFamily || family == &ForwardingHandlerFamily;
 }
 
-const void* GetProxyHandlerFamily() { return &HandlerFamily; }
+const void* GetProxyHandlerFamily() { return &BaseHandlerFamily; }
 
 const void* GetProxyHandlerExtra(JSObject* obj) {
   const js::BaseProxyHandler* handler = js::GetProxyHandler(obj);
-  assert(handler->family() == &HandlerFamily);
-  return static_cast<const ForwardingProxyHandler*>(handler)->getExtra();
+  const void* family = handler->family();
+  if (family == &ForwardingHandlerFamily) {
+    return static_cast<const ForwardingProxyHandler*>(handler)->getExtra();
+  }
+  assert(family == &BaseHandlerFamily);
+  return static_cast<const BaseProxyHandler*>(handler)->getExtra();
 }
 
 const void* GetProxyHandler(JSObject* obj) {
   const js::BaseProxyHandler* handler = js::GetProxyHandler(obj);
-  assert(handler->family() == &HandlerFamily);
+  const void* family = handler->family();
+  assert(family == &BaseHandlerFamily || family == &ForwardingHandlerFamily);
   return handler;
 }
 
@@ -1390,6 +1439,12 @@ void DeleteRootedObjectVector(JS::PersistentRootedObjectVector* v) { delete v; }
 
 // SpiderMonkey-in-Rust currently uses system malloc, not jemalloc.
 static size_t MallocSizeOf(const void* aPtr) {
+  // Passing a null pointer to `_msize` ends the process through the invalid
+  // parameter handler.
+  if (!aPtr) {
+    return 0;
+  }
+
 #if defined(__linux__) || defined(__wasi__) || defined(__FreeBSD__)
   return malloc_usable_size((void*)aPtr);
 #elif defined(__APPLE__)
@@ -1594,12 +1649,11 @@ JSString* JS_ForgetStringLinearness(JSLinearString* str) {
   return JS_FORGET_STRING_LINEARNESS(str);
 }
 
-JS::JobQueue* CreateJobQueue(const JobQueueTraps* aTraps, const void* aQueue,
-                             void* aInterruptQueues) {
-  return new RustJobQueue(*aTraps, aQueue, aInterruptQueues);
+RustJobQueue* CreateJobQueue(const JobQueueTraps* aTraps) {
+  return new RustJobQueue(*aTraps);
 }
 
-void DeleteJobQueue(JS::JobQueue* queue) { delete queue; }
+void DeleteJobQueue(RustJobQueue* queue) { delete queue; }
 
 JSExternalStringCallbacks* CreateJSExternalStringCallbacks(
     const JSExternalStringCallbacksTraps* aTraps, void* privateData) {
@@ -1617,7 +1671,7 @@ struct DispatchablePointer {
 // The Galileo ABI sentinel is deliberately a link-time symbol rather than a
 // header-only constant. A consumer built with these bindings cannot silently
 // link an upstream libjsglue archive that predates the Galileo entry points.
-uint32_t GalileoMozjsGlueAbi_153_0_1() { return 0x00990001; }
+uint32_t GalileoMozjsGlueAbi_153_9_1() { return 0x00990901; }
 
 // Query an object's immutable realm policy without invoking script or unwrapping it.
 bool Servo_UsesCompactNativeFunctionSource(JSObject* object);
@@ -1893,19 +1947,19 @@ void StreamConsumerNoteResponseURLs(JS::StreamConsumer* sc,
   sc->noteResponseURLs(maybeUrl, maybeSourceMapUrl);
 }
 
-bool DescribeScriptedCaller(JSContext* cx, char* buffer, size_t buflen,
-                            uint32_t* line, uint32_t* col) {
+bool DescribeScriptedCaller(JSContext* cx, StringCallback callback,
+                            void* message_target, uint32_t* line,
+                            uint32_t* col) {
   JS::AutoFilename filename;
   JS::ColumnNumberOneOrigin column;
   if (!JS::DescribeScriptedCaller(&filename, cx, line, &column)) {
     return false;
   }
   *col = column.oneOriginValue() - 1;
-  strncpy(buffer, filename.get(), buflen);
+  const char* filename_str = filename.get();
+  callback(filename_str, strlen(filename_str), message_target);
   return true;
 }
-
-typedef void (*StringCallback)(const char* ptr, size_t len, void* target);
 
 bool PendingExceptionStackInfo(JSContext* cx, StringCallback callback,
                                void* message_target, void* filename_target,

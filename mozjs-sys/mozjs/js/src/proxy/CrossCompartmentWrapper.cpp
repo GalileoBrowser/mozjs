@@ -35,14 +35,15 @@ using namespace js;
 
 #define NOTHING (true)
 
-static bool MarkAtoms(JSContext* cx, jsid id) {
-  cx->markId(id);
-  return true;
+static bool WrapOrRecordRefs(JSContext* cx, MutableHandleId id) {
+  return cx->wrapOrRecordRefToId(id);
 }
 
-static bool MarkAtoms(JSContext* cx, HandleIdVector ids) {
+static bool WrapOrRecordRefs(JSContext* cx, MutableHandleIdVector ids) {
   for (size_t i = 0; i < ids.length(); i++) {
-    cx->markId(ids[i]);
+    if (!cx->wrapOrRecordRefToId(ids[i])) {
+      return false;
+    }
   }
   return true;
 }
@@ -50,8 +51,9 @@ static bool MarkAtoms(JSContext* cx, HandleIdVector ids) {
 bool CrossCompartmentWrapper::getOwnPropertyDescriptor(
     JSContext* cx, HandleObject wrapper, HandleId id,
     MutableHandle<mozilla::Maybe<PropertyDescriptor>> desc) const {
-  PIERCE(cx, wrapper, MarkAtoms(cx, id),
-         Wrapper::getOwnPropertyDescriptor(cx, wrapper, id, desc),
+  Rooted<jsid> idCopy(cx, id);
+  PIERCE(cx, wrapper, WrapOrRecordRefs(cx, &idCopy),
+         Wrapper::getOwnPropertyDescriptor(cx, wrapper, idCopy, desc),
          cx->compartment()->wrap(cx, desc));
 }
 
@@ -59,22 +61,25 @@ bool CrossCompartmentWrapper::defineProperty(JSContext* cx,
                                              HandleObject wrapper, HandleId id,
                                              Handle<PropertyDescriptor> desc,
                                              ObjectOpResult& result) const {
+  Rooted<jsid> idCopy(cx, id);
   Rooted<PropertyDescriptor> desc2(cx, desc);
-  PIERCE(cx, wrapper, MarkAtoms(cx, id) && cx->compartment()->wrap(cx, &desc2),
-         Wrapper::defineProperty(cx, wrapper, id, desc2, result), NOTHING);
+  PIERCE(cx, wrapper,
+         WrapOrRecordRefs(cx, &idCopy) && cx->compartment()->wrap(cx, &desc2),
+         Wrapper::defineProperty(cx, wrapper, idCopy, desc2, result), NOTHING);
 }
 
 bool CrossCompartmentWrapper::ownPropertyKeys(
     JSContext* cx, HandleObject wrapper, MutableHandleIdVector props) const {
   PIERCE(cx, wrapper, NOTHING, Wrapper::ownPropertyKeys(cx, wrapper, props),
-         MarkAtoms(cx, props));
+         WrapOrRecordRefs(cx, props));
 }
 
 bool CrossCompartmentWrapper::delete_(JSContext* cx, HandleObject wrapper,
                                       HandleId id,
                                       ObjectOpResult& result) const {
-  PIERCE(cx, wrapper, MarkAtoms(cx, id),
-         Wrapper::delete_(cx, wrapper, id, result), NOTHING);
+  Rooted<jsid> idCopy(cx, id);
+  PIERCE(cx, wrapper, WrapOrRecordRefs(cx, &idCopy),
+         Wrapper::delete_(cx, wrapper, idCopy, result), NOTHING);
 }
 
 bool CrossCompartmentWrapper::getPrototype(JSContext* cx, HandleObject wrapper,
@@ -140,14 +145,16 @@ bool CrossCompartmentWrapper::isExtensible(JSContext* cx, HandleObject wrapper,
 
 bool CrossCompartmentWrapper::has(JSContext* cx, HandleObject wrapper,
                                   HandleId id, bool* bp) const {
-  PIERCE(cx, wrapper, MarkAtoms(cx, id), Wrapper::has(cx, wrapper, id, bp),
-         NOTHING);
+  Rooted<jsid> idCopy(cx, id);
+  PIERCE(cx, wrapper, WrapOrRecordRefs(cx, &idCopy),
+         Wrapper::has(cx, wrapper, idCopy, bp), NOTHING);
 }
 
 bool CrossCompartmentWrapper::hasOwn(JSContext* cx, HandleObject wrapper,
                                      HandleId id, bool* bp) const {
-  PIERCE(cx, wrapper, MarkAtoms(cx, id), Wrapper::hasOwn(cx, wrapper, id, bp),
-         NOTHING);
+  Rooted<jsid> idCopy(cx, id);
+  PIERCE(cx, wrapper, WrapOrRecordRefs(cx, &idCopy),
+         Wrapper::hasOwn(cx, wrapper, idCopy, bp), NOTHING);
 }
 
 static bool WrapReceiver(JSContext* cx, HandleObject wrapper,
@@ -174,13 +181,15 @@ bool CrossCompartmentWrapper::get(JSContext* cx, HandleObject wrapper,
                                   MutableHandleValue vp) const {
   AutoNativeOperationRealm operationRealm(cx);
   RootedValue receiverCopy(cx, receiver);
+  Rooted<jsid> idCopy(cx, id);
   {
     AutoRealm call(cx, wrappedObject(wrapper));
-    if (!MarkAtoms(cx, id) || !WrapReceiver(cx, wrapper, &receiverCopy)) {
+    if (!WrapOrRecordRefs(cx, &idCopy) ||
+        !WrapReceiver(cx, wrapper, &receiverCopy)) {
       return false;
     }
 
-    if (!Wrapper::get(cx, wrapper, receiverCopy, id, vp)) {
+    if (!Wrapper::get(cx, wrapper, receiverCopy, idCopy, vp)) {
       return false;
     }
   }
@@ -191,25 +200,28 @@ bool CrossCompartmentWrapper::set(JSContext* cx, HandleObject wrapper,
                                   HandleId id, HandleValue v,
                                   HandleValue receiver,
                                   ObjectOpResult& result) const {
+  Rooted<jsid> idCopy(cx, id);
   RootedValue valCopy(cx, v);
   RootedValue receiverCopy(cx, receiver);
   PIERCE(cx, wrapper,
-         MarkAtoms(cx, id) && cx->compartment()->wrap(cx, &valCopy) &&
+         WrapOrRecordRefs(cx, &idCopy) &&
+             cx->compartment()->wrap(cx, &valCopy) &&
              WrapReceiver(cx, wrapper, &receiverCopy),
-         Wrapper::set(cx, wrapper, id, valCopy, receiverCopy, result), NOTHING);
+         Wrapper::set(cx, wrapper, idCopy, valCopy, receiverCopy, result),
+         NOTHING);
 }
 
 bool CrossCompartmentWrapper::getOwnEnumerablePropertyKeys(
     JSContext* cx, HandleObject wrapper, MutableHandleIdVector props) const {
   PIERCE(cx, wrapper, NOTHING,
          Wrapper::getOwnEnumerablePropertyKeys(cx, wrapper, props),
-         MarkAtoms(cx, props));
+         WrapOrRecordRefs(cx, props));
 }
 
 bool CrossCompartmentWrapper::enumerate(JSContext* cx, HandleObject wrapper,
                                         MutableHandleIdVector props) const {
   PIERCE(cx, wrapper, NOTHING, Wrapper::enumerate(cx, wrapper, props),
-         MarkAtoms(cx, props));
+         WrapOrRecordRefs(cx, props));
 }
 
 bool CrossCompartmentWrapper::call(JSContext* cx, HandleObject wrapper,
@@ -352,7 +364,7 @@ RegExpShared* CrossCompartmentWrapper::regexp_toShared(
 
   // Get an equivalent RegExpShared associated with the current compartment.
   Rooted<JSAtom*> source(cx, re->getSource());
-  cx->markAtom(source);
+  cx->recordRef(source);
   return cx->zone()->regExps().get(cx, source, re->getFlags());
 }
 

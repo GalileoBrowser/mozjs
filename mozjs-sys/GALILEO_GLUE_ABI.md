@@ -1,12 +1,12 @@
-# Galileo SpiderMonkey glue ABI 153.0.1
+# Galileo SpiderMonkey glue ABI 153.9.1
 
-This branch combines SpiderMonkey 153 ESR, `mozjs 0.25.0` and
-`mozjs_sys 153.0.0-0` from upstream commit `4240999ae` with Galileo's
+This branch combines SpiderMonkey 153 ESR, `mozjs 0.29.1` and
+`mozjs_sys 153.9.0-0` from upstream commit `5aac663ff` with Galileo's
 embedding APIs. Pin both Rust crates to the same revision. The new version
 uses generated locale bindings and includes the embedding's rooted vectors,
 standalone job queue constructor and extension environment support.
 
-`GalileoMozjsGlueAbi_153_0_1` is the link contract. The generated Rust module
+`GalileoMozjsGlueAbi_153_9_1` is the link contract. The generated Rust module
 keeps an unconditional relocation to that symbol, and the integration test
 calls it. These checks make all stale combinations fail deterministically:
 
@@ -24,7 +24,7 @@ assets:
 
 ```text
 repository:  GalileoBrowser/mozjs
-release tag: galileo-mozjs-glue-abi-153.0.1
+release tag: galileo-mozjs-glue-abi-153.9.1
 asset name:  libmozjs-<Rust target>[-debugmozjs-O3].tar.gz
 ```
 
@@ -49,7 +49,7 @@ tests (and builds tests for OpenHarmony), and stages one verified artifact set.
 After it succeeds:
 
 1. Review and tag the tested commit as
-   `galileo-mozjs-glue-abi-153.0.1`.
+   `galileo-mozjs-glue-abi-153.9.1`.
 2. Create a GitHub release for that tag and attach every required archive from
    the staged `galileo-mozjs-glue-release-assets` workflow artifact.
 3. Generate GitHub build-provenance attestations for all attached archives.

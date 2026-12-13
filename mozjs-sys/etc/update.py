@@ -4,11 +4,11 @@
 # file, You can obtain one at http://mozilla.org/MPL/2.0/.
 
 import os
+import re
 import shutil
 import subprocess
 import tempfile
 from pathlib import Path
-import re
 
 TARGET = "mozjs-sys/mozjs"
 
@@ -59,7 +59,7 @@ def extract_tarball(tarball, commit):
                     for line in f:
                         line = line.strip()
                         if line and not line.startswith("#"):
-                            if line.count(".") != 3:
+                            if line.count(".") != 2:
                                 line += ".0"
                             return line
             return None
@@ -178,6 +178,18 @@ def extract_tarball(tarball, commit):
                     '[dev-dependencies.atoi]\nversion = "2.0.0"',
                 )
 
+            if crate_name == "icu_normalizer":
+                # SpiderMonkey never enables the optional icu_properties dependency, but Cargo
+                # still locks it through the weak `icu_properties?/...` features, so a `~`
+                # requirement would pin icu_properties for every crate that depends on mozjs.
+                cargo_toml_contents, count = re.subn(
+                    r'^(\[dependencies\.icu_properties\]\nversion = ")~',
+                    r"\1",
+                    cargo_toml_contents,
+                    flags=re.MULTILINE,
+                )
+                assert count == 1
+
             if crate_name == "properties_glue":
                 cargo_toml_contents = cargo_toml_contents.replace(
                     "icu_collections = { ",
@@ -252,6 +264,20 @@ impl icu_casemap::ClosureSink for CodePointInversionListBuilder {
         extract_rust_crate("third_party/rust", "utf8_iter", cbindgen=False)
         extract_rust_crate("third_party/rust", "utf16_iter", cbindgen=False)
 
+        # patch mozjs-sys/Cargo.toml versions
+        cargo_toml_file = Path(os.path.join("mozjs-sys", "Cargo.toml"))
+        cargo_toml_contents = cargo_toml_file.read_text()
+        # ... version = "=153.1.1" ...
+        cargo_toml_contents = re.sub(
+            r'version = "=.*", path',
+            f'version = "={milestone_version}", path',
+            cargo_toml_contents,
+            flags=re.MULTILINE,
+        )
+        cargo_toml_file.write_text(cargo_toml_contents)
+
+        subprocess.check_call(["cargo", "fmt"])
+
         subprocess.check_call(
             [
                 "rsync",
@@ -267,7 +293,15 @@ impl icu_casemap::ClosureSink for CodePointInversionListBuilder {
 
     if commit:
         subprocess.check_call(
-            ["git", "add", "--all", TARGET], stdout=subprocess.DEVNULL
+            [
+                "git",
+                "add",
+                "--all",
+                TARGET,
+                "mozjs-extracted-crates",
+                "mozjs-sys/Cargo.toml",
+            ],
+            stdout=subprocess.DEVNULL,
         )
         subprocess.check_call(
             ["git", "commit", "-s", "-m", "Update SpiderMonkey"],

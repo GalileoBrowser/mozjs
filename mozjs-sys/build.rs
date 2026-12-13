@@ -53,8 +53,8 @@ const EXTRA_FILES: &'static [&'static str] = &["makefile.cargo", "src/glue.rs", 
 // ABI. A generic ABI-33 archive would link but silently omit those changes.
 // Require a distinct artifact marker and fall back to this source revision
 // when no matching profile archive has been published.
-const GALILEO_GLUE_ABI_SYMBOL: &str = "GalileoMozjsGlueAbi_153_0_1";
-const GALILEO_GLUE_RELEASE_TAG: &str = "galileo-mozjs-glue-abi-153.0.1";
+const GALILEO_GLUE_ABI_SYMBOL: &str = "GalileoMozjsGlueAbi_153_9_1";
+const GALILEO_GLUE_RELEASE_TAG: &str = "galileo-mozjs-glue-abi-153.9.1";
 
 /// The version of moztools we expect.
 #[cfg(windows)]
@@ -1066,6 +1066,7 @@ impl BuildTarget {
                 "mozilla::baseprofiler::BaseProfilerProcessId",
                 "mozilla::baseprofiler::BaseProfilerThreadId",
                 "mozilla::MarkerThreadId",
+                "mozilla::ProfileChunkedBuffer",
             ],
             BuildTarget::JSGlue => &[
                 "JS::Auto.*Impl",
@@ -1303,14 +1304,6 @@ mod archive {
         Ok(())
     }
 
-    static ATTESTATION_AVAILABLE: LazyLock<bool> = LazyLock::new(|| {
-        Command::new("gh")
-            .arg("attestation")
-            .arg("--help")
-            .output()
-            .is_ok_and(|output| output.status.success())
-    });
-
     enum AttestationType {
         /// Fallback to compiling from source on failure
         Lenient,
@@ -1366,13 +1359,6 @@ mod archive {
     /// Use GitHub artifact attestation to verify the artifact is not corrupt.
     fn attest_artifact(kind: AttestationType, archive_path: &Path) -> Result<(), std::io::Error> {
         let start = Instant::now();
-        if !*ATTESTATION_AVAILABLE {
-            println!(
-                "cargo:warning=Artifact attestation enabled, but not available. \
-                     Please refer to the documentation for available values for {}",
-                ArtifactAttestation::ENV_VAR_NAME
-            );
-        }
         let mut attestation_cmd = Command::new("gh");
         attestation_cmd
             .arg("attestation")
@@ -1387,20 +1373,32 @@ mod archive {
             attestation_duration.as_millis()
         );
 
-        if let Err(output) = attestation_cmd.output() {
-            println!("cargo:warning=Failed to verify the artifact downloaded from CI: {output:?}");
-            // Remove the file so the build-script will redownload next time.
-            let _ = fs::remove_file(&archive_path).inspect_err(|e| {
-                println!("cargo:warning=Failed to delete archive: {e}");
-            });
-            match kind {
-                AttestationType::Strict => panic!("Artifact verification failed!"),
-                AttestationType::Lenient => {
-                    return Err(std::io::Error::from(std::io::ErrorKind::InvalidData));
-                }
+        match attestation_cmd.output() {
+            Ok(output) if output.status.success() => return Ok(()),
+            Err(error) => {
+                println!(
+                    "cargo:warning=Artifact attestation enabled, but not available. \
+                     Please refer to the documentation for available values for {}",
+                    ArtifactAttestation::ENV_VAR_NAME
+                );
+            }
+            Ok(output) => {
+                println!(
+                    "cargo:warning=Failed to verify the artifact downloaded from CI: {output:?}"
+                );
             }
         }
-        Ok(())
+        // Attestation failed:
+        // Remove the file so the build-script will redownload next time.
+        let _ = fs::remove_file(&archive_path).inspect_err(|e| {
+            println!("cargo:warning=Failed to delete archive: {e}");
+        });
+        match kind {
+            AttestationType::Strict => panic!("Artifact verification failed!"),
+            AttestationType::Lenient => {
+                return Err(std::io::Error::from(std::io::ErrorKind::InvalidData));
+            }
+        }
     }
 
     /// Download the SpiderMonkey archive with cURL using the provided base URL. If it's None,
@@ -1411,13 +1409,20 @@ mod archive {
 
         if !archive_path.exists() {
             eprintln!("Trying to download prebuilt mozjs static library from Github Releases");
+
+            // Download to a temp file and move it to the final path only after the download
+            // comletes, so that a failed download won't be mistaken for archive cache.
+            // TODO: switch to `Path::with_added_extension` when we reach rust v1.91.0
+            let mut download_path = archive_path.as_os_str().to_os_string();
+            download_path.push(".download");
+
             let curl_start = Instant::now();
             if !Command::new("curl")
                 .arg("-L")
                 .arg("-f")
                 .arg("-s")
                 .arg("-o")
-                .arg(&archive_path)
+                .arg(&download_path)
                 .arg(format!(
                     "{base}/download/{GALILEO_GLUE_RELEASE_TAG}/{}",
                     archive()
@@ -1428,6 +1433,9 @@ mod archive {
                 let _ = fs::remove_file(&archive_path);
                 return Err(std::io::Error::from(std::io::ErrorKind::NotFound));
             }
+
+            fs::rename(download_path, &archive_path)?;
+
             eprintln!(
                 "Successfully downloaded mozjs archive in {} ms",
                 curl_start.elapsed().as_millis()

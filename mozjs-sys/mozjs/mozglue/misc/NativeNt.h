@@ -11,6 +11,7 @@
 #include <winternl.h>
 
 #include <algorithm>
+#include <type_traits>
 #include <utility>
 
 #include "mozilla/Attributes.h"
@@ -56,6 +57,13 @@ NTSTATUS NTAPI NtMapViewOfSection(
     SIZE_T aCommitSize, PLARGE_INTEGER aSectionOffset, PSIZE_T aViewSize,
     SECTION_INHERIT aInheritDisposition, ULONG aAllocationType,
     ULONG aProtectionFlags);
+
+NTSTATUS NTAPI NtCreateSection(PHANDLE aSectionHandle,
+                               ACCESS_MASK aDesiredAccess,
+                               POBJECT_ATTRIBUTES aObjectAttributes,
+                               PLARGE_INTEGER aMaximumSize,
+                               ULONG aSectionPageProtection,
+                               ULONG aAllocationAttributes, HANDLE aFileHandle);
 
 NTSTATUS NTAPI NtUnmapViewOfSection(HANDLE aProcess, PVOID aBaseAddress);
 
@@ -104,6 +112,13 @@ VOID NTAPI RtlRunOnceInitialize(PRTL_RUN_ONCE aRunOnce);
 NTSTATUS NTAPI NtReadVirtualMemory(HANDLE aProcessHandle, PVOID aBaseAddress,
                                    PVOID aBuffer, SIZE_T aNumBytesToRead,
                                    PSIZE_T aNumBytesRead);
+
+NTSTATUS NTAPI NtDuplicateObject(HANDLE aSourceProcessHandle,
+                                 HANDLE aSourceHandle,
+                                 HANDLE aTargetProcessHandle,
+                                 PHANDLE aTargetHandle,
+                                 ACCESS_MASK aDesiredAccess,
+                                 ULONG aHandleAttributes, ULONG aOptions);
 
 NTSTATUS NTAPI LdrLoadDll(PWCHAR aDllPath, PULONG aFlags,
                           PUNICODE_STRING aDllName, PHANDLE aOutHandle);
@@ -540,6 +555,27 @@ struct CodeViewRecord70 {
   char pdbFileName[1];
 };
 
+// The size of the object that T points at, used to bounds-check a pointer
+// against the mapped image.
+//
+// void and function pointees have no meaningful compile-time extent (the
+// former is opaque and the latter is machine code) so they fall back to a
+// one-byte "this address is inside the image" check, which is all the caller
+// can meaningfully assert.
+template <typename T>
+constexpr size_t PointeeSize() {
+  static_assert(std::is_pointer_v<T>,
+                "RVAToPtr and friends resolve an RVA to a pointer, so T must "
+                "be a pointer type");
+
+  using Pointee = std::remove_pointer_t<T>;
+  if constexpr (std::is_void_v<Pointee> || std::is_function_v<Pointee>) {
+    return 1;
+  } else {
+    return sizeof(Pointee);
+  }
+}
+
 class MOZ_RAII PEHeaders final {
   /**
    * This structure is documented on MSDN as VS_VERSIONINFO, but is not present
@@ -576,7 +612,8 @@ class MOZ_RAII PEHeaders final {
         mPeHeader(nullptr),
         mImageLimit(nullptr),
         mIsImportDirectoryTampered(false) {
-    if (!mMzHeader || mMzHeader->e_magic != IMAGE_DOS_SIGNATURE) {
+    if (!mMzHeader || mMzHeader->e_magic != IMAGE_DOS_SIGNATURE ||
+        mMzHeader->e_lfanew < 0) {
       return;
     }
 
@@ -594,6 +631,11 @@ class MOZ_RAII PEHeaders final {
     // reasonable. It we aren't big enough to contain headers, we have a
     // problem!
     if (imageSize < sizeof(IMAGE_DOS_HEADER) + sizeof(IMAGE_NT_HEADERS)) {
+      return;
+    }
+
+    if (static_cast<DWORD>(mMzHeader->e_lfanew) >
+        imageSize - sizeof(IMAGE_NT_HEADERS)) {
       return;
     }
 
@@ -620,23 +662,61 @@ class MOZ_RAII PEHeaders final {
   }
 
   /**
-   * This overload computes a result by adding aRva to aBase, but also ensures
+   * This overload computes a result by adding aRva to aBase and ensures
    * that the resulting pointer falls within the bounds of this binary's memory
    * mapping.
    */
-  template <typename T, typename R>
+  template <typename T, typename R, size_t Size = PointeeSize<T>()>
   T RVAToPtr(void* aBase, R aRva) const {
+    return RVAToPtrChecked<T>(aBase, aRva, Size);
+  }
+
+  /**
+   * Like RVAToPtr(aBase, aRva), but ensures that the whole range
+   * [aBase + aRva, aBase + aRva + aSize) falls within the bounds of this
+   * binary's memory mapping.
+   */
+  template <typename T, typename R>
+  T RVAToPtrChecked(const void* aBase, R aRva, size_t aSize) const {
     if (!mImageLimit) {
       return nullptr;
     }
 
-    char* absAddress = reinterpret_cast<char*>(aBase) + aRva;
-    if (absAddress < reinterpret_cast<char*>(mMzHeader) ||
-        absAddress > reinterpret_cast<char*>(mImageLimit)) {
+    // aBase is not always the image base (some callers resolve offsets that
+    // are relative to a resource directory or to the optional header), so
+    // convert back to an image-relative RVA before bounds checking.
+    uintptr_t imageBase = reinterpret_cast<uintptr_t>(mMzHeader);
+    uintptr_t base = reinterpret_cast<uintptr_t>(aBase);
+    uintptr_t absAddress = base + static_cast<uintptr_t>(aRva);
+    if (base < imageBase || absAddress < base) {
       return nullptr;
     }
 
-    return reinterpret_cast<T>(absAddress);
+    return RVAToPtrChecked<T>(absAddress - imageBase, aSize);
+  }
+
+  /**
+   * Like RVAToPtr, but ensures that the whole range [aRva, aRva + aSize) --
+   * not just its first byte -- falls within the bounds of this binary's memory
+   * mapping. Use this whenever the caller is going to dereference more than a
+   * single byte at the resulting address.
+   */
+  template <typename T, typename R>
+  T RVAToPtrChecked(R aRva, size_t aSize) const {
+    if (!mImageLimit || !aSize) {
+      return nullptr;
+    }
+
+    uintptr_t base = reinterpret_cast<uintptr_t>(mMzHeader);
+    // mImageLimit points at the last valid byte of the mapping.
+    uintptr_t available = reinterpret_cast<uintptr_t>(mImageLimit) - base + 1u;
+
+    uintptr_t rva = static_cast<uintptr_t>(aRva);
+    if (rva >= available || aSize > available - rva) {
+      return nullptr;
+    }
+
+    return reinterpret_cast<T>(base + rva);
   }
 
   Maybe<Range<const uint8_t>> GetBounds() const {
@@ -897,7 +977,11 @@ class MOZ_RAII PEHeaders final {
         return Nothing();
       }
 
-      auto base = RVAToPtr<const uint8_t*>(rva);
+      auto base = RVAToPtrChecked<const uint8_t*>(rva, size);
+      if (!base) {
+        return Nothing();
+      }
+
       return Some(Span(base, size));
     }
 
@@ -933,16 +1017,45 @@ class MOZ_RAII PEHeaders final {
   }
 
   const CodeViewRecord70* GetPdbInfo() const {
-    PIMAGE_DEBUG_DIRECTORY debugDirectory =
-        GetImageDirectoryEntry<PIMAGE_DEBUG_DIRECTORY>(
-            IMAGE_DIRECTORY_ENTRY_DEBUG);
+    PIMAGE_DATA_DIRECTORY dirEntry =
+        GetImageDirectoryEntryPtr(IMAGE_DIRECTORY_ENTRY_DEBUG);
+    if (!dirEntry || dirEntry->Size < sizeof(IMAGE_DEBUG_DIRECTORY)) {
+      return nullptr;
+    }
+
+    auto debugDirectory = RVAToPtrChecked<PIMAGE_DEBUG_DIRECTORY>(
+        dirEntry->VirtualAddress, sizeof(IMAGE_DEBUG_DIRECTORY));
     if (!debugDirectory) {
       return nullptr;
     }
 
-    const CodeViewRecord70* debugInfo =
-        RVAToPtr<CodeViewRecord70*>(debugDirectory->AddressOfRawData);
-    return (debugInfo && debugInfo->signature == 'SDSR') ? debugInfo : nullptr;
+    // The record needs to be big enough for the fixed-size fields plus at
+    // least the null terminator of pdbFileName.
+    constexpr size_t kMinRecordSize =
+        offsetof(CodeViewRecord70, pdbFileName) + 1;
+    if (debugDirectory->SizeOfData < kMinRecordSize) {
+      return nullptr;
+    }
+
+    auto debugInfo = RVAToPtrChecked<const CodeViewRecord70*>(
+        debugDirectory->AddressOfRawData, debugDirectory->SizeOfData);
+    if (!debugInfo || debugInfo->signature != 'SDSR') {
+      return nullptr;
+    }
+
+    // Callers treat pdbFileName as a C string, so it must be terminated inside
+    // the record.
+    const size_t nameCapacity =
+        debugDirectory->SizeOfData - offsetof(CodeViewRecord70, pdbFileName);
+    for (size_t i = 0; i < nameCapacity; ++i) {
+      if (!debugInfo->pdbFileName[i]) {
+        // terminated, so succeed
+        return debugInfo;
+      }
+    }
+
+    // not terminated, so fail
+    return nullptr;
   }
 
  private:
@@ -969,28 +1082,40 @@ class MOZ_RAII PEHeaders final {
 
   Span<IMAGE_SECTION_HEADER> GetSectionTable() const {
     MOZ_ASSERT(*this);
-    auto base = RVAToPtr<PIMAGE_SECTION_HEADER>(
-        &mPeHeader->OptionalHeader, mPeHeader->FileHeader.SizeOfOptionalHeader);
     // The Windows loader has an internal limit of 96 sections (per PE spec)
     auto numSections =
         std::min(mPeHeader->FileHeader.NumberOfSections, WORD(96));
+    if (!numSections) {
+      return {};
+    }
+
+    auto base = RVAToPtrChecked<PIMAGE_SECTION_HEADER>(
+        &mPeHeader->OptionalHeader, mPeHeader->FileHeader.SizeOfOptionalHeader,
+        numSections * sizeof(IMAGE_SECTION_HEADER));
+    if (!base) {
+      return {};
+    }
+
     return Span{base, numSections};
   }
 
   PIMAGE_RESOURCE_DIRECTORY_ENTRY
   FindResourceEntry(PIMAGE_RESOURCE_DIRECTORY aCurLevel, WORD aId) const {
-    if (!aCurLevel) {
+    if (!aCurLevel || !aCurLevel->NumberOfIdEntries) {
       return nullptr;
     }
 
     // Immediately after the IMAGE_RESOURCE_DIRECTORY structure is an array
     // of IMAGE_RESOURCE_DIRECTORY_ENTRY structures. Since this function
     // searches by ID, we need to skip past any named entries before iterating.
-    auto dirEnt =
-        reinterpret_cast<PIMAGE_RESOURCE_DIRECTORY_ENTRY>(aCurLevel + 1) +
-        aCurLevel->NumberOfNamedEntries;
-    if (!(IsWithinImage(dirEnt) &&
-          IsWithinImage(&dirEnt[aCurLevel->NumberOfIdEntries - 1].Id))) {
+    auto dirEnt = RVAToPtrChecked<PIMAGE_RESOURCE_DIRECTORY_ENTRY>(
+        aCurLevel,
+        sizeof(IMAGE_RESOURCE_DIRECTORY) +
+            size_t(aCurLevel->NumberOfNamedEntries) *
+                sizeof(IMAGE_RESOURCE_DIRECTORY_ENTRY),
+        size_t(aCurLevel->NumberOfIdEntries) *
+            sizeof(IMAGE_RESOURCE_DIRECTORY_ENTRY));
+    if (!dirEnt) {
       return nullptr;
     }
 
@@ -1005,18 +1130,19 @@ class MOZ_RAII PEHeaders final {
 
   PIMAGE_RESOURCE_DIRECTORY_ENTRY
   FindFirstResourceEntry(PIMAGE_RESOURCE_DIRECTORY aCurLevel) const {
-    // Immediately after the IMAGE_RESOURCE_DIRECTORY structure is an array
-    // of IMAGE_RESOURCE_DIRECTORY_ENTRY structures. We just return the first
-    // entry, regardless of whether it is indexed by name or by id.
-    auto dirEnt =
-        reinterpret_cast<PIMAGE_RESOURCE_DIRECTORY_ENTRY>(aCurLevel + 1);
-    WORD numEntries =
-        aCurLevel->NumberOfNamedEntries + aCurLevel->NumberOfIdEntries;
-    if (!numEntries) {
+    if (!aCurLevel) {
       return nullptr;
     }
 
-    return dirEnt;
+    // Immediately after the IMAGE_RESOURCE_DIRECTORY structure is an array
+    // of IMAGE_RESOURCE_DIRECTORY_ENTRY structures. We just return the first
+    // entry, regardless of whether it is indexed by name or by id.
+    if (!aCurLevel->NumberOfNamedEntries && !aCurLevel->NumberOfIdEntries) {
+      return nullptr;
+    }
+
+    return RVAToPtr<PIMAGE_RESOURCE_DIRECTORY_ENTRY>(
+        aCurLevel, sizeof(IMAGE_RESOURCE_DIRECTORY));
   }
 
   VS_FIXEDFILEINFO* GetFixedFileInfo(VS_VERSIONINFO_HEADER* aVerInfo) const {
@@ -1027,8 +1153,8 @@ class MOZ_RAII PEHeaders final {
 
     const wchar_t kVersionInfoKey[] = L"VS_VERSION_INFO";
     if (::RtlCompareMemory(aVerInfo->szKey, kVersionInfoKey,
-                           std::size(kVersionInfoKey)) !=
-        std::size(kVersionInfoKey)) {
+                           sizeof(kVersionInfoKey)) !=
+        sizeof(kVersionInfoKey)) {
       return nullptr;
     }
 
@@ -1044,12 +1170,14 @@ class MOZ_RAII PEHeaders final {
 #pragma warning(suppress : 4146)
     offset += (-(base + offset) & 3);
 
-    if (offset >= length) {
+    if (offset + sizeof(VS_FIXEDFILEINFO) > length) {
       return nullptr;
     }
 
-    auto result = reinterpret_cast<VS_FIXEDFILEINFO*>(base + offset);
-    if (result->dwSignature != 0xFEEF04BD) {
+    // wLength is untrusted, so make sure the fixed file info is actually
+    // within the image.
+    auto result = RVAToPtr<VS_FIXEDFILEINFO*>(aVerInfo, offset);
+    if (!result || result->dwSignature != 0xFEEF04BD) {
       return nullptr;
     }
 
@@ -1674,6 +1802,51 @@ class RtlAllocPolicy {
   void reportAllocOverflow() const {}
 
   [[nodiscard]] bool checkSimulatedOOM() const { return true; }
+};
+
+/**
+ * A minimal owning wrapper for a handle, closed with NtClose.
+ *
+ * Code reachable from the DLL blocklist hooks cannot use nsAutoHandle (XPCOM)
+ * or UniqueFileHandle, whose deleters call kernel32's CloseHandle: those hooks
+ * can run before kernel32.dll is available, which is why
+ * Kernel32ExportsSolver exists. NtClose is in ntdll and is always callable,
+ * in the launcher process and inside XUL alike.
+ */
+class AutoHandle final {
+ public:
+  AutoHandle() : mHandle(nullptr) {}
+  explicit AutoHandle(HANDLE aHandle) : mHandle(aHandle) {}
+  ~AutoHandle() { reset(); }
+
+  AutoHandle(AutoHandle&& aOther) : mHandle(aOther.mHandle) {
+    aOther.mHandle = nullptr;
+  }
+
+  AutoHandle& operator=(AutoHandle&& aOther) {
+    if (this != &aOther) {
+      reset();
+      mHandle = aOther.mHandle;
+      aOther.mHandle = nullptr;
+    }
+    return *this;
+  }
+
+  AutoHandle(const AutoHandle&) = delete;
+  AutoHandle& operator=(const AutoHandle&) = delete;
+
+  HANDLE get() const { return mHandle; }
+  explicit operator bool() const { return !!mHandle; }
+
+  void reset() {
+    if (mHandle) {
+      ::NtClose(mHandle);
+      mHandle = nullptr;
+    }
+  }
+
+ private:
+  HANDLE mHandle;
 };
 
 class AutoMappedView final {

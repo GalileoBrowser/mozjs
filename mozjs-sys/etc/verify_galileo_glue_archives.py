@@ -9,7 +9,7 @@ import tarfile
 from pathlib import Path
 
 
-ABI_SYMBOL = b"GalileoMozjsGlueAbi_153_0_1"
+ABI_SYMBOL = b"GalileoMozjsGlueAbi_153_9_1"
 
 REQUIRED_ARCHIVES = {
     "libmozjs-aarch64-apple-darwin.tar.gz",

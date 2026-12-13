@@ -5,6 +5,7 @@ use mozjs_sys::jsapi::JS;
 use mozjs_sys::jsgc::{GCMethods, Rooted};
 use mozjs_sys::jsval::JSVal;
 use mozjs_sys::trace::Traceable;
+use std::marker::PhantomData;
 use std::mem::MaybeUninit;
 use std::ops::{Deref, DerefMut};
 use std::ptr;
@@ -54,6 +55,8 @@ unsafe impl<T: Traceable> Traceable for RootableVec<T> {
 pub struct RootedVec<'a, T: Traceable + 'static> {
     root: super::RootedGuard<'a, Vec<T>>,
     initialized: &'a mut bool,
+    // Native stack roots must be removed on the registering thread.
+    _not_send: PhantomData<*mut ()>,
 }
 
 impl From<&RootedVec<'_, JSVal>> for JS::HandleValueArray {
@@ -82,6 +85,7 @@ impl<'a, T: Traceable + 'static> RootedVec<'a, T> {
         RootedVec {
             root: guard,
             initialized: &mut root.initialized,
+            _not_send: PhantomData,
         }
     }
 

@@ -186,7 +186,7 @@ index a5b57aa6..9894732a 100644
 +MSG_DEF(JSMSG_CHROMIUM_WASM_PROPERTY, 3, JSEXN_TYPEERR, "WebAssembly.{0}(): Property '{1}' {2}")
 +MSG_DEF(JSMSG_CHROMIUM_WASM_BOUND, 5, JSEXN_RANGEERR, "WebAssembly.{0}(): Property '{1}': value {2} is {3} bound {4}")
 diff --git a/js/src/builtin/Array.cpp b/js/src/builtin/Array.cpp
-index ba09cde4..b3f2a229 100644
+index c8336e5d..86dd375a 100644
 --- a/js/src/builtin/Array.cpp
 +++ b/js/src/builtin/Array.cpp
 @@ -28,6 +28,7 @@
@@ -221,7 +221,7 @@ index ba09cde4..b3f2a229 100644
        return false;
      }
  
-@@ -3185,8 +3188,11 @@ static bool array_splice_impl(JSContext* cx, unsigned argc, Value* vp,
+@@ -3181,8 +3184,11 @@ static bool array_splice_impl(JSContext* cx, unsigned argc, Value* vp,
    RootedObject arr(cx);
    if (IsArraySpecies(cx, obj)) {
      if (actualDeleteCount > UINT32_MAX) {
@@ -235,7 +235,7 @@ index ba09cde4..b3f2a229 100644
        return false;
      }
      uint32_t count = uint32_t(actualDeleteCount);
-@@ -3536,8 +3542,11 @@ static bool array_toSpliced(JSContext* cx, unsigned argc, Value* vp) {
+@@ -3532,8 +3538,11 @@ static bool array_toSpliced(JSContext* cx, unsigned argc, Value* vp) {
  
    // ArrayCreate, step 1.
    if (newLen > UINT32_MAX) {
@@ -249,7 +249,7 @@ index ba09cde4..b3f2a229 100644
      return false;
    }
  
-@@ -3789,8 +3798,11 @@ static bool array_with(JSContext* cx, unsigned argc, Value* vp) {
+@@ -3785,8 +3794,11 @@ static bool array_with(JSContext* cx, unsigned argc, Value* vp) {
  
    // ArrayCreate, step 1.
    if (len > UINT32_MAX) {
@@ -263,7 +263,7 @@ index ba09cde4..b3f2a229 100644
      return false;
    }
    uint32_t length = uint32_t(len);
-@@ -4031,8 +4043,11 @@ static bool ArraySliceOrdinary(JSContext* cx, HandleObject obj, uint64_t begin,
+@@ -4027,8 +4039,11 @@ static bool ArraySliceOrdinary(JSContext* cx, HandleObject obj, uint64_t begin,
    }
  
    if ((end - begin) > UINT32_MAX) {
@@ -277,7 +277,7 @@ index ba09cde4..b3f2a229 100644
      return false;
    }
    uint32_t count = uint32_t(end - begin);
-@@ -5245,8 +5260,11 @@ static inline bool ArrayConstructorImpl(JSContext* cx, CallArgs& args,
+@@ -5241,8 +5256,11 @@ static inline bool ArrayConstructorImpl(JSContext* cx, CallArgs& args,
    if (args[0].isInt32()) {
      int32_t i = args[0].toInt32();
      if (i < 0) {
@@ -291,7 +291,7 @@ index ba09cde4..b3f2a229 100644
        return false;
      }
      length = uint32_t(i);
-@@ -5254,8 +5272,11 @@ static inline bool ArrayConstructorImpl(JSContext* cx, CallArgs& args,
+@@ -5250,8 +5268,11 @@ static inline bool ArrayConstructorImpl(JSContext* cx, CallArgs& args,
      double d = args[0].toDouble();
      length = ToUint32(d);
      if (d != double(length)) {
@@ -305,7 +305,7 @@ index ba09cde4..b3f2a229 100644
        return false;
      }
    }
-@@ -5298,8 +5319,11 @@ ArrayObject* js::ArrayConstructorOneArg(JSContext* cx,
+@@ -5294,8 +5315,11 @@ ArrayObject* js::ArrayConstructorOneArg(JSContext* cx,
    }
  
    if (lengthInt < 0) {
@@ -319,7 +319,7 @@ index ba09cde4..b3f2a229 100644
      return nullptr;
    }
  
-@@ -5705,8 +5729,11 @@ JS_PUBLIC_API bool JS::GetArrayLength(JSContext* cx, Handle<JSObject*> obj,
+@@ -5701,8 +5725,11 @@ JS_PUBLIC_API bool JS::GetArrayLength(JSContext* cx, Handle<JSObject*> obj,
    }
  
    if (len > UINT32_MAX) {
@@ -929,7 +929,7 @@ index b1d37e56..4200a6c3 100644
  
    // Step 2.
 diff --git a/js/src/builtin/Promise.cpp b/js/src/builtin/Promise.cpp
-index 37adb837..70046d0d 100644
+index d6611087..46cd7de7 100644
 --- a/js/src/builtin/Promise.cpp
 +++ b/js/src/builtin/Promise.cpp
 @@ -28,6 +28,8 @@
@@ -991,7 +991,7 @@ index 37adb837..70046d0d 100644
  static double MillisecondsSinceStartup() {
    auto now = mozilla::TimeStamp::Now();
    return (now - mozilla::TimeStamp::FirstTimeStamp()).ToMilliseconds();
-@@ -2616,6 +2661,20 @@ static bool PromiseReactionJob(JSContext* cx, HandleObject reactionObjIn) {
+@@ -2620,6 +2665,20 @@ static bool PromiseReactionJob(JSContext* cx, HandleObject reactionObjIn) {
    // Optimized/special cases.
    RootedField<PromiseReactionRecord*, 1> reaction(
        roots, &reactionObj.get()->as<PromiseReactionRecord>());
@@ -1012,7 +1012,7 @@ index 37adb837..70046d0d 100644
    if (reaction->isDefaultResolvingHandler()) {
      return DefaultResolvingPromiseReactionJob(cx, reaction);
    }
-@@ -3564,7 +3623,8 @@ template <typename IterT, typename PerformFuncT, typename InitIterFuncT,
+@@ -3570,7 +3629,8 @@ template <typename IterT, typename PerformFuncT, typename InitIterFuncT,
  [[nodiscard]] static bool CommonPromiseCombinator(
      JSContext* cx, CallArgs& args, PerformFuncT performFunc,
      const char* nonObjectThisErrorMessage, const char* nonIterableErrorMessage,
@@ -1022,7 +1022,7 @@ index 37adb837..70046d0d 100644
    // Step 2. Let promiseCapability be ? NewPromiseCapability(C).
    // (moved from NewPromiseCapability, step 1).
    HandleValue CVal = args.thisv();
-@@ -3584,12 +3644,14 @@ template <typename IterT, typename PerformFuncT, typename InitIterFuncT,
+@@ -3590,12 +3650,14 @@ template <typename IterT, typename PerformFuncT, typename InitIterFuncT,
    }
  
    RootedValue promiseResolve(cx, UndefinedValue());
@@ -1037,7 +1037,7 @@ index 37adb837..70046d0d 100644
  
      if (C != promiseCtor || !HasDefaultPromiseProperties(cx)) {
        // Step 3. Let promiseResolve be GetPromiseResolve(C).
-@@ -3651,6 +3713,10 @@ template <typename IterT, typename PerformFuncT, typename InitIterFuncT,
+@@ -3657,6 +3719,10 @@ template <typename IterT, typename PerformFuncT, typename InitIterFuncT,
    // etc.), the control flow is identical: check for error from the perform
    // function, close the iterator if needed, and return the promise. This
    // allows them to share the same code path.
@@ -1048,7 +1048,7 @@ index 37adb837..70046d0d 100644
    bool done;
    bool result =
        performFunc(cx, iter, C, promiseCapability, promiseResolve, &done);
-@@ -3673,7 +3739,8 @@ template <typename PerformFuncT>
+@@ -3679,7 +3745,8 @@ template <typename PerformFuncT>
  [[nodiscard]] static bool CommonIterPromiseCombinator(
      JSContext* cx, CallArgs& args, PerformFuncT performFunc,
      const char* nonObjectThisErrorMessage,
@@ -1058,7 +1058,7 @@ index 37adb837..70046d0d 100644
    JS::Handle<JS::Value> iterable = args.get(0);
  
    auto initIter = [&](PromiseForOfIterator& iter) {
-@@ -3701,7 +3768,7 @@ template <typename PerformFuncT>
+@@ -3707,7 +3774,7 @@ template <typename PerformFuncT>
  
    return CommonPromiseCombinator<PromiseForOfIterator>(
        cx, args, performFunc, nonObjectThisErrorMessage, nonIterableErrorMessage,
@@ -1067,7 +1067,7 @@ index 37adb837..70046d0d 100644
  }
  
  [[nodiscard]] static bool PerformPromiseAll(
-@@ -3719,7 +3786,8 @@ static bool Promise_static_all(JSContext* cx, unsigned argc, Value* vp) {
+@@ -3725,7 +3792,8 @@ static bool Promise_static_all(JSContext* cx, unsigned argc, Value* vp) {
    CallArgs args = CallArgsFromVp(argc, vp);
    return CommonIterPromiseCombinator(cx, args, PerformPromiseAll,
                                       "Receiver of Promise.all call",
@@ -1077,7 +1077,7 @@ index 37adb837..70046d0d 100644
  }
  
  #ifdef NIGHTLY_BUILD
-@@ -4574,8 +4642,8 @@ static JSFunction* NewPromiseCombinatorElementFunction(
+@@ -4580,8 +4648,8 @@ static JSFunction* NewPromiseCombinatorElementFunction(
      JSContext* cx, Native native,
      Handle<PromiseCombinatorDataHolder*> dataHolder, uint32_t index,
      Handle<Value> maybeResolveFunc) {
@@ -1088,7 +1088,7 @@ index 37adb837..70046d0d 100644
    if (!fn) {
      return nullptr;
    }
-@@ -4594,9 +4662,110 @@ static JSFunction* NewPromiseCombinatorElementFunction(
+@@ -4600,9 +4668,110 @@ static JSFunction* NewPromiseCombinatorElementFunction(
      fn->setExtendedSlot(PromiseCombinatorElementFunctionSlot_Data,
                          ObjectValue(*dataHolder));
    }
@@ -1199,7 +1199,7 @@ index 37adb837..70046d0d 100644
  /**
   * ES2026 draft rev bdfd596ffad5aeb2957aed4e1db36be3665c69ec
   *
-@@ -4929,7 +5098,8 @@ static bool Promise_static_allSettled(JSContext* cx, unsigned argc, Value* vp) {
+@@ -4935,7 +5104,8 @@ static bool Promise_static_allSettled(JSContext* cx, unsigned argc, Value* vp) {
    CallArgs args = CallArgsFromVp(argc, vp);
    return CommonIterPromiseCombinator(cx, args, PerformPromiseAllSettled,
                                       "Receiver of Promise.allSettled call",
@@ -1209,7 +1209,7 @@ index 37adb837..70046d0d 100644
  }
  
  /**
-@@ -5157,7 +5327,8 @@ static bool Promise_static_any(JSContext* cx, unsigned argc, Value* vp) {
+@@ -5163,7 +5333,8 @@ static bool Promise_static_any(JSContext* cx, unsigned argc, Value* vp) {
    CallArgs args = CallArgsFromVp(argc, vp);
    return CommonIterPromiseCombinator(cx, args, PerformPromiseAny,
                                       "Receiver of Promise.any call",
@@ -1219,7 +1219,7 @@ index 37adb837..70046d0d 100644
  }
  
  static bool PromiseAnyRejectElementFunction(JSContext* cx, unsigned argc,
-@@ -8510,6 +8681,7 @@ JS_PUBLIC_API bool JS::RunJSMicroTask(JSContext* cx,
+@@ -8516,6 +8687,7 @@ JS_PUBLIC_API bool JS::RunJSMicroTask(JSContext* cx,
      // after the call, do these really have to be rooted (I don't think so?)
      RootedTuple<JSObject*, Value, JSObject*, JSObject*> roots(cx);
      RootedField<JSObject*, 0> promise(roots, job->promise());
@@ -1256,7 +1256,7 @@ index 00ead687..0ab57429 100644
  
        ParseNode* specNode = node->right();
 diff --git a/js/src/builtin/RegExp.cpp b/js/src/builtin/RegExp.cpp
-index 4c094291..e7688260 100644
+index d03272e4..7f1736d0 100644
 --- a/js/src/builtin/RegExp.cpp
 +++ b/js/src/builtin/RegExp.cpp
 @@ -1072,6 +1072,35 @@ const JSFunctionSpec js::regexp_methods[] = {
@@ -1908,7 +1908,7 @@ index 9ccfa82a..5e8787da 100644
    void setLength(uint16_t length) { length_ = length; }
  
 diff --git a/js/src/frontend/Stencil.cpp b/js/src/frontend/Stencil.cpp
-index 2453de9b..7a38af61 100644
+index d1850b51..712db0b3 100644
 --- a/js/src/frontend/Stencil.cpp
 +++ b/js/src/frontend/Stencil.cpp
 @@ -4896,6 +4896,9 @@ void js::DumpImmutableScriptFlags(js::JSONPrinter& json,
@@ -1922,7 +1922,7 @@ index 2453de9b..7a38af61 100644
            json.value("Unknown(%x)", i);
            break;
 diff --git a/js/src/irregexp/RegExpAPI.cpp b/js/src/irregexp/RegExpAPI.cpp
-index 310cd85c..e6326eea 100644
+index 507fcf3a..92263b7d 100644
 --- a/js/src/irregexp/RegExpAPI.cpp
 +++ b/js/src/irregexp/RegExpAPI.cpp
 @@ -28,6 +28,7 @@
@@ -2023,7 +2023,7 @@ index 310cd85c..e6326eea 100644
                        pattern->twoByteChars(nogc_), pattern->length());
    }
  }
-@@ -322,7 +365,7 @@ bool CheckPatternSyntax(js::LifoAlloc& alloc, JS::NativeStackLimit stackLimit,
+@@ -328,7 +371,7 @@ bool CheckPatternSyntax(js::LifoAlloc& alloc, JS::NativeStackLimit stackLimit,
    JS::AutoAssertNoGC nogc;
    if (!CheckPatternSyntaxImpl(alloc, stackLimit, chars.begin().get(),
                                chars.length(), flags, &result, nogc)) {
@@ -2032,7 +2032,7 @@ index 310cd85c..e6326eea 100644
                        chars.length());
      return false;
    }
-@@ -338,7 +381,7 @@ bool CheckPatternSyntax(JSContext* cx, JS::NativeStackLimit stackLimit,
+@@ -344,7 +387,7 @@ bool CheckPatternSyntax(JSContext* cx, JS::NativeStackLimit stackLimit,
      if (!CheckPatternSyntaxImpl(cx->tempLifoAlloc(), stackLimit,
                                  pattern->latin1Chars(nogc), pattern->length(),
                                  flags, &result, nogc)) {
@@ -2041,7 +2041,7 @@ index 310cd85c..e6326eea 100644
        return false;
      }
      return true;
-@@ -346,7 +389,7 @@ bool CheckPatternSyntax(JSContext* cx, JS::NativeStackLimit stackLimit,
+@@ -352,7 +395,7 @@ bool CheckPatternSyntax(JSContext* cx, JS::NativeStackLimit stackLimit,
    if (!CheckPatternSyntaxImpl(cx->tempLifoAlloc(), stackLimit,
                                pattern->twoByteChars(nogc), pattern->length(),
                                flags, &result, nogc)) {
@@ -2050,7 +2050,7 @@ index 310cd85c..e6326eea 100644
      return false;
    }
    return true;
-@@ -780,7 +823,7 @@ bool CompilePattern(JSContext* cx, MutableHandleRegExpShared re,
+@@ -786,7 +829,7 @@ bool CompilePattern(JSContext* cx, MutableHandleRegExpShared re,
        AutoReportFrontendContext fc(cx);
        JS::CompileOptions options(cx);
        DummyTokenStream dummyTokenStream(&fc, options);
@@ -2060,7 +2060,7 @@ index 310cd85c..e6326eea 100644
      }
    }
 diff --git a/js/src/jit/BaselineCacheIRCompiler.cpp b/js/src/jit/BaselineCacheIRCompiler.cpp
-index e240a1e1..1a7b3654 100644
+index 5ae04c6f..35e13e75 100644
 --- a/js/src/jit/BaselineCacheIRCompiler.cpp
 +++ b/js/src/jit/BaselineCacheIRCompiler.cpp
 @@ -4,6 +4,11 @@
@@ -2075,7 +2075,7 @@ index e240a1e1..1a7b3654 100644
  #include "mozilla/RandomNum.h"
  
  #include "gc/GC.h"
-@@ -2918,6 +2923,66 @@ void BaselineCacheIRCompiler::pushBoundFunctionArguments(
+@@ -2923,6 +2928,66 @@ void BaselineCacheIRCompiler::pushBoundFunctionArguments(
    }
  }
  
@@ -2142,7 +2142,7 @@ index e240a1e1..1a7b3654 100644
  bool BaselineCacheIRCompiler::emitCallNativeShared(
      NativeCallType callType, ObjOperandId calleeId, Int32OperandId argcId,
      CallFlags flags, uint32_t argcFixed, Maybe<bool> ignoresReturnValue,
-@@ -2969,6 +3034,11 @@ bool BaselineCacheIRCompiler::emitCallNativeShared(
+@@ -2975,6 +3040,11 @@ bool BaselineCacheIRCompiler::emitCallNativeShared(
    masm.loadJSContext(scratch);
    masm.enterFakeExitFrameForNative(scratch, scratch, isConstructing);
  
@@ -2154,7 +2154,7 @@ index e240a1e1..1a7b3654 100644
    // Execute call.
    masm.setupUnalignedABICall(scratch);
    masm.loadJSContext(scratch);
-@@ -2977,6 +3047,11 @@ bool BaselineCacheIRCompiler::emitCallNativeShared(
+@@ -2983,6 +3053,11 @@ bool BaselineCacheIRCompiler::emitCallNativeShared(
    masm.passABIArg(scratch2);
  
    switch (callType) {
@@ -2166,7 +2166,7 @@ index e240a1e1..1a7b3654 100644
      case NativeCallType::Native: {
  #ifdef JS_SIMULATOR
        // The simulator requires VM calls to be redirected to a special
-@@ -3093,7 +3168,10 @@ bool BaselineCacheIRCompiler::emitCallDOMFunction(ObjOperandId calleeId,
+@@ -3099,7 +3174,10 @@ bool BaselineCacheIRCompiler::emitCallDOMFunction(ObjOperandId calleeId,
    JitSpew(JitSpew_Codegen, "%s", __FUNCTION__);
    Maybe<bool> ignoresReturnValue = mozilla::Some(false);
    Maybe<uint32_t> targetOffset;
@@ -2178,7 +2178,7 @@ index e240a1e1..1a7b3654 100644
                                argcFixed, ignoresReturnValue, targetOffset);
  }
  
-@@ -3104,7 +3182,10 @@ bool BaselineCacheIRCompiler::emitCallDOMFunctionWithAllocSite(
+@@ -3110,7 +3188,10 @@ bool BaselineCacheIRCompiler::emitCallDOMFunctionWithAllocSite(
    loadAllocSiteIntoContext(siteOffset);
    Maybe<bool> ignoresReturnValue = mozilla::Some(false);
    Maybe<uint32_t> targetOffset;
@@ -2204,10 +2204,10 @@ index 197e3cca..d93b897e 100644
    bool emitCallNativeShared(
        NativeCallType callType, ObjOperandId calleeId, Int32OperandId argcId,
 diff --git a/js/src/jit/CacheIR.cpp b/js/src/jit/CacheIR.cpp
-index c2af28f3..33225380 100644
+index 2e36b9a0..6e3a2778 100644
 --- a/js/src/jit/CacheIR.cpp
 +++ b/js/src/jit/CacheIR.cpp
-@@ -5413,6 +5413,13 @@ bool SetPropIRGenerator::canAttachAddSlotStub(HandleObject obj, HandleId id) {
+@@ -5415,6 +5415,13 @@ bool SetPropIRGenerator::canAttachAddSlotStub(HandleObject obj, HandleId id) {
      // isNonBuiltinConstructor as a stronger condition that's easier to check
      // from JIT code.
      JSFunction* fun = &nobj->as<JSFunction>();
@@ -2222,10 +2222,10 @@ index c2af28f3..33225380 100644
        return false;
      }
 diff --git a/js/src/jit/CodeGenerator.cpp b/js/src/jit/CodeGenerator.cpp
-index 84b276c0..87bd5158 100644
+index 3a6cf61c..34f28a30 100644
 --- a/js/src/jit/CodeGenerator.cpp
 +++ b/js/src/jit/CodeGenerator.cpp
-@@ -6145,6 +6145,10 @@ void CodeGenerator::emitCallNative(LCallIns* call, JSNative native,
+@@ -6149,6 +6149,10 @@ void CodeGenerator::emitCallNative(LCallIns* call, JSNative native,
    masm.enterFakeExitFrameForNative(argContextReg, tempReg,
                                     call->mir()->isConstructing());
  
@@ -2236,7 +2236,7 @@ index 84b276c0..87bd5158 100644
    markSafepointAt(safepointOffset, call);
  
    // Construct and execute call.
-@@ -6847,6 +6851,9 @@ void JitRuntime::generateIonGenericCallNativeFunction(MacroAssembler& masm,
+@@ -6867,6 +6871,9 @@ void JitRuntime::generateIonGenericCallNativeFunction(MacroAssembler& masm,
    masm.moveStackPtrTo(FramePointer);
    masm.enterFakeExitFrameForNative(contextReg, scratch, isConstructing);
  
@@ -2247,10 +2247,10 @@ index 84b276c0..87bd5158 100644
    masm.passABIArg(contextReg);  // cx
    masm.passABIArg(argcReg);     // argc
 diff --git a/js/src/jit/IonCacheIRCompiler.cpp b/js/src/jit/IonCacheIRCompiler.cpp
-index 1fd18f1d..c2974126 100644
+index 745ece77..ef150657 100644
 --- a/js/src/jit/IonCacheIRCompiler.cpp
 +++ b/js/src/jit/IonCacheIRCompiler.cpp
-@@ -1218,6 +1218,10 @@ bool IonCacheIRCompiler::emitCallNativeGetterResult(
+@@ -1223,6 +1223,10 @@ bool IonCacheIRCompiler::emitCallNativeGetterResult(
    }
    masm.enterFakeExitFrame(argJSContext, scratch, ExitFrameType::IonOOLNative);
  
@@ -2261,7 +2261,7 @@ index 1fd18f1d..c2974126 100644
    if (!sameRealm) {
      masm.switchToRealm(target->realm(), scratch);
    }
-@@ -1734,6 +1738,10 @@ bool IonCacheIRCompiler::emitCallNativeSetter(ObjOperandId receiverId,
+@@ -1740,6 +1744,10 @@ bool IonCacheIRCompiler::emitCallNativeSetter(ObjOperandId receiverId,
    }
    masm.enterFakeExitFrame(argJSContext, scratch, ExitFrameType::IonOOLNative);
  
@@ -2273,30 +2273,30 @@ index 1fd18f1d..c2974126 100644
      masm.switchToRealm(target->realm(), scratch);
    }
 diff --git a/js/src/jit/JitFrames.cpp b/js/src/jit/JitFrames.cpp
-index f7a2b661..3589b5bc 100644
+index dee518d7..3865475f 100644
 --- a/js/src/jit/JitFrames.cpp
 +++ b/js/src/jit/JitFrames.cpp
-@@ -1254,6 +1254,7 @@ static void TraceJitExitFrame(JSTracer* trc, const JSJitFrameIter& frame) {
+@@ -1251,6 +1251,7 @@ static void TraceJitExitFrame(JSTracer* trc, const JSJitFrameIter& frame) {
          frame.exitFrame()->as<NativeExitFrameLayout>();
      size_t len = native->argc() + 2;
      Value* vp = native->vp();
 +    TraceRootRange(trc, 2, native->invocationSnapshot(), "native-invocation-snapshot");
      TraceRootRange(trc, len, vp, "ion-native-args");
+     TraceRoot(trc, native->savedCallee(), "ion-native-saved-callee");
      if (frame.isExitFrameLayout<ConstructNativeExitFrameLayout>()) {
-       TraceRoot(trc, vp + len, "ion-native-new-target");
-@@ -1264,6 +1265,7 @@ static void TraceJitExitFrame(JSTracer* trc, const JSJitFrameIter& frame) {
+@@ -1262,6 +1263,7 @@ static void TraceJitExitFrame(JSTracer* trc, const JSJitFrameIter& frame) {
    if (frame.isExitFrameLayout<IonOOLNativeExitFrameLayout>()) {
      IonOOLNativeExitFrameLayout* oolnative =
          frame.exitFrame()->as<IonOOLNativeExitFrameLayout>();
 +    TraceRootRange(trc, 2, oolnative->invocationSnapshot(), "native-ool-invocation-snapshot");
      TraceRoot(trc, oolnative->stubCode(), "ion-ool-native-code");
      TraceRoot(trc, oolnative->vp(), "iol-ool-native-vp");
-     size_t len = oolnative->argc() + 1;
+     TraceRoot(trc, oolnative->savedCallee(), "ion-ool-native-saved-callee");
 diff --git a/js/src/jit/JitFrames.h b/js/src/jit/JitFrames.h
-index dfc59680..cc51f996 100644
+index 908d070f..7b33ce44 100644
 --- a/js/src/jit/JitFrames.h
 +++ b/js/src/jit/JitFrames.h
-@@ -639,10 +639,20 @@ class NativeExitFrameLayout {
+@@ -644,10 +644,20 @@ class NativeExitFrameLayout {
    uint32_t hiCalleeResult_;
  
   public:
@@ -2319,7 +2319,7 @@ index dfc59680..cc51f996 100644
    }
    inline JS::Value* vp() {
      return reinterpret_cast<JS::Value*>(&loCalleeResult_);
-@@ -688,14 +698,20 @@ class IonOOLNativeExitFrameLayout {
+@@ -697,14 +707,20 @@ class IonOOLNativeExitFrameLayout {
   public:
    static ExitFrameType Type() { return ExitFrameType::IonOOLNative; }
  
@@ -2343,7 +2343,7 @@ index dfc59680..cc51f996 100644
  
    inline JitCode** stubCode() { return &stubCode_; }
 diff --git a/js/src/jit/MacroAssembler.cpp b/js/src/jit/MacroAssembler.cpp
-index 764e5ef9..33c89316 100644
+index e3e058a2..5293b0d5 100644
 --- a/js/src/jit/MacroAssembler.cpp
 +++ b/js/src/jit/MacroAssembler.cpp
 @@ -3882,7 +3882,8 @@ void MacroAssembler::computeImplicitThis(Register env, ValueOperand output,
@@ -2357,7 +2357,7 @@ index 764e5ef9..33c89316 100644
      jump(&done);
    }
 diff --git a/js/src/jit/TrampolineNatives.cpp b/js/src/jit/TrampolineNatives.cpp
-index 2dc8bab8..32407b07 100644
+index 46b71743..9faabeff 100644
 --- a/js/src/jit/TrampolineNatives.cpp
 +++ b/js/src/jit/TrampolineNatives.cpp
 @@ -13,6 +13,7 @@
@@ -2378,7 +2378,7 @@ index 2dc8bab8..32407b07 100644
                        calleeToken, /* envChain = */ nullptr,
                        /* osrNumStackValues = */ 0, result.address());
 diff --git a/js/src/jit/VMFunctions.cpp b/js/src/jit/VMFunctions.cpp
-index 976758b5..0169ea17 100644
+index c10be376..f3c3e5c3 100644
 --- a/js/src/jit/VMFunctions.cpp
 +++ b/js/src/jit/VMFunctions.cpp
 @@ -3,6 +3,7 @@
@@ -2389,7 +2389,7 @@ index 976758b5..0169ea17 100644
  
  #include "mozilla/FloatingPoint.h"
  
-@@ -1608,8 +1609,7 @@ bool ThrowBadDerivedReturnOrUninitializedThis(JSContext* cx, HandleValue v) {
+@@ -1610,8 +1611,7 @@ bool ThrowBadDerivedReturnOrUninitializedThis(JSContext* cx, HandleValue v) {
      return js::ThrowUninitializedThis(cx);
    }
  
@@ -2399,7 +2399,7 @@ index 976758b5..0169ea17 100644
    return false;
  }
  
-@@ -1629,6 +1629,8 @@ bool CallNativeGetter(JSContext* cx, HandleFunction callee,
+@@ -1631,6 +1631,8 @@ bool CallNativeGetter(JSContext* cx, HandleFunction callee,
    vp[0].setObject(*callee.get());
    vp[1].set(receiver);
  
@@ -2408,7 +2408,7 @@ index 976758b5..0169ea17 100644
    if (!natfun(cx, 0, vp.begin())) {
      return false;
    }
-@@ -1668,6 +1670,8 @@ bool CallNativeSetter(JSContext* cx, HandleFunction callee, HandleObject obj,
+@@ -1670,6 +1672,8 @@ bool CallNativeSetter(JSContext* cx, HandleFunction callee, HandleObject obj,
    vp[1].setObject(*obj.get());
    vp[2].set(rhs);
  
@@ -2418,7 +2418,7 @@ index 976758b5..0169ea17 100644
  }
  
 diff --git a/js/src/jsapi.cpp b/js/src/jsapi.cpp
-index 5fafa677..d88a7cef 100644
+index d5d168b0..64b9ede5 100644
 --- a/js/src/jsapi.cpp
 +++ b/js/src/jsapi.cpp
 @@ -78,6 +78,7 @@
@@ -2560,7 +2560,7 @@ index 557e4672..355a1fc6 100644
    }
  
 diff --git a/js/src/proxy/CrossCompartmentWrapper.cpp b/js/src/proxy/CrossCompartmentWrapper.cpp
-index 417bea86..826f52aa 100644
+index d3f87c0f..88235f1f 100644
 --- a/js/src/proxy/CrossCompartmentWrapper.cpp
 +++ b/js/src/proxy/CrossCompartmentWrapper.cpp
 @@ -11,6 +11,7 @@
@@ -2579,7 +2579,7 @@ index 417bea86..826f52aa 100644
      bool ok;                                      \
      {                                             \
        AutoRealm call(cx, wrappedObject(wrapper)); \
-@@ -77,6 +79,7 @@ bool CrossCompartmentWrapper::delete_(JSContext* cx, HandleObject wrapper,
+@@ -82,6 +84,7 @@ bool CrossCompartmentWrapper::delete_(JSContext* cx, HandleObject wrapper,
  
  bool CrossCompartmentWrapper::getPrototype(JSContext* cx, HandleObject wrapper,
                                             MutableHandleObject protop) const {
@@ -2587,7 +2587,7 @@ index 417bea86..826f52aa 100644
    {
      RootedObject wrapped(cx, wrappedObject(wrapper));
      AutoRealm call(cx, wrapped);
-@@ -99,6 +102,7 @@ bool CrossCompartmentWrapper::setPrototype(JSContext* cx, HandleObject wrapper,
+@@ -104,6 +107,7 @@ bool CrossCompartmentWrapper::setPrototype(JSContext* cx, HandleObject wrapper,
  bool CrossCompartmentWrapper::getPrototypeIfOrdinary(
      JSContext* cx, HandleObject wrapper, bool* isOrdinary,
      MutableHandleObject protop) const {
@@ -2595,15 +2595,15 @@ index 417bea86..826f52aa 100644
    {
      RootedObject wrapped(cx, wrappedObject(wrapper));
      AutoRealm call(cx, wrapped);
-@@ -168,6 +172,7 @@ static bool WrapReceiver(JSContext* cx, HandleObject wrapper,
+@@ -175,6 +179,7 @@ static bool WrapReceiver(JSContext* cx, HandleObject wrapper,
  bool CrossCompartmentWrapper::get(JSContext* cx, HandleObject wrapper,
                                    HandleValue receiver, HandleId id,
                                    MutableHandleValue vp) const {
 +  AutoNativeOperationRealm operationRealm(cx);
    RootedValue receiverCopy(cx, receiver);
+   Rooted<jsid> idCopy(cx, id);
    {
-     AutoRealm call(cx, wrappedObject(wrapper));
-@@ -209,6 +214,7 @@ bool CrossCompartmentWrapper::enumerate(JSContext* cx, HandleObject wrapper,
+@@ -221,6 +226,7 @@ bool CrossCompartmentWrapper::enumerate(JSContext* cx, HandleObject wrapper,
  
  bool CrossCompartmentWrapper::call(JSContext* cx, HandleObject wrapper,
                                     const CallArgs& args) const {
@@ -2611,7 +2611,7 @@ index 417bea86..826f52aa 100644
    RootedObject wrapped(cx, wrappedObject(wrapper));
  
    {
-@@ -235,6 +241,7 @@ bool CrossCompartmentWrapper::call(JSContext* cx, HandleObject wrapper,
+@@ -247,6 +253,7 @@ bool CrossCompartmentWrapper::call(JSContext* cx, HandleObject wrapper,
  
  bool CrossCompartmentWrapper::construct(JSContext* cx, HandleObject wrapper,
                                          const CallArgs& args) const {
@@ -2619,7 +2619,7 @@ index 417bea86..826f52aa 100644
    RootedObject wrapped(cx, wrappedObject(wrapper));
    {
      AutoRealm call(cx, wrapped);
-@@ -257,6 +264,7 @@ bool CrossCompartmentWrapper::construct(JSContext* cx, HandleObject wrapper,
+@@ -269,6 +276,7 @@ bool CrossCompartmentWrapper::construct(JSContext* cx, HandleObject wrapper,
  bool CrossCompartmentWrapper::nativeCall(JSContext* cx, IsAcceptableThis test,
                                           NativeImpl impl,
                                           const CallArgs& srcArgs) const {
@@ -2627,7 +2627,7 @@ index 417bea86..826f52aa 100644
    RootedTuple<JSObject*, JSObject*, Value, JSObject*> roots(cx);
    RootedField<JSObject*, 0> wrapper(roots, &srcArgs.thisv().toObject());
    MOZ_ASSERT(srcArgs.thisv().isMagic(JS_IS_CONSTRUCTING) ||
-@@ -307,6 +315,7 @@ bool CrossCompartmentWrapper::nativeCall(JSContext* cx, IsAcceptableThis test,
+@@ -319,6 +327,7 @@ bool CrossCompartmentWrapper::nativeCall(JSContext* cx, IsAcceptableThis test,
  
  const char* CrossCompartmentWrapper::className(JSContext* cx,
                                                 HandleObject wrapper) const {
@@ -2635,7 +2635,7 @@ index 417bea86..826f52aa 100644
    AutoRealm call(cx, wrappedObject(wrapper));
    return Wrapper::className(cx, wrapper);
  }
-@@ -314,6 +323,7 @@ const char* CrossCompartmentWrapper::className(JSContext* cx,
+@@ -326,6 +335,7 @@ const char* CrossCompartmentWrapper::className(JSContext* cx,
  JSString* CrossCompartmentWrapper::fun_toString(JSContext* cx,
                                                  HandleObject wrapper,
                                                  bool isToSource) const {
@@ -2643,7 +2643,7 @@ index 417bea86..826f52aa 100644
    RootedString str(cx);
    {
      AutoRealm call(cx, wrappedObject(wrapper));
-@@ -330,6 +340,7 @@ JSString* CrossCompartmentWrapper::fun_toString(JSContext* cx,
+@@ -342,6 +352,7 @@ JSString* CrossCompartmentWrapper::fun_toString(JSContext* cx,
  
  RegExpShared* CrossCompartmentWrapper::regexp_toShared(
      JSContext* cx, HandleObject wrapper) const {
@@ -3273,10 +3273,10 @@ index 00000000..9de6958f
 +
 +#endif  // vm_ConversionFailure_h
 diff --git a/js/src/vm/EnvironmentObject.cpp b/js/src/vm/EnvironmentObject.cpp
-index eb199187..d1d4ce15 100644
+index adad1aa5..7c4a7ca1 100644
 --- a/js/src/vm/EnvironmentObject.cpp
 +++ b/js/src/vm/EnvironmentObject.cpp
-@@ -768,6 +768,7 @@ WithEnvironmentObject* WithEnvironmentObject::create(
+@@ -769,6 +769,7 @@ WithEnvironmentObject* WithEnvironmentObject::create(
    obj->initEnclosingEnvironment(enclosing);
    obj->initReservedSlot(OBJECT_SLOT, ObjectValue(*object));
    obj->initReservedSlot(THIS_SLOT, ObjectValue(*thisObj));
@@ -3284,7 +3284,7 @@ index eb199187..d1d4ce15 100644
    if (scope) {
      MOZ_ASSERT(supportUnscopables == JS::SupportUnscopables::Yes,
                 "with-statements must support Symbol.unscopables");
-@@ -783,8 +784,13 @@ WithEnvironmentObject* WithEnvironmentObject::create(
+@@ -784,8 +785,13 @@ WithEnvironmentObject* WithEnvironmentObject::create(
  
  WithEnvironmentObject* WithEnvironmentObject::createNonSyntactic(
      JSContext* cx, HandleObject object, HandleObject enclosing,
@@ -3300,7 +3300,7 @@ index eb199187..d1d4ce15 100644
  }
  
  static inline bool IsUnscopableDotName(JSContext* cx, HandleId id) {
-@@ -1006,8 +1012,17 @@ NonSyntacticLexicalEnvironmentObject* js::CreateNonSyntacticEnvironmentChain(
+@@ -1007,8 +1013,17 @@ NonSyntacticLexicalEnvironmentObject* js::CreateNonSyntacticEnvironmentChain(
    //
    // TODOshu: disallow the subscript loader from using non-distinguished
    // objects as dynamic scopes.
@@ -3320,7 +3320,7 @@ index eb199187..d1d4ce15 100644
  }
  
  /*****************************************************************************/
-@@ -1743,7 +1758,11 @@ class DebugEnvironmentProxyHandler : public NurseryAllocableProxyHandler {
+@@ -1744,7 +1759,11 @@ class DebugEnvironmentProxyHandler : public NurseryAllocableProxyHandler {
          return true;
        }
  
@@ -3333,7 +3333,7 @@ index eb199187..d1d4ce15 100644
          ReportRuntimeLexicalError(cx, JSMSG_BAD_CONST_ASSIGN, id);
          return false;
        }
-@@ -1868,7 +1887,11 @@ class DebugEnvironmentProxyHandler : public NurseryAllocableProxyHandler {
+@@ -1869,7 +1888,11 @@ class DebugEnvironmentProxyHandler : public NurseryAllocableProxyHandler {
          return true;
        }
  
@@ -3346,7 +3346,7 @@ index eb199187..d1d4ce15 100644
          ReportRuntimeLexicalError(cx, JSMSG_BAD_CONST_ASSIGN, id);
          return false;
        }
-@@ -3596,6 +3619,10 @@ WithEnvironmentObject* js::CreateObjectsForEnvironmentChain(
+@@ -3629,6 +3652,10 @@ WithEnvironmentObject* js::CreateObjectsForEnvironmentChain(
      JSContext* cx, const JS::EnvironmentChain& chain,
      HandleObject terminatingEnv) {
    MOZ_ASSERT(!chain.empty());
@@ -3357,7 +3357,7 @@ index eb199187..d1d4ce15 100644
  
  #ifdef DEBUG
    for (size_t i = 0; i < chain.length(); ++i) {
-@@ -3610,7 +3637,8 @@ WithEnvironmentObject* js::CreateObjectsForEnvironmentChain(
+@@ -3643,7 +3670,8 @@ WithEnvironmentObject* js::CreateObjectsForEnvironmentChain(
    RootedObject enclosingEnv(cx, terminatingEnv);
    for (size_t i = chain.length(); i > 0;) {
      withEnv = WithEnvironmentObject::createNonSyntactic(
@@ -3367,7 +3367,7 @@ index eb199187..d1d4ce15 100644
      if (!withEnv) {
        return nullptr;
      }
-@@ -3895,7 +3923,7 @@ static void ReportCannotDeclareGlobalBinding(JSContext* cx,
+@@ -3928,7 +3956,7 @@ static void ReportCannotDeclareGlobalBinding(JSContext* cx,
  }
  
  [[nodiscard]] static bool CheckCanDeclareGlobalBinding(
@@ -3376,7 +3376,7 @@ index eb199187..d1d4ce15 100644
      bool isFunction) {
    RootedId id(cx, NameToId(name));
    Rooted<mozilla::Maybe<PropertyDescriptor>> desc(cx);
-@@ -3910,7 +3938,11 @@ static void ReportCannotDeclareGlobalBinding(JSContext* cx,
+@@ -3943,7 +3971,11 @@ static void ReportCannotDeclareGlobalBinding(JSContext* cx,
    if (desc.isNothing()) {
      // 8.1.14.15 step 6.
      // 8.1.14.16 step 5.
@@ -3389,7 +3389,7 @@ index eb199187..d1d4ce15 100644
        return true;
      }
  
-@@ -3963,6 +3995,22 @@ static bool InitGlobalOrEvalDeclarations(
+@@ -3996,6 +4028,22 @@ static bool InitGlobalOrEvalDeclarations(
  
      switch (bi.kind()) {
        case BindingKind::Var: {
@@ -3412,7 +3412,7 @@ index eb199187..d1d4ce15 100644
          PropertyResult prop;
          if (!LookupProperty(cx, varObj, name, &obj2, &prop)) {
            return false;
-@@ -4127,11 +4175,17 @@ static bool InitHoistedFunctionDeclarations(JSContext* cx, HandleScript script,
+@@ -4160,11 +4208,17 @@ static bool InitHoistedFunctionDeclarations(JSContext* cx, HandleScript script,
      //
      // Check that global functions and vars may be declared.
      if (varObj->is<GlobalObject>()) {
@@ -3433,10 +3433,10 @@ index eb199187..d1d4ce15 100644
    }
  
 diff --git a/js/src/vm/EnvironmentObject.h b/js/src/vm/EnvironmentObject.h
-index ad19e699..ec849cf3 100644
+index 7b8627ac..5c92ab9e 100644
 --- a/js/src/vm/EnvironmentObject.h
 +++ b/js/src/vm/EnvironmentObject.h
-@@ -1080,11 +1080,15 @@ class WithEnvironmentObject : public EnvironmentObject {
+@@ -1084,11 +1084,15 @@ class WithEnvironmentObject : public EnvironmentObject {
    // For non-syntactic with-environments it stores a boolean indicating whether
    // we need to look up and use Symbol.unscopables.
    static constexpr uint32_t SCOPE_OR_SUPPORT_UNSCOPABLES_SLOT = 3;
@@ -3453,7 +3453,7 @@ index ad19e699..ec849cf3 100644
    static constexpr ObjectFlags OBJECT_FLAGS = {};
  
    static WithEnvironmentObject* create(
-@@ -1092,7 +1096,8 @@ class WithEnvironmentObject : public EnvironmentObject {
+@@ -1096,7 +1100,8 @@ class WithEnvironmentObject : public EnvironmentObject {
        Handle<WithScope*> scope, JS::SupportUnscopables supportUnscopables);
    static WithEnvironmentObject* createNonSyntactic(
        JSContext* cx, HandleObject object, HandleObject enclosing,
@@ -3463,7 +3463,7 @@ index ad19e699..ec849cf3 100644
  
    /* Return the 'o' in 'with (o)'. */
    JSObject& object() const;
-@@ -1100,6 +1105,11 @@ class WithEnvironmentObject : public EnvironmentObject {
+@@ -1104,6 +1109,11 @@ class WithEnvironmentObject : public EnvironmentObject {
    /* Return object for GetThisValue. */
    JSObject* withThis() const;
  
@@ -3475,7 +3475,7 @@ index ad19e699..ec849cf3 100644
    /*
     * Return whether this object is a syntactic with object.  If not, this is
     * a With object we inserted between the outermost syntactic scope and the
-@@ -1123,6 +1133,9 @@ class WithEnvironmentObject : public EnvironmentObject {
+@@ -1127,6 +1137,9 @@ class WithEnvironmentObject : public EnvironmentObject {
    static constexpr size_t offsetOfThisSlot() {
      return getFixedSlotOffset(THIS_SLOT);
    }
@@ -4224,10 +4224,10 @@ index 25f7bb85..9734cd20 100644
  
    const wasm::WasmFrameIter& wasmFrame() const {
 diff --git a/js/src/vm/GeneratorObject.cpp b/js/src/vm/GeneratorObject.cpp
-index e38cec86..81fa14d2 100644
+index fa415a8b..73af3d76 100644
 --- a/js/src/vm/GeneratorObject.cpp
 +++ b/js/src/vm/GeneratorObject.cpp
-@@ -16,9 +16,11 @@
+@@ -17,9 +17,11 @@
  #include "vm/GlobalObject.h"
  #include "vm/JSObject.h"
  #include "vm/PlainObject.h"  // js::PlainObject
@@ -4239,7 +4239,7 @@ index e38cec86..81fa14d2 100644
  
  using namespace js;
  
-@@ -55,6 +57,10 @@ AbstractGeneratorObject* AbstractGeneratorObject::create(
+@@ -56,6 +58,10 @@ AbstractGeneratorObject* AbstractGeneratorObject::create(
  
    genObj->setStackStorage(*stack);
  
@@ -4250,7 +4250,7 @@ index e38cec86..81fa14d2 100644
    // Note: This assumes that a Warp frame cannot be the target of
    //       the debugger, as we do not call OnNewGenerator.
    return genObj;
-@@ -371,19 +377,33 @@ static bool GeneratorFunctionClassFinish(JSContext* cx,
+@@ -389,19 +395,33 @@ static bool GeneratorFunctionClassFinish(JSContext* cx,
                                           HandleObject genFunctionProto) {
    Handle<GlobalObject*> global = cx->global();
  
@@ -4295,7 +4295,7 @@ index e38cec86..81fa14d2 100644
  
    RootedObject iteratorProto(
        cx, GlobalObject::getOrCreateIteratorPrototype(cx, global));
-@@ -408,6 +428,12 @@ static bool GeneratorFunctionClassFinish(JSContext* cx,
+@@ -426,6 +446,12 @@ static bool GeneratorFunctionClassFinish(JSContext* cx,
      return false;
    }
  
@@ -4655,7 +4655,7 @@ index 07d2247b..cb78285f 100644
      Rooted<NativeObject*> varobj(cx);
      if (env->is<DebugEnvironmentProxy>()) {
 diff --git a/js/src/vm/Interpreter.cpp b/js/src/vm/Interpreter.cpp
-index efe905b5..a0d6e9f9 100644
+index 7deed04f..8cb9a977 100644
 --- a/js/src/vm/Interpreter.cpp
 +++ b/js/src/vm/Interpreter.cpp
 @@ -7,6 +7,7 @@
@@ -4666,7 +4666,7 @@ index efe905b5..a0d6e9f9 100644
  
  #include "mozilla/DebugOnly.h"
  #include "mozilla/FloatingPoint.h"
-@@ -58,6 +59,7 @@
+@@ -59,6 +60,7 @@
  #include "vm/Scope.h"
  #include "vm/Shape.h"
  #include "vm/SharedStencil.h"  // GCThingIndex
@@ -4674,7 +4674,7 @@ index efe905b5..a0d6e9f9 100644
  #include "vm/StringType.h"
  #include "vm/ThrowMsgKind.h"     // ThrowMsgKind
  #include "vm/TypeofEqOperand.h"  // TypeofEqOperand
-@@ -143,9 +145,17 @@ bool js::GetFunctionThis(JSContext* cx, AbstractFramePtr frame,
+@@ -144,9 +146,17 @@ bool js::GetFunctionThis(JSContext* cx, AbstractFramePtr frame,
    // NOTE: If only non-syntactic WithEnvironments are on the chain, we use the
    // global lexical |this| value. This is for compatibility with the Subscript
    // Loader.
@@ -4692,7 +4692,7 @@ index efe905b5..a0d6e9f9 100644
        if (IsNSVOLexicalEnvironment(env) ||
            env->is<GlobalLexicalEnvironmentObject>()) {
          auto* obj = env->as<ExtensibleLexicalEnvironmentObject>().thisObject();
-@@ -494,7 +504,15 @@ MOZ_ALWAYS_INLINE bool CallJSNative(JSContext* cx, Native native,
+@@ -498,7 +508,15 @@ MOZ_ALWAYS_INLINE bool CallJSNative(JSContext* cx, Native native,
    cx->check(args);
    MOZ_ASSERT(!args.callee().is<ProxyObject>());
  
@@ -4708,7 +4708,7 @@ index efe905b5..a0d6e9f9 100644
    bool ok = native(cx, args.length(), args.base());
    if (ok) {
      cx->check(args.rval());
-@@ -609,17 +627,37 @@ bool js::InternalCallOrConstruct(JSContext* cx, const CallArgs& args,
+@@ -613,17 +631,37 @@ bool js::InternalCallOrConstruct(JSContext* cx, const CallArgs& args,
    /* Run function until JSOp::RetRval, JSOp::Return or error. */
    InvokeState state(cx, args, construct);
  
@@ -4748,7 +4748,7 @@ index efe905b5..a0d6e9f9 100644
      return false;
    }
  
-@@ -1402,10 +1440,10 @@ static inline Value ComputeImplicitThis(JSObject* env) {
+@@ -1406,10 +1444,10 @@ static inline Value ComputeImplicitThis(JSObject* env) {
      return UndefinedValue();
    }
  
@@ -4762,7 +4762,7 @@ index efe905b5..a0d6e9f9 100644
    }
  
    // Debugger environments need special casing, as despite being
-@@ -1586,6 +1624,39 @@ static MOZ_ALWAYS_INLINE bool SetObjectElementOperation(
+@@ -1590,6 +1628,39 @@ static MOZ_ALWAYS_INLINE bool SetObjectElementOperation(
  
  void js::ReportInNotObjectError(JSContext* cx, HandleValue lref,
                                  HandleValue rref) {
@@ -4803,10 +4803,10 @@ index efe905b5..a0d6e9f9 100644
                                    HandleValue ref) -> UniqueChars {
      static const size_t MaxStringLength = 16;
 diff --git a/js/src/vm/JSContext.cpp b/js/src/vm/JSContext.cpp
-index 51562593..5ca6698e 100644
+index 17858eee..0c8faf36 100644
 --- a/js/src/vm/JSContext.cpp
 +++ b/js/src/vm/JSContext.cpp
-@@ -68,6 +68,7 @@
+@@ -69,6 +69,7 @@
  #include "vm/Compartment-inl.h"
  #include "vm/JSObject-inl.h"
  #include "vm/Stack-inl.h"
@@ -4814,7 +4814,7 @@ index 51562593..5ca6698e 100644
  
  using namespace js;
  
-@@ -622,6 +623,44 @@ void js::ReportIsNullOrUndefinedForPropertyAccess(JSContext* cx, HandleValue v,
+@@ -623,6 +624,44 @@ void js::ReportIsNullOrUndefinedForPropertyAccess(JSContext* cx, HandleValue v,
                                                    int vIndex, HandleId key) {
    MOZ_ASSERT(v.isNullOrUndefined());
  
@@ -4859,7 +4859,7 @@ index 51562593..5ca6698e 100644
    if (!JS::Prefs::property_error_message_fix()) {
      ReportIsNullOrUndefinedForPropertyAccess(cx, v, vIndex);
      return;
-@@ -666,6 +705,63 @@ bool js::ReportValueError(JSContext* cx, const unsigned errorNumber,
+@@ -667,6 +706,63 @@ bool js::ReportValueError(JSContext* cx, const unsigned errorNumber,
                            const char* arg1, const char* arg2) {
    MOZ_ASSERT(js_ErrorFormatString[errorNumber].argCount >= 1);
    MOZ_ASSERT(js_ErrorFormatString[errorNumber].argCount <= 3);
@@ -4924,7 +4924,7 @@ index 51562593..5ca6698e 100644
    if (!bytes) {
      return false;
 diff --git a/js/src/vm/JSContext.h b/js/src/vm/JSContext.h
-index 839c21e8..ad00a81c 100644
+index d88c131d..9438d134 100644
 --- a/js/src/vm/JSContext.h
 +++ b/js/src/vm/JSContext.h
 @@ -48,6 +48,9 @@ namespace js {
@@ -4937,7 +4937,7 @@ index 839c21e8..ad00a81c 100644
  class AutoRealm;
  struct PortableBaselineStack;
  
-@@ -495,6 +498,21 @@ struct JS_PUBLIC_API JSContext : public JS::RootingContext,
+@@ -496,6 +499,21 @@ struct JS_PUBLIC_API JSContext : public JS::RootingContext,
    //
    bool brittleMode = false;
  
@@ -4960,7 +4960,7 @@ index 839c21e8..ad00a81c 100644
     * Stack of debuggers that currently disallow debuggee execution.
     *
 diff --git a/js/src/vm/JSFunction.cpp b/js/src/vm/JSFunction.cpp
-index 7d264f09..598cdd7a 100644
+index f6b68f7b..8d0b64d8 100644
 --- a/js/src/vm/JSFunction.cpp
 +++ b/js/src/vm/JSFunction.cpp
 @@ -7,6 +7,8 @@
@@ -5070,7 +5070,7 @@ index 7d264f09..598cdd7a 100644
    if (id.isAtom(cx->names().prototype)) {
      if (!fun->needsPrototypeProperty()) {
        return true;
-@@ -906,6 +968,20 @@ JSString* js::FunctionToString(JSContext* cx, HandleFunction fun,
+@@ -909,6 +971,20 @@ JSString* js::FunctionToString(JSContext* cx, HandleFunction fun,
      if (!fun->baseScript()->appendSourceDataForToString(cx, out)) {
        return nullptr;
      }
@@ -5091,7 +5091,7 @@ index 7d264f09..598cdd7a 100644
    } else if (!isToSource) {
      // For the toString() output the source representation must match
      // NativeFunction when no source text is available.
-@@ -932,10 +1008,30 @@ JSString* js::FunctionToString(JSContext* cx, HandleFunction fun,
+@@ -935,10 +1011,30 @@ JSString* js::FunctionToString(JSContext* cx, HandleFunction fun,
                    : hasGetterOrSetterPrefix(name->twoByteChars(nogc)));
      };
  
@@ -5123,7 +5123,7 @@ index 7d264f09..598cdd7a 100644
      // We don't want to fully parse the function's name here because of
      // performance reasons, so only append the name if we're confident it
      // can be matched as the 'PropertyName' grammar production.
-@@ -1328,6 +1424,29 @@ js::GeneratorKind JSFunction::clonedSelfHostedGeneratorKind() const {
+@@ -1331,6 +1427,29 @@ js::GeneratorKind JSFunction::clonedSelfHostedGeneratorKind() const {
    return runtimeFromMainThread()->getSelfHostedFunctionGeneratorKind(name);
  }
  
@@ -5153,7 +5153,7 @@ index 7d264f09..598cdd7a 100644
  // ES2018 draft rev 2aea8f3e617b49df06414eb062ab44fad87661d3
  // 19.2.1.1.1 CreateDynamicFunction( constructor, newTarget, kind, args )
  static bool CreateDynamicFunction(JSContext* cx, const CallArgs& args,
-@@ -1408,8 +1527,7 @@ static bool CreateDynamicFunction(JSContext* cx, const CallArgs& args,
+@@ -1411,8 +1530,7 @@ static bool CreateDynamicFunction(JSContext* cx, const CallArgs& args,
        }
  
        // Steps 14.a-b, 14.d.i-ii.
@@ -5163,7 +5163,7 @@ index 7d264f09..598cdd7a 100644
          return false;
        }
  
-@@ -1449,8 +1567,8 @@ static bool CreateDynamicFunction(JSContext* cx, const CallArgs& args,
+@@ -1452,8 +1570,8 @@ static bool CreateDynamicFunction(JSContext* cx, const CallArgs& args,
    if (args.length() > 0) {
      // Steps 13, 14.e, 15.
      bodyArg = args[args.length() - 1];
@@ -5174,7 +5174,7 @@ index 7d264f09..598cdd7a 100644
        return false;
      }
    }
-@@ -1552,6 +1670,7 @@ static bool CreateDynamicFunction(JSContext* cx, const CallArgs& args,
+@@ -1555,6 +1673,7 @@ static bool CreateDynamicFunction(JSContext* cx, const CallArgs& args,
    }
  
    // Step 38.
@@ -5182,7 +5182,7 @@ index 7d264f09..598cdd7a 100644
    args.rval().setObject(*fun);
    return true;
  }
-@@ -1802,6 +1921,13 @@ JSFunction* js::NewFunctionWithProto(
+@@ -1805,6 +1924,13 @@ JSFunction* js::NewFunctionWithProto(
    }
    fun->initAtom(atom);
  
@@ -5196,7 +5196,7 @@ index 7d264f09..598cdd7a 100644
  #ifdef DEBUG
    fun->assertFunctionKindIntegrity();
  #endif
-@@ -2091,6 +2217,8 @@ JSFunction* js::DefineFunction(
+@@ -2094,6 +2220,8 @@ JSFunction* js::DefineFunction(
      return nullptr;
    }
  
@@ -5770,7 +5770,7 @@ index 6ba896d6..762ee104 100644
  
  template <typename CharT>
 diff --git a/js/src/vm/JSObject.cpp b/js/src/vm/JSObject.cpp
-index 02b61239..9fff2681 100644
+index 0bdc7b91..147a1adf 100644
 --- a/js/src/vm/JSObject.cpp
 +++ b/js/src/vm/JSObject.cpp
 @@ -7,6 +7,8 @@
@@ -5817,7 +5817,7 @@ index 02b61239..9fff2681 100644
        break;
      }
    }
-@@ -1876,13 +1888,14 @@ static bool DefineFunctionFromSpec(JSContext* cx, HandleObject obj,
+@@ -1880,13 +1892,14 @@ static bool DefineFunctionFromSpec(JSContext* cx, HandleObject obj,
      return true;
    }
  
@@ -5834,7 +5834,7 @@ index 02b61239..9fff2681 100644
  }
  
  bool js::DefineFunctions(JSContext* cx, HandleObject obj,
-@@ -1941,8 +1954,9 @@ static bool ReportCantConvert(JSContext* cx, unsigned errorNumber,
+@@ -1945,8 +1958,9 @@ static bool ReportCantConvert(JSContext* cx, unsigned errorNumber,
    return false;
  }
  
@@ -5846,7 +5846,7 @@ index 02b61239..9fff2681 100644
    MOZ_ASSERT(hint == JSTYPE_NUMBER || hint == JSTYPE_STRING ||
               hint == JSTYPE_UNDEFINED);
  
-@@ -2036,11 +2050,22 @@ bool JS::OrdinaryToPrimitive(JSContext* cx, HandleObject obj, JSType hint,
+@@ -2040,11 +2054,22 @@ bool JS::OrdinaryToPrimitive(JSContext* cx, HandleObject obj, JSType hint,
      }
    }
  
@@ -5871,7 +5871,7 @@ index 02b61239..9fff2681 100644
    // Step numbers refer to the first algorithm listed in ES6 draft rev 36
    // (2015 Mar 17) 7.1.1 ToPrimitive.
    MOZ_ASSERT(preferredType == JSTYPE_UNDEFINED ||
-@@ -2060,6 +2085,11 @@ bool js::ToPrimitiveSlow(JSContext* cx, JSType preferredType,
+@@ -2064,6 +2089,11 @@ bool js::ToPrimitiveSlow(JSContext* cx, JSType preferredType,
      // Step 6 of GetMethod. js::Call() below would do this check and throw a
      // TypeError anyway, but this produces a better error message.
      if (!IsCallable(method)) {
@@ -5883,7 +5883,7 @@ index 02b61239..9fff2681 100644
        return ReportCantConvert(cx, JSMSG_TOPRIMITIVE_NOT_CALLABLE, obj,
                                 preferredType);
      }
-@@ -2077,13 +2107,36 @@ bool js::ToPrimitiveSlow(JSContext* cx, JSType preferredType,
+@@ -2081,13 +2111,36 @@ bool js::ToPrimitiveSlow(JSContext* cx, JSType preferredType,
  
      // Steps 6.c-d.
      if (vp.isObject()) {
@@ -5922,91 +5922,40 @@ index 02b61239..9fff2681 100644
  
  /* ES6 draft rev 28 (2014 Oct 14) 7.1.14 */
 diff --git a/js/src/vm/JSScript.cpp b/js/src/vm/JSScript.cpp
-index 0e130ca6..86fb562b 100644
+index 646ab99c..278d7da2 100644
 --- a/js/src/vm/JSScript.cpp
 +++ b/js/src/vm/JSScript.cpp
-@@ -1316,6 +1316,71 @@ ScriptSource::PinnedUnits<Unit>::PinnedUnits(
- template class ScriptSource::PinnedUnits<Utf8Unit>;
- template class ScriptSource::PinnedUnits<char16_t>;
+@@ -1384,6 +1384,28 @@ template const Utf8Unit* ScriptSource::ExclusiveSourceData::uncompressedUnits<
+ template const char16_t* ScriptSource::ExclusiveSourceData::uncompressedUnits<
+     char16_t>(size_t begin, size_t len) const;
  
-+bool ScriptSource::utf16SourcePosition(JSContext* cx, uint32_t nativeOffset,
-+                                     uint32_t* utf16Offset) {
++bool ScriptSource::ExclusiveSourceData::utf16SourcePosition(
++    JSContext* cx, uint32_t nativeOffset, uint32_t* utf16Offset) const {
 +  MOZ_ASSERT(CurrentThreadCanAccessRuntime(cx->runtime()));
-+  if (!hasSourceText() || nativeOffset > length()) {
++  if (nativeOffset > length()) {
 +    return false;
 +  }
-+  if (hasSourceType<char16_t>()) {
++  if (!nativeOffset || hasSourceType<char16_t>()) {
 +    *utf16Offset = nativeOffset;
 +    return true;
 +  }
 +  MOZ_ASSERT(hasSourceType<Utf8Unit>());
-+
-+  uint32_t beginOffset = 0;
-+  uint32_t count = 0;
-+  auto checkpoint = std::upper_bound(
-+      utf16SourceCheckpoints_.begin(), utf16SourceCheckpoints_.end(),
-+      nativeOffset, [](uint32_t offset, const Utf16SourceCheckpoint& point) {
-+        return offset < point.byteOffset;
-+      });
-+  if (checkpoint != utf16SourceCheckpoints_.begin()) {
-+    --checkpoint;
-+    beginOffset = checkpoint->byteOffset;
-+    count = checkpoint->utf16Offset;
-+  }
-+  if (nativeOffset == beginOffset) {
-+    *utf16Offset = count;
-+    return true;
-+  }
-+
 +  UncompressedSourceCache::AutoHoldEntry holder;
-+  PinnedUnits<Utf8Unit> units(cx, this, holder, beginOffset,
-+                            nativeOffset - beginOffset);
-+  if (!units.get()) {
++  const Utf8Unit* start = units<Utf8Unit>(cx, holder, 0, nativeOffset);
++  if (!start) {
 +    return false;
 +  }
-+  const Utf8Unit* cursor = units.get();
-+  const Utf8Unit* end = cursor + (nativeOffset - beginOffset);
-+  bool extendIndex = utf16SourceCheckpoints_.empty() ||
-+                     nativeOffset > utf16SourceCheckpoints_.back().byteOffset;
-+  if (extendIndex) {
-+    static constexpr size_t CheckpointStride = 4096;
-+    while (size_t(end - cursor) > CheckpointStride) {
-+      const Utf8Unit* next = cursor + CheckpointStride;
-+      // Parser positions are code-point boundaries. Keep sparse checkpoints
-+      // on boundaries too, including a multibyte character across the stride.
-+      while (mozilla::IsTrailingUnit(*next)) {
-+        --next;
-+      }
-+      MOZ_ASSERT(next > cursor);
-+      count += uint32_t(unicode::CountUTF16CodeUnits(cursor, next));
-+      uint32_t byteOffset = beginOffset + uint32_t(next - units.get());
-+      if (!utf16SourceCheckpoints_.append(
-+              Utf16SourceCheckpoint{byteOffset, count})) {
-+        ReportOutOfMemory(cx);
-+        return false;
-+      }
-+      cursor = next;
-+    }
-+  }
-+  count += uint32_t(unicode::CountUTF16CodeUnits(cursor, end));
-+  MOZ_ASSERT(count <= nativeOffset);
-+  *utf16Offset = count;
++  // Source buffers may be shared across readers. Cache only the resulting
++  // position on the calling script, never mutable state on a shared buffer.
++  *utf16Offset = uint32_t(unicode::CountUTF16CodeUnits(start, start + nativeOffset));
 +  return true;
 +}
 +
- template <typename Unit>
- ScriptSource::PinnedUnitsIfUncompressed<Unit>::PinnedUnitsIfUncompressed(
-     ScriptSource* source, size_t begin, size_t len)
-@@ -1944,6 +2009,7 @@ bool js::SynchronouslyCompressSource(JSContext* cx,
- void ScriptSource::addSizeOfIncludingThis(mozilla::MallocSizeOf mallocSizeOf,
-                                           JS::ScriptSourceInfo* info) const {
-   info->misc += mallocSizeOf(this);
-+  info->misc += utf16SourceCheckpoints_.sizeOfExcludingThis(mallocSizeOf);
-   info->numScripts++;
- }
- 
+ JSLinearString* ScriptSource::ExclusiveSourceData::substring(
+     JSContext* cx, size_t start, size_t stop) const {
+   MOZ_ASSERT(start <= stop);
 diff --git a/js/src/vm/JSScript.h b/js/src/vm/JSScript.h
-index f68a4287..6d3a86a8 100644
+index 9e0a45ef..8bb6d3b1 100644
 --- a/js/src/vm/JSScript.h
 +++ b/js/src/vm/JSScript.h
 @@ -17,6 +17,7 @@
@@ -6017,38 +5966,18 @@ index f68a4287..6d3a86a8 100644
  
  #include <type_traits>  // std::is_same
  #include <utility>      // std::move
-@@ -554,6 +555,17 @@ class ScriptSource {
-   // Source data (as a mozilla::Variant).
-   SourceType data = SourceType(Missing());
+@@ -836,6 +837,10 @@ class ScriptSource {
+     template <typename Unit>
+     const Unit* uncompressedUnits(size_t begin, size_t len) const;
  
-+  // Sparse coordinates in the actual immutable source text. Functions from
-+  // one UTF-8 source share these scalar checkpoints instead of each scanning
-+  // the whole prefix to recover a UTF-16 position. No source-buffer or GC
-+  // pointer is retained, and source compression does not change coordinates.
-+  struct Utf16SourceCheckpoint {
-+    uint32_t byteOffset;
-+    uint32_t utf16Offset;
-+  };
-+  mozilla::Vector<Utf16SourceCheckpoint, 0, SystemAllocPolicy>
-+      utf16SourceCheckpoints_;
++    // Callers must keep their DataReader alive for the entire conversion.
++    [[nodiscard]] bool utf16SourcePosition(JSContext* cx, uint32_t nativeOffset,
++                                           uint32_t* utf16Offset) const;
 +
-   // If the GC calls triggerConvertToCompressedSource with PinnedUnits present,
-   // the last PinnedUnits instance will install the compressed chars upon
-   // destruction.
-@@ -913,6 +925,12 @@ class ScriptSource {
-     return data.match(UncompressedLengthMatcher());
-   }
- 
-+  // Convert a parser source coordinate without changing the source encoding
-+  // or invoking author code. Failed recovery/allocation leaves valid partial
-+  // checkpoints available for a later retry, not a permanently missing value.
-+  [[nodiscard]] bool utf16SourcePosition(JSContext* cx, uint32_t nativeOffset,
-+                                        uint32_t* utf16Offset);
-+
-   JSLinearString* substring(JSContext* cx, size_t start, size_t stop);
-   JSLinearString* substringDontDeflate(JSContext* cx, size_t start,
-                                        size_t stop);
-@@ -1593,6 +1611,13 @@ class BaseScript : public gc::TenuredCellWithNonGCPointer<uint8_t> {
+     JSLinearString* substring(JSContext* cx, size_t start, size_t stop) const;
+     JSLinearString* substringDontDeflate(JSContext* cx, size_t start,
+                                          size_t stop) const;
+@@ -1788,6 +1793,13 @@ class BaseScript : public gc::TenuredCellWithNonGCPointer<uint8_t> {
    // cloning since they are based on runtime state.
    MutableScriptFlags mutableFlags_ = {};
  
@@ -6062,7 +5991,7 @@ index f68a4287..6d3a86a8 100644
    // Variable-length data owned by this script. This stores one of:
    //    - GC pointers that bytecode references.
    //    - Inner-functions and bindings generated by syntax parse.
-@@ -1650,6 +1675,18 @@ class BaseScript : public gc::TenuredCellWithNonGCPointer<uint8_t> {
+@@ -1845,6 +1857,18 @@ class BaseScript : public gc::TenuredCellWithNonGCPointer<uint8_t> {
    }
  
    uint32_t sourceStart() const { return extent_.sourceStart; }
@@ -6082,7 +6011,7 @@ index f68a4287..6d3a86a8 100644
    uint32_t sourceLength() const {
      return extent_.sourceEnd - extent_.sourceStart;
 diff --git a/js/src/vm/Modules.cpp b/js/src/vm/Modules.cpp
-index c80bbc36..94cc32a9 100644
+index dcaa7b1e..1e5f3567 100644
 --- a/js/src/vm/Modules.cpp
 +++ b/js/src/vm/Modules.cpp
 @@ -339,6 +339,12 @@ JS_PUBLIC_API JSObject* JS::CompileJsonModule(
@@ -6715,10 +6644,10 @@ index 00000000..b1ff823f
 +#endif  // vm_NativeBuiltinOrder_h
 diff --git a/js/src/vm/NativeCallSite.cpp b/js/src/vm/NativeCallSite.cpp
 new file mode 100644
-index 00000000..a88a0edc
+index 00000000..55779ede
 --- /dev/null
 +++ b/js/src/vm/NativeCallSite.cpp
-@@ -0,0 +1,890 @@
+@@ -0,0 +1,892 @@
 +/* This Source Code Form is subject to the terms of the Mozilla Public
 + * License, v. 2.0. If a copy of the MPL was not distributed with this
 + * file, You can obtain one at http://mozilla.org/MPL/2.0/. */
@@ -7056,17 +6985,18 @@ index 00000000..a88a0edc
 +  JSFunction& fun = callee->as<JSFunction>();
 +  // Standalone functions count default parameters from the parameter list.
 +  // In nested functions the first-line column already includes the prelude.
-+  if (!fun.hasBaseScript() || fun.baseScript()->scriptSource() != source ||
++  ScriptSource::DataReader reader(source);
++  if (!reader.hasSourceText() || !fun.hasBaseScript() ||
++      fun.baseScript()->scriptSource() != source ||
 +      fun.baseScript()->toStringStart() != 0 ||
-+      !source->hasSourceType<char16_t>()) {
++      !reader->hasSourceType<char16_t>()) {
 +    return true;
 +  }
 +  UncompressedSourceCache::AutoHoldEntry holder;
-+  ScriptSource::PinnedUnits<char16_t> units(cx, source, holder, 0,
-+                                           source->length());
-+  if (!units.get()) return false;
-+  for (size_t i = 0; i < source->length(); i++) {
-+    if (units.asChars()[i] == '(') {
++  const char16_t* units = reader->units<char16_t>(cx, holder, 0, reader->length());
++  if (!units) return false;
++  for (size_t i = 0; i < reader->length(); i++) {
++    if (units[i] == '(') {
 +      *column += uint32_t(i);
 +      break;
 +    }
@@ -7090,14 +7020,15 @@ index 00000000..a88a0edc
 +}
 +
 +template <typename Unit>
-+bool ReadSourceField(JSContext* cx, ScriptSource* source, Method field,
++bool ReadSourceField(JSContext* cx, ScriptSource* source,
++                     const ScriptSource::DataReader& reader, Method field,
 +                     uint32_t line, uint32_t column, uint32_t functionStart,
 +                     MutableHandleValue out) {
 +  const bool enclosing = field == Method::EnclosingLine ||
 +                         field == Method::EnclosingColumn;
 +  const uint32_t prefix = IsDynamicScript(source) ? 1 : 0;
-+  size_t length = enclosing ? functionStart : source->length();
-+  MOZ_ASSERT(length <= source->length());
++  size_t length = enclosing ? functionStart : reader->length();
++  MOZ_ASSERT(length <= reader->length());
 +  uint32_t current = source->startLine();
 +  uint32_t initialColumn = source->startColumn().oneOriginValue();
 +  if (enclosing && !length) {
@@ -7109,9 +7040,8 @@ index 00000000..a88a0edc
 +  uint32_t lineStart = 0;
 +  {
 +    UncompressedSourceCache::AutoHoldEntry holder;
-+    ScriptSource::PinnedUnits<Unit> units(cx, source, holder, 0, length);
-+    if (!units.get()) return false;
-+    const auto* text = units.asChars();
++    const auto* text = reader->unitsChars<Unit>(cx, holder, 0, length);
++    if (!text) return false;
 +    if (field == Method::ScriptHash) {
 +      uint8_t digest[32];
 +      mozjs_callsite_script_hash(text, length, sizeof(Unit) == 2, prefix != 0,
@@ -7146,10 +7076,10 @@ index 00000000..a88a0edc
 +    return true;
 +  }
 +  uint32_t start;
-+  if (!source->utf16SourcePosition(cx, lineStart, &start)) return false;
++  if (!reader->utf16SourcePosition(cx, lineStart, &start)) return false;
 +  if (field == Method::EnclosingColumn) {
 +    uint32_t offset;
-+    if (!source->utf16SourcePosition(cx, functionStart, &offset)) return false;
++    if (!reader->utf16SourcePosition(cx, functionStart, &offset)) return false;
 +    out.setNumber(double(offset - start) + initialColumn +
 +                  (lineStart ? 0 : prefix));
 +  } else if (current == line && column >= initialColumn) {
@@ -7171,7 +7101,8 @@ index 00000000..a88a0edc
 +  if (!actual || !actual->is<ScriptSourceObject>()) return true;
 +  JSAutoRealm ar(cx, actual);
 +  ScriptSource* source = actual->as<ScriptSourceObject>().source();
-+  if (!source->hasSourceText()) return true;
++  ScriptSource::DataReader reader(source);
++  if (!reader.hasSourceText()) return true;
 +  uint32_t functionStart = 0;
 +  if (function && (field == Method::EnclosingLine ||
 +                   field == Method::EnclosingColumn)) {
@@ -7182,7 +7113,7 @@ index 00000000..a88a0edc
 +      return true;
 +    }
 +    functionStart = fun.baseScript()->toStringStart();
-+    if (functionStart > source->length()) return true;
++    if (functionStart > reader->length()) return true;
 +  }
 +  uint32_t line = frame->getLine();
 +  uint32_t column = frame->getColumn().toLimitedColumnNumber().oneOriginValue();
@@ -7200,11 +7131,11 @@ index 00000000..a88a0edc
 +    }
 +    return true;
 +  }
-+  if (source->hasSourceType<char16_t>()) {
-+    return ReadSourceField<char16_t>(cx, source, field, line, column,
++  if (reader->hasSourceType<char16_t>()) {
++    return ReadSourceField<char16_t>(cx, source, reader, field, line, column,
 +                                    functionStart, out);
 +  }
-+  return ReadSourceField<mozilla::Utf8Unit>(cx, source, field, line, column,
++  return ReadSourceField<mozilla::Utf8Unit>(cx, source, reader, field, line, column,
 +                                           functionStart, out);
 +}
 +
@@ -8885,10 +8816,10 @@ index 00000000..f500fdae
 +}  // namespace js
 +#endif
 diff --git a/js/src/vm/NativeObject.cpp b/js/src/vm/NativeObject.cpp
-index f95e9f4a..5757a077 100644
+index 64115a88..6759812e 100644
 --- a/js/src/vm/NativeObject.cpp
 +++ b/js/src/vm/NativeObject.cpp
-@@ -19,6 +19,8 @@
+@@ -20,6 +20,8 @@
  #include "vm/GetterSetter.h"        // js::GetterSetter
  #include "vm/Interpreter.h"         // js::CallGetter, js::CallSetter
  #include "vm/JSONPrinter.h"         // js::JSONPrinter
@@ -8897,7 +8828,7 @@ index f95e9f4a..5757a077 100644
  #include "vm/PlainObject.h"         // js::PlainObject
  #include "vm/TypedArrayObject.h"
  #include "vm/Watchtower.h"
-@@ -1726,6 +1728,9 @@ bool js::NativeDefineProperty(JSContext* cx, Handle<NativeObject*> obj,
+@@ -1720,6 +1722,9 @@ bool js::NativeDefineProperty(JSContext* cx, Handle<NativeObject*> obj,
      if (!AddOrChangeProperty<IsAddOrChange::Add>(cx, obj, id, desc)) {
        return false;
      }
@@ -8907,7 +8838,7 @@ index f95e9f4a..5757a077 100644
      return result.succeed();
    }
  
-@@ -1740,6 +1745,14 @@ bool js::NativeDefineProperty(JSContext* cx, Handle<NativeObject*> obj,
+@@ -1734,6 +1739,14 @@ bool js::NativeDefineProperty(JSContext* cx, Handle<NativeObject*> obj,
      return false;
    }
    if (redundant) {
@@ -8922,7 +8853,7 @@ index f95e9f4a..5757a077 100644
      return result.succeed();
    }
  
-@@ -1878,6 +1891,9 @@ bool js::NativeDefineProperty(JSContext* cx, Handle<NativeObject*> obj,
+@@ -1872,6 +1885,9 @@ bool js::NativeDefineProperty(JSContext* cx, Handle<NativeObject*> obj,
    if (!AddOrChangeProperty<IsAddOrChange::Change>(cx, obj, id, desc, &prop)) {
      return false;
    }
@@ -8932,7 +8863,7 @@ index f95e9f4a..5757a077 100644
  
    // Step 7.
    return result.succeed();
-@@ -2873,7 +2889,7 @@ static bool CallJSDeletePropertyOp(JSContext* cx, JSDeletePropertyOp op,
+@@ -2867,7 +2883,7 @@ static bool CallJSDeletePropertyOp(JSContext* cx, JSDeletePropertyOp op,
   *
   * ES2025 draft rev ac21460fedf4b926520b06c9820bdbebad596a8b
   */
@@ -8941,7 +8872,7 @@ index f95e9f4a..5757a077 100644
                                HandleId id, ObjectOpResult& result) {
    // Step 1.
    PropertyResult prop;
-@@ -2919,6 +2935,14 @@ bool js::NativeDeleteProperty(JSContext* cx, Handle<NativeObject*> obj,
+@@ -2913,6 +2929,14 @@ bool js::NativeDeleteProperty(JSContext* cx, Handle<NativeObject*> obj,
    return SuppressDeletedProperty(cx, obj, id);
  }
  
@@ -9358,7 +9289,7 @@ index f5b41efc..bcb6b71b 100644
  
  }  // namespace js
 diff --git a/js/src/vm/SavedStacks.cpp b/js/src/vm/SavedStacks.cpp
-index 5b6573b2..38ae88a2 100644
+index 605b2fd7..6e4be3d0 100644
 --- a/js/src/vm/SavedStacks.cpp
 +++ b/js/src/vm/SavedStacks.cpp
 @@ -29,6 +29,11 @@
@@ -9752,7 +9683,7 @@ index 554c9309..dad57ea8 100644
        JSContext* cx, JS::ubi::StackFrame& ubiFrame,
        MutableHandleObject outSavedFrameStack);
 diff --git a/js/src/vm/Scope.cpp b/js/src/vm/Scope.cpp
-index f1245522..4bb300d9 100644
+index f1bc9935..dca87658 100644
 --- a/js/src/vm/Scope.cpp
 +++ b/js/src/vm/Scope.cpp
 @@ -111,6 +111,9 @@ static bool AddToEnvironmentMap(JSContext* cx, const JSClass* clasp,
@@ -9921,7 +9852,7 @@ index 0fd3b857..6eae40d2 100644
      "ObjectFuse.cpp",
      "ObjectWithStashedPointer.cpp",
 diff --git a/js/src/wasm/WasmInstance.cpp b/js/src/wasm/WasmInstance.cpp
-index 8c6ff58e..53a71090 100644
+index 3785a725..10a834a0 100644
 --- a/js/src/wasm/WasmInstance.cpp
 +++ b/js/src/wasm/WasmInstance.cpp
 @@ -33,6 +33,7 @@
@@ -9929,10 +9860,10 @@ index 8c6ff58e..53a71090 100644
  #include "js/friend/ErrorMessages.h"  // js::GetErrorMessage, JSMSG_*
  #include "js/Stack.h"                 // JS::NativeStackLimitMin
 +#include "js/Wrapper.h"               // js::IsCrossCompartmentWrapper
+ #include "util/Denormals.h"
  #include "util/StringBuilder.h"
  #include "util/Text.h"
- #include "util/Unicode.h"
-@@ -346,7 +347,10 @@ bool Instance::callImport(JSContext* cx, uint32_t funcImportIndex,
+@@ -348,7 +349,10 @@ bool Instance::callImport(JSContext* cx, uint32_t funcImportIndex,
    }
  
    Rooted<JSObject*> importCallable(cx, instanceFuncImport.callable);
@@ -9944,7 +9875,7 @@ index 8c6ff58e..53a71090 100644
  
    RootedValue fval(cx, ObjectValue(*importCallable));
    RootedValue rval(cx);
-@@ -2710,7 +2714,9 @@ bool Instance::init(JSContext* cx, const JSObjectVector& funcImports,
+@@ -2735,7 +2739,9 @@ bool Instance::init(JSContext* cx, const JSObjectVector& funcImports,
        import.isFunctionCallBind = true;
      } else {
        import.instance = this;
@@ -9956,7 +9887,7 @@ index 8c6ff58e..53a71090 100644
      }
    }
 diff --git a/js/src/wasm/WasmJS.cpp b/js/src/wasm/WasmJS.cpp
-index 15aba5fe..fe03b2c2 100644
+index ccd9cf46..e10b46ac 100644
 --- a/js/src/wasm/WasmJS.cpp
 +++ b/js/src/wasm/WasmJS.cpp
 @@ -17,8 +17,10 @@
@@ -10287,7 +10218,7 @@ index 15aba5fe..fe03b2c2 100644
      return RejectWithPendingException(cx, promise, callArgs);
    }
  
-@@ -5857,7 +5972,7 @@ static bool WebAssembly_instantiateStreaming(JSContext* cx, unsigned argc,
+@@ -5878,7 +5993,7 @@ static bool WebAssembly_instantiateStreaming(JSContext* cx, unsigned argc,
    Rooted<JSObject*> importObj(cx);
    Rooted<Value> featureOptions(cx);
    if (!GetInstantiateArgs(cx, callArgs, &firstArg, &importObj,
@@ -15831,10 +15762,10 @@ index 00000000..42f73605
 +}
 \ No newline at end of file
 diff --git a/modules/libpref/init/StaticPrefList.yaml b/modules/libpref/init/StaticPrefList.yaml
-index 3d33f991..70407673 100644
+index 3ec244a8..c1c0d8e4 100644
 --- a/modules/libpref/init/StaticPrefList.yaml
 +++ b/modules/libpref/init/StaticPrefList.yaml
-@@ -9476,6 +9476,13 @@
+@@ -9498,6 +9498,13 @@
    mirror: always
    set_spidermonkey_pref: startup
  

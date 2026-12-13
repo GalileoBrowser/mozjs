@@ -90,7 +90,7 @@
 #include "vm/GlobalObject.h"          // for GlobalObject
 #include "vm/Interpreter.h"           // for Call, ReportIsNotFunction
 #include "vm/Iteration.h"             // for CreateIterResultObject
-#include "vm/JSAtomUtils.h"  // for Atomize, AtomizeUTF8Chars, AtomIsMarked, AtomToId, ClassName
+#include "vm/JSAtomUtils.h"  // for Atomize, AtomizeUTF8Chars, ZoneHasRef, AtomToId, ClassName
 #include "vm/JSContext.h"         // for JSContext
 #include "vm/JSFunction.h"        // for JSFunction
 #include "vm/JSObject.h"          // for JSObject, RequireObject,
@@ -198,7 +198,7 @@ ArrayObject* js::GetFunctionParameterNamesArray(JSContext* cx,
       if (JSAtom* atom = fi.name()) {
         // Skip any internal, non-identifier names, like for example ".args".
         if (IsIdentifier(atom)) {
-          cx->markAtom(atom);
+          cx->recordRef(atom);
           names[i].setString(atom);
         }
       }
@@ -2371,7 +2371,7 @@ bool Debugger::fireNativeCall(JSContext* cx, const CallArgs& args,
       reasonAtom = cx->names().set;
       break;
   }
-  MOZ_ASSERT(AtomIsMarked(cx->zone(), reasonAtom));
+  MOZ_ASSERT(ZoneHasRef(cx->zone(), reasonAtom));
 
   RootedValue reasonval(cx, StringValue(reasonAtom));
 
@@ -2585,6 +2585,7 @@ static bool ContStackChainHasAddress(wasm::ContStack* resumeBase,
 /* static */
 void DebugAPI::onLeaveWasmCont(JSContext* cx, wasm::ContStack* resumeBase) {
   JS::GCContext* gcx = cx->gcContext();
+  size_t terminatedFrames = 0;
   JSRuntime* rt = cx->runtime();
   for (Debugger* dbg = rt->debuggerList().getFirst(); dbg;
        dbg = dbg->getNext()) {
@@ -2604,7 +2605,30 @@ void DebugAPI::onLeaveWasmCont(JSContext* cx, wasm::ContStack* resumeBase) {
         continue;
       }
       Debugger::terminateDebuggerFrame(gcx, dbg, frameObj, fp, &iter, nullptr);
+      terminatedFrames++;
     }
+  }
+
+  // Also purge the liveEnvs/missingEnvs entries holding frame pointers into
+  // the stacks being freed: a discarded continuation never unwinds, so
+  // DebugEnvironments::onPopWasm never runs for its DebugFrames.
+  //
+  // onDiscardWasmCont cannot reuse onPopWasm's lookup into missingEnvs:
+  // we run from ContObject::finalize, and that lookup needs three barriered
+  // reads of possibly-dying cells: Instance::object(), the
+  // WeakHeapPtr<WasmFunctionScope*> in the instance's function scope map, and
+  // the WeakHeapPtr<DebugEnvironmentProxy*> value of the entry. It scans both
+  // maps by raw frame address instead.
+  //
+  // Such entries are only created through DebuggerFrame, so a frame with one
+  // was in dbg->frames and got terminated above. Unless the dying-instance
+  // pass in DebugAPI::sweepAll terminated it first, in which case traceWeak
+  // dropped the entry too (an entry keeps its WasmInstanceObject alive through
+  // WasmInstanceScope). Nothing terminated means nothing to purge.
+  if (terminatedFrames > 0) {
+    DebugEnvironments::onDiscardWasmCont(rt, [&](uintptr_t addr) {
+      return ContStackChainHasAddress(resumeBase, addr);
+    });
   }
 }
 #endif  // ENABLE_WASM_JSPI
@@ -3110,9 +3134,18 @@ void Debugger::slowPathPromiseHook(JSContext* cx, Hook hook,
 }
 
 /* static */
-void DebugAPI::slowPathOnNewPromise(JSContext* cx,
+bool DebugAPI::slowPathOnNewPromise(JSContext* cx,
                                     Handle<PromiseObject*> promise) {
+  auto prevState = promise->state();
+
   Debugger::slowPathPromiseHook(cx, Debugger::OnNewPromise, promise);
+
+  if (promise->state() != prevState) {
+    JS_ReportErrorASCII(cx, "Debugger hook violates the promise invariant");
+    return false;
+  }
+
+  return true;
 }
 
 /* static */
@@ -6582,16 +6615,17 @@ bool Debugger::CallData::findSourceURLs() {
   for (auto iter = dbg->allDebuggees(); !iter.done(); iter.next()) {
     RootedObject holder(cx, iter.get()->getSourceURLsHolder());
     if (holder) {
+      RootedValue v(cx);
       for (size_t i = 0; i < holder->as<ArrayObject>().length(); i++) {
-        Value v = holder->as<ArrayObject>().getDenseElement(i);
+        v = holder->as<ArrayObject>().getDenseElement(i);
 
         // The value is an atom and doesn't need wrapping, but the holder may be
         // in another zone and the atom must be marked when we create a
         // reference in this zone.
         MOZ_ASSERT(v.isString() && v.toString()->isAtom());
-        cx->markAtomValue(v);
 
-        if (!NewbornArrayPush(cx, result, v)) {
+        if (!cx->wrapOrRecordRefToValue(&v) ||
+            !NewbornArrayPush(cx, result, v)) {
           return false;
         }
       }

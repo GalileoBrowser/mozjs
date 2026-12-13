@@ -69,7 +69,7 @@ fn real_promise_reactions_indexes_and_saved_frames() {
               })().catch(e=>{globalThis.promiseSuiteFailure=String(e);globalThis.promiseSuiteDone=false});"#;
             let compile = CompileOptionsWrapper::new(cx, c"native-promise-stack.js".to_owned(), 0);
             if evaluate_script(cx, global.handle(), script, result.handle_mut(), compile).is_err() {
-                let info = mozjs::rust::error_info_from_exception_stack_safe(cx, result.handle_mut());
+                let info = mozjs::rust::error_info_from_exception_stack(cx, result.handle_mut());
                 panic!("native promise suite evaluation tier {tier}: {}", info.map(|e| e.message).unwrap_or_default());
             }
             mozjs::jsapi::js::RunJobs(cx.raw_cx());

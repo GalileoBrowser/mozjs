@@ -76,7 +76,7 @@ fn revoked_proxy_diagnostics_follow_native_realm_policy() {
                     .is_err()
                 {
                     let info =
-                        mozjs::rust::error_info_from_exception_stack_safe(cx, result.handle_mut());
+                        mozjs::rust::error_info_from_exception_stack(cx, result.handle_mut());
                     panic!(
                         "native proxy realm {realm_index}, policy {family}, tier {tier}: {}",
                         info.map(|error| error.message).unwrap_or_default()

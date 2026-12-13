@@ -335,17 +335,18 @@ bool AdjustDynamicColumn(JSContext* cx, ScriptSource* source,
   JSFunction& fun = callee->as<JSFunction>();
   // Standalone functions count default parameters from the parameter list.
   // In nested functions the first-line column already includes the prelude.
-  if (!fun.hasBaseScript() || fun.baseScript()->scriptSource() != source ||
+  ScriptSource::DataReader reader(source);
+  if (!reader.hasSourceText() || !fun.hasBaseScript() ||
+      fun.baseScript()->scriptSource() != source ||
       fun.baseScript()->toStringStart() != 0 ||
-      !source->hasSourceType<char16_t>()) {
+      !reader->hasSourceType<char16_t>()) {
     return true;
   }
   UncompressedSourceCache::AutoHoldEntry holder;
-  ScriptSource::PinnedUnits<char16_t> units(cx, source, holder, 0,
-                                           source->length());
-  if (!units.get()) return false;
-  for (size_t i = 0; i < source->length(); i++) {
-    if (units.asChars()[i] == '(') {
+  const char16_t* units = reader->units<char16_t>(cx, holder, 0, reader->length());
+  if (!units) return false;
+  for (size_t i = 0; i < reader->length(); i++) {
+    if (units[i] == '(') {
       *column += uint32_t(i);
       break;
     }
@@ -369,14 +370,15 @@ size_t CallSiteLineBreak(const CharT* text, size_t length) {
 }
 
 template <typename Unit>
-bool ReadSourceField(JSContext* cx, ScriptSource* source, Method field,
+bool ReadSourceField(JSContext* cx, ScriptSource* source,
+                     const ScriptSource::DataReader& reader, Method field,
                      uint32_t line, uint32_t column, uint32_t functionStart,
                      MutableHandleValue out) {
   const bool enclosing = field == Method::EnclosingLine ||
                          field == Method::EnclosingColumn;
   const uint32_t prefix = IsDynamicScript(source) ? 1 : 0;
-  size_t length = enclosing ? functionStart : source->length();
-  MOZ_ASSERT(length <= source->length());
+  size_t length = enclosing ? functionStart : reader->length();
+  MOZ_ASSERT(length <= reader->length());
   uint32_t current = source->startLine();
   uint32_t initialColumn = source->startColumn().oneOriginValue();
   if (enclosing && !length) {
@@ -388,9 +390,8 @@ bool ReadSourceField(JSContext* cx, ScriptSource* source, Method field,
   uint32_t lineStart = 0;
   {
     UncompressedSourceCache::AutoHoldEntry holder;
-    ScriptSource::PinnedUnits<Unit> units(cx, source, holder, 0, length);
-    if (!units.get()) return false;
-    const auto* text = units.asChars();
+    const auto* text = reader->unitsChars<Unit>(cx, holder, 0, length);
+    if (!text) return false;
     if (field == Method::ScriptHash) {
       uint8_t digest[32];
       mozjs_callsite_script_hash(text, length, sizeof(Unit) == 2, prefix != 0,
@@ -425,10 +426,10 @@ bool ReadSourceField(JSContext* cx, ScriptSource* source, Method field,
     return true;
   }
   uint32_t start;
-  if (!source->utf16SourcePosition(cx, lineStart, &start)) return false;
+  if (!reader->utf16SourcePosition(cx, lineStart, &start)) return false;
   if (field == Method::EnclosingColumn) {
     uint32_t offset;
-    if (!source->utf16SourcePosition(cx, functionStart, &offset)) return false;
+    if (!reader->utf16SourcePosition(cx, functionStart, &offset)) return false;
     out.setNumber(double(offset - start) + initialColumn +
                   (lineStart ? 0 : prefix));
   } else if (current == line && column >= initialColumn) {
@@ -450,7 +451,8 @@ bool ReadCallSiteSource(JSContext* cx, HandleObject sourceObject,
   if (!actual || !actual->is<ScriptSourceObject>()) return true;
   JSAutoRealm ar(cx, actual);
   ScriptSource* source = actual->as<ScriptSourceObject>().source();
-  if (!source->hasSourceText()) return true;
+  ScriptSource::DataReader reader(source);
+  if (!reader.hasSourceText()) return true;
   uint32_t functionStart = 0;
   if (function && (field == Method::EnclosingLine ||
                    field == Method::EnclosingColumn)) {
@@ -461,7 +463,7 @@ bool ReadCallSiteSource(JSContext* cx, HandleObject sourceObject,
       return true;
     }
     functionStart = fun.baseScript()->toStringStart();
-    if (functionStart > source->length()) return true;
+    if (functionStart > reader->length()) return true;
   }
   uint32_t line = frame->getLine();
   uint32_t column = frame->getColumn().toLimitedColumnNumber().oneOriginValue();
@@ -479,11 +481,11 @@ bool ReadCallSiteSource(JSContext* cx, HandleObject sourceObject,
     }
     return true;
   }
-  if (source->hasSourceType<char16_t>()) {
-    return ReadSourceField<char16_t>(cx, source, field, line, column,
+  if (reader->hasSourceType<char16_t>()) {
+    return ReadSourceField<char16_t>(cx, source, reader, field, line, column,
                                     functionStart, out);
   }
-  return ReadSourceField<mozilla::Utf8Unit>(cx, source, field, line, column,
+  return ReadSourceField<mozilla::Utf8Unit>(cx, source, reader, field, line, column,
                                            functionStart, out);
 }
 

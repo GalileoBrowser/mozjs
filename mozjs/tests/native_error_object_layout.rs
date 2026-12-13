@@ -150,13 +150,17 @@ fn native_error_layout_preserves_real_diagnostics_and_realm_policy() {
             assert!(result.is_object());
             rooted!(&in(cx) let diagnostic = result.to_object());
             JS_GC(cx, GCReason::API);
-            let report = JS_ErrorFromException(cx, diagnostic.handle().into());
-            assert!(!report.is_null());
-            assert!((*report)._base.lineno > 0 && (*report)._base.lineno < 999999);
-            assert_eq!(
-                CStr::from_ptr((*report)._base.filename.data_).to_bytes(),
-                b"native-error-object-layout.js"
-            );
+            let (line, filename) = mozjs::rust::borrowed_error_report(cx, |cx, report| {
+                if !JS_ErrorFromException(cx, diagnostic.handle().into(), report) {
+                    return None;
+                }
+                let location = &(*report.report_)._base;
+                let name = CStr::from_ptr(location.filename.data_).to_bytes().to_vec();
+                Some((location.lineno, name))
+            })
+            .expect("native error report");
+            assert!(line > 0 && line < 999999);
+            assert_eq!(filename, b"native-error-object-layout.js");
             let followup = r#"(() => {
                 const values = globalThis.retainedLayoutObjects;
                 if (!values.length || !values.every(x => typeof x === 'object')) return false;

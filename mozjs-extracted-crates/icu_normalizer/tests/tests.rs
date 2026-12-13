@@ -1793,6 +1793,22 @@ fn test_is_normalized() {
 }
 
 #[test]
+fn malformed_input_is_replaced_only_for_the_normalization_check() {
+    let nfc = ComposingNormalizerBorrowed::new_nfc();
+    let bytes = b"a\xFFb";
+    assert!(nfc.is_normalized_utf8(bytes));
+    assert_eq!(nfc.split_normalized_utf8(bytes), ("a", &bytes[1..]));
+    assert_eq!(nfc.normalize_utf8(bytes), "a\u{FFFD}b");
+    assert!(!nfc.is_normalized_utf8(b"a\xFFe\xCC\x81"));
+
+    let units = &[0x61, 0xD800, 0x62];
+    assert!(nfc.is_normalized_utf16(units));
+    assert_eq!(nfc.split_normalized_utf16(units), (&units[..1], &units[1..]));
+    assert_eq!(nfc.normalize_utf16(units).as_ref(), &[0x61, 0xFFFD, 0x62]);
+    assert!(!nfc.is_normalized_utf16(&[0x61, 0xD800, 0x65, 0x301]));
+}
+
+#[test]
 fn test_is_normalized_up_to() {
     let nfd = DecomposingNormalizerBorrowed::new_nfd();
     let nfkd = DecomposingNormalizerBorrowed::new_nfkd();

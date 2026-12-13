@@ -2188,7 +2188,7 @@ macro_rules! normalizer_methods {
         /// ✨ *Enabled with the `utf16_iter` Cargo feature.*
         #[cfg(feature = "utf16_iter")]
         fn is_normalized_utf16_up_to(&self, text: &[u16]) -> usize {
-            let mut sink = IsNormalizedSinkUtf16::new(text);
+            let mut sink = IsNormalizedSinkUtf16::<false>::new(text);
             let _ = self.normalize_utf16_to(text, &mut sink);
             text.len() - sink.remaining_len()
         }
@@ -2200,7 +2200,10 @@ macro_rules! normalizer_methods {
         /// ✨ *Enabled with the `utf16_iter` Cargo feature.*
         #[cfg(feature = "utf16_iter")]
         pub fn is_normalized_utf16(&self, text: &[u16]) -> bool {
-            self.is_normalized_utf16_up_to(text) == text.len()
+            // Compare after replacing malformed input. The prefix API must
+            // still stop at the first error so it can return a valid slice.
+            let mut sink = IsNormalizedSinkUtf16::<true>::new(text);
+            self.normalize_utf16_to(text, &mut sink).is_ok() && sink.remaining_len() == 0
         }
 
         /// Normalize a slice of potentially-invalid UTF-8 into a `Cow<'a, str>`.
@@ -2245,7 +2248,7 @@ macro_rules! normalizer_methods {
         /// ✨ *Enabled with the `utf8_iter` Cargo feature.*
         #[cfg(feature = "utf8_iter")]
         fn is_normalized_utf8_up_to(&self, text: &[u8]) -> usize {
-            let mut sink = IsNormalizedSinkUtf8::new(text);
+            let mut sink = IsNormalizedSinkUtf8::<false>::new(text);
             let _ = self.normalize_utf8_to(text, &mut sink);
             text.len() - sink.remaining_len()
         }
@@ -2258,7 +2261,10 @@ macro_rules! normalizer_methods {
         /// ✨ *Enabled with the `utf8_iter` Cargo feature.*
         #[cfg(feature = "utf8_iter")]
         pub fn is_normalized_utf8(&self, text: &[u8]) -> bool {
-            self.is_normalized_utf8_up_to(text) == text.len()
+            // Compare after replacing malformed input. The prefix API must
+            // still stop at the first error so it can return a valid slice.
+            let mut sink = IsNormalizedSinkUtf8::<true>::new(text);
+            self.normalize_utf8_to(text, &mut sink).is_ok() && sink.remaining_len() == 0
         }
     };
 }
@@ -3777,12 +3783,12 @@ impl ComposingNormalizer {
 }
 
 #[cfg(feature = "utf16_iter")]
-struct IsNormalizedSinkUtf16<'a> {
+struct IsNormalizedSinkUtf16<'a, const REPLACE_ERRORS: bool> {
     expect: &'a [u16],
 }
 
 #[cfg(feature = "utf16_iter")]
-impl<'a> IsNormalizedSinkUtf16<'a> {
+impl<'a, const REPLACE_ERRORS: bool> IsNormalizedSinkUtf16<'a, REPLACE_ERRORS> {
     pub fn new(slice: &'a [u16]) -> Self {
         IsNormalizedSinkUtf16 { expect: slice }
     }
@@ -3792,7 +3798,7 @@ impl<'a> IsNormalizedSinkUtf16<'a> {
 }
 
 #[cfg(feature = "utf16_iter")]
-impl write16::Write16 for IsNormalizedSinkUtf16<'_> {
+impl<const REPLACE_ERRORS: bool> write16::Write16 for IsNormalizedSinkUtf16<'_, REPLACE_ERRORS> {
     fn write_slice(&mut self, s: &[u16]) -> core::fmt::Result {
         // We know that if we get a slice, it's a pass-through,
         // so we can compare addresses. Indexing is OK, because
@@ -3809,7 +3815,12 @@ impl write16::Write16 for IsNormalizedSinkUtf16<'_> {
 
     fn write_char(&mut self, c: char) -> core::fmt::Result {
         let mut iter = utf16_iter::ErrorReportingUtf16Chars::new(self.expect);
-        if iter.next() == Some(Ok(c)) {
+        let matches = match iter.next() {
+            Some(Ok(expected)) => c == expected,
+            Some(Err(_)) => REPLACE_ERRORS && c == char::REPLACEMENT_CHARACTER,
+            None => false,
+        };
+        if matches {
             self.expect = iter.as_slice();
             Ok(())
         } else {
@@ -3819,12 +3830,12 @@ impl write16::Write16 for IsNormalizedSinkUtf16<'_> {
 }
 
 #[cfg(feature = "utf8_iter")]
-struct IsNormalizedSinkUtf8<'a> {
+struct IsNormalizedSinkUtf8<'a, const REPLACE_ERRORS: bool> {
     expect: &'a [u8],
 }
 
 #[cfg(feature = "utf8_iter")]
-impl<'a> IsNormalizedSinkUtf8<'a> {
+impl<'a, const REPLACE_ERRORS: bool> IsNormalizedSinkUtf8<'a, REPLACE_ERRORS> {
     pub fn new(slice: &'a [u8]) -> Self {
         IsNormalizedSinkUtf8 { expect: slice }
     }
@@ -3834,7 +3845,7 @@ impl<'a> IsNormalizedSinkUtf8<'a> {
 }
 
 #[cfg(feature = "utf8_iter")]
-impl core::fmt::Write for IsNormalizedSinkUtf8<'_> {
+impl<const REPLACE_ERRORS: bool> core::fmt::Write for IsNormalizedSinkUtf8<'_, REPLACE_ERRORS> {
     fn write_str(&mut self, s: &str) -> core::fmt::Result {
         // We know that if we get a slice, it's a pass-through,
         // so we can compare addresses. Indexing is OK, because
@@ -3851,7 +3862,12 @@ impl core::fmt::Write for IsNormalizedSinkUtf8<'_> {
 
     fn write_char(&mut self, c: char) -> core::fmt::Result {
         let mut iter = utf8_iter::ErrorReportingUtf8Chars::new(self.expect);
-        if iter.next() == Some(Ok(c)) {
+        let matches = match iter.next() {
+            Some(Ok(expected)) => c == expected,
+            Some(Err(_)) => REPLACE_ERRORS && c == char::REPLACEMENT_CHARACTER,
+            None => false,
+        };
+        if matches {
             self.expect = iter.as_slice();
             Ok(())
         } else {

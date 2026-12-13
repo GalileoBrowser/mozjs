@@ -1,0 +1,38 @@
+name: Galileo Linux engine tests
+on:
+  push:
+    branches: [codex/galileo-spidermonkey-153]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  native:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 75
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - name: Prepare the Linux toolchain
+        run: |
+          rustup toolchain install 1.95.0 --profile minimal --no-self-update
+          if ! test -e /usr/lib/llvm-18/lib/libclang.so; then
+            sudo apt-get update -qq
+            sudo apt-get install -y --no-install-recommends libclang-18-dev
+          fi
+      - name: Compile SpiderMonkey and run the native tests
+        run: |
+          # The build runs as the unprivileged runner in its own memory cgroup.
+          # Leave at least a quarter of the VM's memory for the runner and OS.
+          ram=$(awk '/^MemTotal:/ {print int($2 / 1024 * 0.75)}' /proc/meminfo)
+          jobs=$(nproc)
+          echo "Testing $GITHUB_SHA with $jobs jobs and a $ram MiB RAM cap"
+          sudo systemd-run --wait --pipe --collect --working-directory="$PWD" \
+            --uid="$(id -un)" --gid="$(id -gn)" \
+            -p "MemoryHigh=$((ram * 9 / 10))M" -p "MemoryMax=${ram}M" -p MemorySwapMax=0 \
+            /usr/bin/env HOME="$HOME" PATH="$PATH" LIBCLANG_PATH=/usr/lib/llvm-18/lib \
+            MOZJS_FROM_SOURCE=1 CARGO_INCREMENTAL=0 CARGO_PROFILE_DEV_DEBUG=0 \
+            CARGO_BUILD_JOBS="$jobs" CXXFLAGS="-g0" CFLAGS="-g0" \
+            cargo +1.95.0 test --workspace --tests --examples --no-fail-fast --jobs "$jobs"

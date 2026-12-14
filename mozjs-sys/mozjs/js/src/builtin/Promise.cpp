@@ -3001,15 +3001,18 @@ static bool PromiseResolveBuiltinThenableJob(JSContext* cx,
   RootedField<JSObject*, 3> promise(roots, &promiseToResolve.toObject());
 
   RootedField<JSObject*, 4> hostDefinedGlobalRepresentative(roots);
+  RootedField<JSObject*, 5> optionalHostDefinedData(roots, nullptr);
 
-  if (!GetIncumbentGlobalRepresentative(cx, &hostDefinedGlobalRepresentative)) {
+  // Galileo records host-defined data here too (upstream optimizes it out):
+  // its scheduler carries task priority through it, so a thenable's then()
+  // must run with the priority of the task that resolved it.
+  if (!GetObjectFromHostDefinedData(cx, &hostDefinedGlobalRepresentative,
+                                    &optionalHostDefinedData)) {
     return false;
   }
-  RootedField<JSObject*, 5> optionalHostDefinedDataIsOptimizedOut(roots,
-                                                                  nullptr);
   ThenableJob* thenableJob = NewThenableJob(
       cx, ThenableJob::PromiseResolveThenableJob, promise, thenable, then,
-      hostDefinedGlobalRepresentative, optionalHostDefinedDataIsOptimizedOut);
+      hostDefinedGlobalRepresentative, optionalHostDefinedData);
   if (!thenableJob) {
     return false;
   }

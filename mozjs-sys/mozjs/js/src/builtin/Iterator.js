@@ -2160,6 +2160,11 @@ function* IteratorWindowsGenerator(iterator, nextMethod, windowSize, undersized)
   // (implicit)
 }
 
+#endif  // NIGHTLY_BUILD
+
+// Galileo ships Iterator.prototype.join and includes in stable builds; see
+// iterator_methods in vm/Iteration.cpp.
+
 /**
  *  Iterator.prototype.join ( separator )
  *
@@ -2304,4 +2309,3 @@ function IteratorIncludes(searchElement, skippedElements = undefined) {
   return false;
 }
 
-#endif

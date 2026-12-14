@@ -6364,73 +6364,51 @@ PromiseObject* PromiseObject::unforgeableResolveWithNonPromise(
  */
 static bool Promise_static_try(JSContext* cx, unsigned argc, Value* vp) {
   CallArgs args = CallArgsFromVp(argc, vp);
-
-  // 1. Let C be the this value.
-  HandleValue cVal = args.thisv();
-
-  // 2. If C is not an Object, throw a TypeError exception.
+  RootedValue cVal(cx, args.thisv());
   if (!cVal.isObject()) {
     JS_ReportErrorNumberASCII(cx, GetErrorMessage, nullptr,
                               JSMSG_OBJECT_REQUIRED,
                               "Receiver of Promise.try call");
     return false;
   }
+  RootedObject constructor(cx, &cVal.toObject());
 
-  // 3. Let promiseCapability be ? NewPromiseCapability(C).
-  RootedObject c(cx, &cVal.toObject());
-  Rooted<PromiseCapability> promiseCapability(cx);
-  if (!NewPromiseCapability(cx, c, &promiseCapability, false)) {
-    return false;
-  }
-  HandleObject promiseObject = promiseCapability.promise();
-
-  // 4. Let status be Completion(Call(callbackfn, undefined, args)).
-  size_t argCount = args.length();
-  if (argCount > 0) {
-    argCount--;
-  }
-
+  // Galileo: invoke the callback before constructing a capability, so that a
+  // successful same-constructor Promise result keeps its identity through
+  // PromiseResolve (as Galileo's 140 engine did).
+  size_t argCount = args.length() ? args.length() - 1 : 0;
   InvokeArgs iargs(cx);
   if (!iargs.init(cx, argCount)) {
     return false;
   }
-
   for (size_t i = 0; i < argCount; i++) {
     iargs[i].set(args[i + 1]);
   }
-
-  HandleValue callbackfn = args.get(0);
-  RootedValue rval(cx);
-  bool ok = Call(cx, callbackfn, UndefinedHandleValue, iargs, &rval);
-
-  // 5. If status is an abrupt completion, then
-  if (!ok) {
-    RootedValue reason(cx);
-    Rooted<SavedFrame*> stack(cx);
-
-    if (!MaybeGetAndClearExceptionAndStack(cx, &reason, &stack)) {
+  RootedValue result(cx);
+  if (Call(cx, args.get(0), UndefinedHandleValue, iargs, &result)) {
+    JSObject* promise = CommonStaticResolveImpl(cx, constructor, result);
+    if (!promise) {
       return false;
     }
-
-    // 5.a. Perform ? Call(promiseCapability.[[Reject]], undefined, «
-    // status.[[Value]] »).
-    if (!CallPromiseRejectFunction(cx, promiseCapability.reject(), reason,
-                                   promiseObject, stack,
-                                   UnhandledRejectionBehavior::Report)) {
-      return false;
-    }
-  } else {
-    // 6. Else,
-    // 6.a. Perform ? Call(promiseCapability.[[Resolve]], undefined, «
-    // status.[[Value]] »).
-    if (!CallPromiseResolveFunction(cx, promiseCapability.resolve(), rval,
-                                    promiseObject)) {
-      return false;
-    }
+    args.rval().setObject(*promise);
+    return true;
   }
 
-  // 7. Return promiseCapability.[[Promise]].
-  args.rval().setObject(*promiseObject);
+  RootedValue reason(cx);
+  Rooted<SavedFrame*> stack(cx);
+  if (!MaybeGetAndClearExceptionAndStack(cx, &reason, &stack)) {
+    return false;
+  }
+  Rooted<PromiseCapability> capability(cx);
+  if (!NewPromiseCapability(cx, constructor, &capability, false)) {
+    return false;
+  }
+  if (!CallPromiseRejectFunction(cx, capability.reject(), reason,
+                                 capability.promise(), stack,
+                                 UnhandledRejectionBehavior::Report)) {
+    return false;
+  }
+  args.rval().setObject(*capability.promise());
   return true;
 }
 

@@ -6796,10 +6796,9 @@ static bool PromiseThenNewPromiseCapability(
   RootedField<PromiseCapability, 2> resultCapability(roots);
   MOZ_ASSERT(!resultCapability.promise());
 
-  auto hostDefinedDataObjectOption =
-      unwrappedPromise->state() == JS::PromiseState::Pending
-          ? HostDefinedDataObjectOption::Allocate
-          : HostDefinedDataObjectOption::OptimizeOut;
+  // Galileo always records host-defined data: its scheduler carries task
+  // priority through it, and its microtask runner cannot recover it later.
+  auto hostDefinedDataObjectOption = HostDefinedDataObjectOption::Allocate;
 
   RootedField<PromiseReactionRecord*, 3> reaction(
       roots, NewReactionRecord(cx, resultCapability, onFulfilled, onRejected,
@@ -7071,10 +7070,9 @@ template <typename T>
   RootedField<PromiseCapability, 4> resultCapability(roots);
   resultCapability.promise().set(resultPromise);
 
-  auto hostDefinedDataObjectOption =
-      unwrappedPromise->state() == JS::PromiseState::Pending
-          ? HostDefinedDataObjectOption::Allocate
-          : HostDefinedDataObjectOption::OptimizeOut;
+  // Galileo always records host-defined data: its scheduler carries task
+  // priority through it, and its microtask runner cannot recover it later.
+  auto hostDefinedDataObjectOption = HostDefinedDataObjectOption::Allocate;
 
   RootedField<PromiseReactionRecord*, 5> reaction(
       roots, NewReactionRecord(cx, resultCapability, onFulfilledValue,
@@ -7652,10 +7650,9 @@ bool js::Promise_then(JSContext* cx, unsigned argc, Value* vp) {
   //           [[Handler]]: onRejectedJobCallback }.
   //
   // NOTE: We use single object for both reactions.
-  auto hostDefinedDataObjectOption =
-      promise->state() == JS::PromiseState::Pending
-          ? HostDefinedDataObjectOption::Allocate
-          : HostDefinedDataObjectOption::OptimizeOut;
+  // Galileo always records host-defined data: its scheduler carries task
+  // priority through it, and its microtask runner cannot recover it later.
+  auto hostDefinedDataObjectOption = HostDefinedDataObjectOption::Allocate;
   Rooted<PromiseReactionRecord*> reaction(
       cx, NewReactionRecord(cx, resultCapability, onFulfilled, onRejected,
                             hostDefinedDataObjectOption));
@@ -7694,10 +7691,9 @@ bool js::Promise_then(JSContext* cx, unsigned argc, Value* vp) {
   // should be able to retrieve the host defined object
   // on their own, so here we optimize out from the
   // our side.
-  auto hostDefinedDataObjectOption =
-      promise->state() == JS::PromiseState::Pending
-          ? HostDefinedDataObjectOption::Allocate
-          : HostDefinedDataObjectOption::OptimizeOut;
+  // Galileo always records host-defined data: its scheduler carries task
+  // priority through it, and its microtask runner cannot recover it later.
+  auto hostDefinedDataObjectOption = HostDefinedDataObjectOption::Allocate;
 
   // Step 7. Let fulfillReaction be the PromiseReaction
   //         { [[Capability]]: resultCapability, [[Type]]: Fulfill,

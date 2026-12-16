@@ -53,7 +53,7 @@ const EXTRA_FILES: &'static [&'static str] = &["makefile.cargo", "src/glue.rs", 
 // ABI. A generic ABI-33 archive would link but silently omit those changes.
 // Require a distinct artifact marker and fall back to this source revision
 // when no matching profile archive has been published.
-const GALILEO_GLUE_ABI_SYMBOL: &str = "GalileoMozjsGlueAbi_153_9_1";
+const GALILEO_GLUE_ABI_SYMBOL: &str = "GalileoMozjsGlueAbi_153_9_2";
 const GALILEO_GLUE_RELEASE_TAG: &str = "galileo-mozjs-glue-abi-153.9.1";
 
 /// The version of moztools we expect.

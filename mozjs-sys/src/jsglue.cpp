@@ -1671,7 +1671,7 @@ struct DispatchablePointer {
 // The Galileo ABI sentinel is deliberately a link-time symbol rather than a
 // header-only constant. A consumer built with these bindings cannot silently
 // link an upstream libjsglue archive that predates the Galileo entry points.
-uint32_t GalileoMozjsGlueAbi_153_9_1() { return 0x00990901; }
+uint32_t GalileoMozjsGlueAbi_153_9_2() { return 0x00990902; }
 
 // Query an object's immutable realm policy without invoking script or unwrapping it.
 bool Servo_UsesCompactNativeFunctionSource(JSObject* object);
@@ -1726,6 +1726,56 @@ JSScript* Servo_FinishFrontendScript(JSContext* cx, void* frontend,
   JS::InstantiateOptions instantiateOptions(*options);
   return JS::InstantiateGlobalStencil(cx, instantiateOptions,
                                       static_cast<JS::Stencil*>(stencil));
+}
+
+// Serialize a compiled stencil for an on-disk code cache. This runs on the
+// helper thread that compiled it and never touches a JSContext. The bytes are
+// handed to `callback` during the call and are not retained. A failure only
+// means "do not cache": it leaves no error behind on the frontend context.
+typedef void (*Servo_StencilBytesCallback)(void* closure, const uint8_t* data,
+                                           size_t length);
+
+bool Servo_EncodeFrontendStencil(void* frontend, void* stencil, void* closure,
+                                 Servo_StencilBytesCallback callback) {
+  auto* fc = static_cast<JS::FrontendContext*>(frontend);
+  if (!stencil || JS::HadFrontendErrors(fc)) {
+    return false;
+  }
+  JS::TranscodeBuffer buffer;
+  JS::TranscodeResult result =
+      JS::EncodeStencil(fc, static_cast<JS::Stencil*>(stencil), buffer);
+  if (result != JS::TranscodeResult::Ok) {
+    JS::ClearFrontendErrors(fc);
+    return false;
+  }
+  callback(closure, buffer.begin(), buffer.length());
+  return true;
+}
+
+// Rebuild a stencil from code-cache bytes on a helper thread. The bytes are
+// copied, so the caller may free them after this returns. Returns null when
+// the data does not decode (another engine build, truncation, corruption);
+// the frontend context is left clean so the caller can compile the source
+// with it instead. `data` must be aligned for transcoding (4 bytes).
+void* Servo_DecodeFrontendStencil(void* frontend,
+                                  const JS::ReadOnlyCompileOptions* options,
+                                  const uint8_t* data, size_t length,
+                                  size_t threadStackSize) {
+  auto* fc = static_cast<JS::FrontendContext*>(frontend);
+  if (!data || !JS::IsTranscodingBytecodeAligned(data)) {
+    return nullptr;
+  }
+  JS::SetNativeStackQuota(fc, JS::ThreadStackQuotaForSize(threadStackSize));
+  JS::DecodeOptions decodeOptions(*options);
+  JS::TranscodeRange range(data, length);
+  RefPtr<JS::Stencil> stencil;
+  JS::TranscodeResult result =
+      JS::DecodeStencil(fc, decodeOptions, range, getter_AddRefs(stencil));
+  if (result != JS::TranscodeResult::Ok || !stencil) {
+    JS::ClearFrontendErrors(fc);
+    return nullptr;
+  }
+  return stencil.forget().take();
 }
 
 void Servo_ReleaseFrontendStencil(void* stencil) {

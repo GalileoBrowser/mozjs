@@ -1069,3 +1069,4 @@ MSG_DEF(JSMSG_CHROMIUM_SET_PROTOTYPE_NULL, 0, JSEXN_TYPEERR, "Object.setPrototyp
 MSG_DEF(JSMSG_CHROMIUM_NULL_TO_OBJECT, 0, JSEXN_TYPEERR, "Cannot convert undefined or null to object")
 MSG_DEF(JSMSG_CHROMIUM_START_OFFSET_OUT_OF_BUFFER, 1, JSEXN_RANGEERR, "Start offset {0} is outside the bounds of the buffer")
 MSG_DEF(JSMSG_CHROMIUM_INVALID_DATA_VIEW_LENGTH, 1, JSEXN_RANGEERR, "Invalid DataView length {0}")
+MSG_DEF(JSMSG_CHROMIUM_INTL_OPTION_VALUE, 3, JSEXN_RANGEERR, "Value {0} out of range for {1} options property {2}")

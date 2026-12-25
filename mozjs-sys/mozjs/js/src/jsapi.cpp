@@ -205,17 +205,21 @@ static JSString* ReadOnlyObjectDescription(JSContext* cx, HandleObject object) {
 // is where interfaces keep `constructor`, `toString` and `@@toStringTag`.
 static bool LookupResolvedDataProperty(JSObject* start, jsid id, Value* vp) {
   for (JSObject* current = start; current;) {
-    if (!current->is<NativeObject>()) {
+    if (current->is<NativeObject>()) {
+      NativeObject* native = &current->as<NativeObject>();
+      if (mozilla::Maybe<PropertyInfo> property = native->lookupPure(id)) {
+        if (!property->isDataProperty()) {
+          return false;
+        }
+        *vp = native->getSlot(property->slot());
+        return true;
+      }
+    } else if (current == start) {
+      // The receiver itself is exotic; nothing is known about its members.
       return false;
     }
-    NativeObject* native = &current->as<NativeObject>();
-    if (mozilla::Maybe<PropertyInfo> property = native->lookupPure(id)) {
-      if (!property->isDataProperty()) {
-        return false;
-      }
-      *vp = native->getSlot(property->slot());
-      return true;
-    }
+    // An exotic object further up the chain (a named-properties object) is
+    // passed over: it does not hold the members looked up here.
     if (current->hasDynamicPrototype()) {
       return false;
     }
@@ -257,8 +261,21 @@ JS::UniqueChars js::ChromiumReceiverDescription(JSContext* cx,
         found.setUndefined();
         if (LookupResolvedDataProperty(
                 object, NameToId(cx->names().constructor), &found) &&
-            found.isObject() && found.toObject().is<JSFunction>()) {
-          name = found.toObject().as<JSFunction>().fullExplicitOrInferredName();
+            found.isObject()) {
+          if (found.toObject().is<JSFunction>()) {
+            name =
+                found.toObject().as<JSFunction>().fullExplicitOrInferredName();
+          } else {
+            // Host interface objects are callable objects that carry their
+            // name as a data property.
+            Value nameValue = UndefinedValue();
+            if (LookupResolvedDataProperty(&found.toObject(),
+                                           NameToId(cx->names().name),
+                                           &nameValue) &&
+                nameValue.isString() && nameValue.toString()->isAtom()) {
+              name = &nameValue.toString()->asAtom();
+            }
+          }
         }
         if (!description.append("#<") ||
             !(name && name->length() ? description.append(name)
@@ -278,6 +295,12 @@ JS::UniqueChars js::ChromiumReceiverDescription(JSContext* cx,
         if (hasTag) {
           RootedString tag(cx, found.toString());
           if (!description.append(tag)) {
+            return nullptr;
+          }
+        } else if (!object->is<NativeObject>() && !IsScriptedProxy(object)) {
+          // A host exotic object (Location): its class is its interface.
+          const char* className = object->getClass()->name;
+          if (!description.append(className, strlen(className))) {
             return nullptr;
           }
         } else if (!(object->is<ArrayObject>()

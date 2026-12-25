@@ -922,6 +922,7 @@ static bool DateTimeFormat(JSContext* cx, const CallArgs& args,
 }
 
 static bool DateTimeFormat(JSContext* cx, unsigned argc, Value* vp) {
+  AutoIntlServiceName serviceName(cx, "Intl.DateTimeFormat");
   CallArgs args = CallArgsFromVp(argc, vp);
 
   auto required = DateTimeFormatOptions::Required::Any;

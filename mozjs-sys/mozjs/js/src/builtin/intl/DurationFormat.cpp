@@ -732,6 +732,7 @@ static bool InitializeDurationFormat(
  * Intl.DurationFormat ( [ locales [ , options ] ] )
  */
 static bool DurationFormat(JSContext* cx, unsigned argc, Value* vp) {
+  AutoIntlServiceName serviceName(cx, "Intl.DurationFormat");
   CallArgs args = CallArgsFromVp(argc, vp);
 
   // Step 1.

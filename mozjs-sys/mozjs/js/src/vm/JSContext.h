@@ -1181,6 +1181,19 @@ extern void ReportIsNotDefined(JSContext* cx, Handle<PropertyName*> name);
 extern void ReportIsNotDefined(JSContext* cx, HandleId id);
 
 /*
+ * Names the Intl service whose options are being read, for the diagnostics
+ * of the Chromium-compatible realm policy ("... for Intl.NumberFormat options
+ * property style"). Nested services restore the outer name.
+ */
+class MOZ_RAII AutoIntlServiceName {
+  const char* previous_;
+
+ public:
+  AutoIntlServiceName(JSContext* cx, const char* name);
+  ~AutoIntlServiceName();
+};
+
+/*
  * V8's rendering of a value in the diagnostics of the Chromium-compatible
  * realm policy: primitives as their string, functions as their source, and
  * other objects as "#<Constructor>" or "[object Tag]". Uses no accessor, proxy

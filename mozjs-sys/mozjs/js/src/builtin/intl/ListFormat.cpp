@@ -171,6 +171,7 @@ static constexpr std::string_view ListFormatStyleToString(
  * Intl.ListFormat([ locales [, options]])
  */
 static bool ListFormat(JSContext* cx, unsigned argc, Value* vp) {
+  AutoIntlServiceName serviceName(cx, "Intl.ListFormat");
   CallArgs args = CallArgsFromVp(argc, vp);
 
   // Step 1.

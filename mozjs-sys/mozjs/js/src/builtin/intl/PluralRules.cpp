@@ -151,6 +151,7 @@ static constexpr std::string_view PluralRulesCompactDisplayToString(
  * ES2024 Intl draft rev 74ca7099f103d143431b2ea422ae640c6f43e3e6
  */
 static bool PluralRules(JSContext* cx, unsigned argc, Value* vp) {
+  AutoIntlServiceName serviceName(cx, "Intl.PluralRules");
   CallArgs args = CallArgsFromVp(argc, vp);
 
   // Step 1.

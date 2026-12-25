@@ -438,6 +438,7 @@ static bool DisplayNames(JSContext* cx, const CallArgs& args,
 }
 
 static bool DisplayNames(JSContext* cx, unsigned argc, Value* vp) {
+  AutoIntlServiceName serviceName(cx, "Intl.DisplayNames");
   CallArgs args = CallArgsFromVp(argc, vp);
   return DisplayNames(cx, args, DisplayNamesKind::Standard);
 }

@@ -120,6 +120,7 @@ static constexpr std::string_view GranularityToString(
  * Intl.Segmenter ([ locales [ , options ]])
  */
 static bool Segmenter(JSContext* cx, unsigned argc, Value* vp) {
+  AutoIntlServiceName serviceName(cx, "Intl.Segmenter");
   CallArgs args = CallArgsFromVp(argc, vp);
 
   // Step 1.

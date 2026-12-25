@@ -1315,6 +1315,7 @@ static bool InitializeNumberFormat(JSContext* cx,
  * Intl.NumberFormat ( [ locales [ , options ] ] )
  */
 static bool NumberFormat(JSContext* cx, unsigned argc, Value* vp) {
+  AutoIntlServiceName serviceName(cx, "Intl.NumberFormat");
   AutoJSConstructorProfilerEntry pseudoFrame(cx, "Intl.NumberFormat");
   CallArgs args = CallArgsFromVp(argc, vp);
 

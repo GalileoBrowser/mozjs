@@ -20,6 +20,8 @@
 #include "js/ErrorReport.h"
 #include "js/Printer.h"
 #include "js/Value.h"
+#include "vm/JSContext.h"
+#include "vm/Realm.h"
 #include "vm/StringType.h"
 
 #include "vm/JSObject-inl.h"
@@ -28,9 +30,34 @@
 using namespace js;
 using namespace js::intl;
 
+// The Intl service whose constructor is reading options on this thread.
+static thread_local const char* sIntlServiceName = nullptr;
+
+js::AutoIntlServiceName::AutoIntlServiceName(JSContext* cx, const char* name)
+    : previous_(sIntlServiceName) {
+  sIntlServiceName = name;
+}
+
+js::AutoIntlServiceName::~AutoIntlServiceName() {
+  sIntlServiceName = previous_;
+}
+
 static void ReportInvalidOptionValue(
     JSContext* cx, PropertyName* property, JSLinearString* value,
     JSErrNum errorNumber = JSMSG_INVALID_OPTION_VALUE) {
+  if (errorNumber == JSMSG_INVALID_OPTION_VALUE && sIntlServiceName &&
+      cx->realm()->creationOptions().compactNativeFunctionSource()) {
+    // V8 names the service and prints the value as written.
+    auto propertyChars = EncodeAscii(cx, property);
+    UniqueChars valueChars = StringToNewUTF8CharsZ(cx, *value);
+    if (propertyChars && valueChars) {
+      JS_ReportErrorNumberUTF8(cx, GetErrorMessage, nullptr,
+                               JSMSG_CHROMIUM_INTL_OPTION_VALUE,
+                               valueChars.get(), sIntlServiceName,
+                               propertyChars.get());
+    }
+    return;
+  }
   if (auto propertyChars = EncodeAscii(cx, property)) {
     if (auto chars = QuoteString(cx, value, '"')) {
       JS_ReportErrorNumberASCII(cx, GetErrorMessage, nullptr, errorNumber,

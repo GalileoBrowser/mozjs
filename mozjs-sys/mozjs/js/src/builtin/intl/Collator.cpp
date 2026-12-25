@@ -345,6 +345,7 @@ static bool InitializeCollator(JSContext* cx, Handle<CollatorObject*> collator,
  * ES2017 Intl draft rev 94045d234762ad107a3d09bb6f7381a65f1a2f9b
  */
 static bool Collator(JSContext* cx, unsigned argc, Value* vp) {
+  AutoIntlServiceName serviceName(cx, "Intl.Collator");
   AutoJSConstructorProfilerEntry pseudoFrame(cx, "Intl.Collator");
   CallArgs args = CallArgsFromVp(argc, vp);
 

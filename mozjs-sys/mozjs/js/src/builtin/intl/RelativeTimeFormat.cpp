@@ -177,6 +177,7 @@ static constexpr std::string_view NumericToString(
  * Intl.RelativeTimeFormat ( [ locales [ , options ] ] )
  */
 static bool RelativeTimeFormat(JSContext* cx, unsigned argc, Value* vp) {
+  AutoIntlServiceName serviceName(cx, "Intl.RelativeTimeFormat");
   CallArgs args = CallArgsFromVp(argc, vp);
 
   // Step 1.

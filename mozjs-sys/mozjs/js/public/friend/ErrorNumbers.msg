@@ -1079,3 +1079,4 @@ MSG_DEF(JSMSG_CHROMIUM_DATA_VIEW_BUFFER, 0, JSEXN_TYPEERR, "First argument to Da
 MSG_DEF(JSMSG_CHROMIUM_ATOMIC_INDEX, 1, JSEXN_RANGEERR, "Invalid atomic access index: {0}")
 MSG_DEF(JSMSG_CHROMIUM_INTL_NUMBER_OPTION, 1, JSEXN_RANGEERR, "{0} value is out of range.")
 MSG_DEF(JSMSG_CHROMIUM_RELATIVE_TIME_UNIT, 1, JSEXN_RANGEERR, "Invalid unit argument for Intl.RelativeTimeFormat.prototype.format() '{0}'")
+MSG_DEF(JSMSG_CHROMIUM_NOT_SHARED_TYPED_ARRAY, 1, JSEXN_TYPEERR, "{0} is not a shared typed array.")

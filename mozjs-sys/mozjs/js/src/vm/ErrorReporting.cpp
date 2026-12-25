@@ -778,6 +778,18 @@ static const JSErrorFormatString* ChromiumNativeErrorMessage(void* userRef,
     }
     // Same call-site arguments as the engine's own message, V8's wording.
     // A format may leave an argument unused.
+    case JSMSG_DUPLICATE_VARIANT_SUBTAG: {
+      static constexpr JSErrorFormatString format = {
+          "JSMSG_DUPLICATE_VARIANT_SUBTAG",
+          "Incorrect locale information provided", 0, JSEXN_RANGEERR};
+      return &format;
+    }
+    case JSMSG_INVALID_DATETIME_OPTION: {
+      static constexpr JSErrorFormatString format = {
+          "JSMSG_INVALID_DATETIME_OPTION", "Invalid option : option", 2,
+          JSEXN_TYPEERR};
+      return &format;
+    }
     case JSMSG_UNINITIALIZED_LEXICAL: {
       static constexpr JSErrorFormatString format = {
           "JSMSG_UNINITIALIZED_LEXICAL",

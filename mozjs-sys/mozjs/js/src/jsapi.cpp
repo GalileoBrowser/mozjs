@@ -83,6 +83,7 @@
 #include "vm/BytecodeUtil.h"  // JSOp
 #include "vm/GlobalObject.h"
 #include "vm/ArrayObject.h"
+#include "vm/TypedArrayObject.h"
 #include "vm/ErrorObject.h"
 #include "vm/ErrorReporting.h"
 #include "vm/FunctionPrefixKind.h"
@@ -299,6 +300,12 @@ JS::UniqueChars js::ChromiumReceiverDescription(JSContext* cx,
           }
         } else if (!object->is<NativeObject>() && !IsScriptedProxy(object)) {
           // A host exotic object (Location): its class is its interface.
+          const char* className = object->getClass()->name;
+          if (!description.append(className, strlen(className))) {
+            return nullptr;
+          }
+        } else if (object->is<TypedArrayObject>()) {
+          // The typed array tag is an accessor; the class carries the name.
           const char* className = object->getClass()->name;
           if (!description.append(className, strlen(className))) {
             return nullptr;

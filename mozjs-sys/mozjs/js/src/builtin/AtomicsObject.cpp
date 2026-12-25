@@ -29,6 +29,7 @@
 #include "js/Result.h"
 #include "js/WaitCallbacks.h"
 #include "vm/GlobalObject.h"
+#include "vm/JSContext.h"
 #include "vm/HelperThreads.h"                 // AutoLockHelperThreadState
 #include "vm/OffThreadPromiseRuntimeState.h"  // OffthreadPromiseTask
 #include "vm/TypedArrayObject.h"
@@ -1396,6 +1397,15 @@ static bool DoWait(JSContext* cx, bool isAsync, HandleValue objv,
 
   // Step 3
   if (!unwrappedTypedArray->isSharedMemory()) {
+    if (cx->realm()->creationOptions().compactNativeFunctionSource()) {
+      UniqueChars description = ChromiumReceiverDescription(cx, objv);
+      if (description) {
+        JS_ReportErrorNumberUTF8(cx, GetErrorMessage, nullptr,
+                                 JSMSG_CHROMIUM_NOT_SHARED_TYPED_ARRAY,
+                                 description.get());
+      }
+      return false;
+    }
     return ReportBadArrayType(cx);
   }
 

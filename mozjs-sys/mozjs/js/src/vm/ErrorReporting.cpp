@@ -163,6 +163,17 @@ static unsigned ChromiumUnexpectedTokenDiagnostic(unsigned errorNumber,
                : JSMSG_CHROMIUM_INVALID_TOKEN;
   }
   if (errorNumber == JSMSG_UNEXPECTED_TOKEN && firstArgument &&
+      strcmp(firstArgument, "'=>' after argument list") == 0) {
+    // A parenthesized rest element that no arrow follows: V8 stops at the
+    // rest punctuator.
+    argument->reset(js_pod_malloc<char>(4));
+    if (!*argument) {
+      return JSMSG_NOT_AN_ERROR;
+    }
+    memcpy(argument->get(), "...", 4);
+    return JSMSG_CHROMIUM_UNEXPECTED_TOKEN;
+  }
+  if (errorNumber == JSMSG_UNEXPECTED_TOKEN && firstArgument &&
       strncmp(firstArgument, "'=>' on the same line", 21) == 0) {
     // A line terminator before the arrow: V8 names the arrow.
     argument->reset(js_pod_malloc<char>(3));
@@ -214,6 +225,11 @@ static unsigned ChromiumUnexpectedTokenDiagnostic(unsigned errorNumber,
   }
 
   const char16_t ch = line[offset];
+  if (errorNumber == JSMSG_UNEXPECTED_TOKEN && firstArgument && ch == ',' &&
+      strcmp(firstArgument, "closing parenthesis") == 0) {
+    // A comma after a parenthesized rest element.
+    return JSMSG_CHROMIUM_REST_PARAMETER_LAST;
+  }
   auto copy = [&](size_t count) {
     // Identifiers and punctuators are short; non-ASCII code units are
     // transcoded as UTF-8.

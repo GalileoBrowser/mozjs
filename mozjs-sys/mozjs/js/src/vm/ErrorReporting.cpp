@@ -128,6 +128,8 @@ static bool IsUnexpectedTokenDiagnostic(unsigned errorNumber) {
     case JSMSG_MISSING_EXPR_AFTER_THROW:
     case JSMSG_DUPLICATE_LABEL:
     case JSMSG_EOF_BEFORE_END_OF_LITERAL:
+    case JSMSG_GARBAGE_AFTER_INPUT:
+    case JSMSG_YIELD_OUTSIDE_GENERATOR:
       return true;
     default:
       return false;
@@ -160,11 +162,51 @@ static unsigned ChromiumUnexpectedTokenDiagnostic(unsigned errorNumber,
                ? JSMSG_CHROMIUM_UNTERMINATED_TEMPLATE
                : JSMSG_CHROMIUM_INVALID_TOKEN;
   }
+  if (errorNumber == JSMSG_UNEXPECTED_TOKEN && firstArgument &&
+      strncmp(firstArgument, "'=>' on the same line", 21) == 0) {
+    // A line terminator before the arrow: V8 names the arrow.
+    argument->reset(js_pod_malloc<char>(3));
+    if (!*argument) {
+      return JSMSG_NOT_AN_ERROR;
+    }
+    memcpy(argument->get(), "=>", 3);
+    return JSMSG_CHROMIUM_UNEXPECTED_TOKEN;
+  }
   if (!line) {
     return JSMSG_NOT_AN_ERROR;
   }
   while (offset < length && IsSourceWhitespace(line[offset])) {
     offset++;
+  }
+  // These are reported at a keyword V8 accepts; its complaint is about
+  // what follows.
+  auto skipKeyword = [&](const char* keyword) {
+    size_t n = strlen(keyword);
+    if (offset + n > length) {
+      return;
+    }
+    for (size_t i = 0; i < n; i++) {
+      if (line[offset + i] != char16_t(keyword[i])) {
+        return;
+      }
+    }
+    if (offset + n < length && IsSourceIdentifierPart(line[offset + n])) {
+      return;
+    }
+    offset += n;
+    while (offset < length && IsSourceWhitespace(line[offset])) {
+      offset++;
+    }
+  };
+  if (errorNumber == JSMSG_MISSING_EXPR_AFTER_THROW) {
+    skipKeyword("throw");
+  } else if (errorNumber == JSMSG_YIELD_OUTSIDE_GENERATOR) {
+    skipKeyword("yield");
+  }
+  if (errorNumber == JSMSG_NAME_AFTER_DOT && offset >= 2 && offset < length &&
+      line[offset] == '`' && line[offset - 1] == '.' &&
+      line[offset - 2] == '?') {
+    return JSMSG_CHROMIUM_OPTIONAL_TEMPLATE;
   }
   if (offset >= length) {
     return errorNumber == JSMSG_DUPLICATE_LABEL ? JSMSG_NOT_AN_ERROR
@@ -188,6 +230,78 @@ static unsigned ChromiumUnexpectedTokenDiagnostic(unsigned errorNumber,
     return true;
   };
 
+  if (ch == '\\' && offset + 1 < length && line[offset + 1] == 'u') {
+    // An identifier written with Unicode escapes is named decoded. Only
+    // ASCII results are handled.
+    char decoded[64];
+    size_t out = 0;
+    size_t i = offset;
+    auto hex = [](char16_t c) -> int {
+      if (c >= '0' && c <= '9') return c - '0';
+      if (c >= 'a' && c <= 'f') return c - 'a' + 10;
+      if (c >= 'A' && c <= 'F') return c - 'A' + 10;
+      return -1;
+    };
+    bool ok = true;
+    while (i < length && out + 1 < sizeof(decoded)) {
+      if (line[i] == '\\' && i + 1 < length && line[i + 1] == 'u') {
+        i += 2;
+        uint32_t code = 0;
+        if (i < length && line[i] == '{') {
+          i++;
+          size_t digits = 0;
+          while (i < length && hex(line[i]) >= 0 && digits < 6) {
+            code = code * 16 + hex(line[i]);
+            i++;
+            digits++;
+          }
+          if (digits == 0 || i >= length || line[i] != '}') {
+            ok = false;
+            break;
+          }
+          i++;
+        } else {
+          if (i + 4 > length) {
+            ok = false;
+            break;
+          }
+          for (size_t d = 0; d < 4; d++) {
+            int h = hex(line[i + d]);
+            if (h < 0) {
+              ok = false;
+              break;
+            }
+            code = code * 16 + h;
+          }
+          if (!ok) {
+            break;
+          }
+          i += 4;
+        }
+        if (code >= 0x80 || !(mozilla::IsAsciiAlphanumeric(char(code)) ||
+                              code == '$' || code == '_')) {
+          ok = false;
+          break;
+        }
+        decoded[out++] = char(code);
+      } else if (line[i] < 0x80 && IsSourceIdentifierPart(line[i])) {
+        decoded[out++] = char(line[i]);
+        i++;
+      } else {
+        break;
+      }
+    }
+    if (ok && out > 0) {
+      char* bytes = js_pod_malloc<char>(out + 1);
+      if (!bytes) {
+        return JSMSG_NOT_AN_ERROR;
+      }
+      memcpy(bytes, decoded, out);
+      bytes[out] = 0;
+      argument->reset(bytes);
+      return JSMSG_CHROMIUM_UNEXPECTED_IDENTIFIER;
+    }
+  }
   if (mozilla::IsAsciiAlpha(ch) || ch == '$' || ch == '_' || ch >= 0x80) {
     size_t count = 1;
     while (offset + count < length &&
@@ -1032,6 +1146,27 @@ static const JSErrorFormatString* ChromiumNativeErrorMessage(void* userRef,
       static constexpr JSErrorFormatString format = {
           "JSMSG_LEXICAL_DECL_DEFINES_LET",
           "let is disallowed as a lexically bound name",
+          0, JSEXN_SYNTAXERR};
+      return &format;
+    }
+    case JSMSG_MISMATCHED_PLACEMENT: {
+      static constexpr JSErrorFormatString format = {
+          "JSMSG_MISMATCHED_PLACEMENT",
+          "Identifier '{1}' has already been declared",
+          2, JSEXN_SYNTAXERR};
+      return &format;
+    }
+    case JSMSG_BAD_OPTIONAL_TEMPLATE: {
+      static constexpr JSErrorFormatString format = {
+          "JSMSG_BAD_OPTIONAL_TEMPLATE",
+          "Invalid tagged template on optional chain",
+          0, JSEXN_SYNTAXERR};
+      return &format;
+    }
+    case JSMSG_PARAMETER_AFTER_REST: {
+      static constexpr JSErrorFormatString format = {
+          "JSMSG_PARAMETER_AFTER_REST",
+          "Rest parameter must be last formal parameter",
           0, JSEXN_SYNTAXERR};
       return &format;
     }

@@ -24,6 +24,7 @@
 #include "vm/GlobalObject.h"
 #include "vm/JSContext.h"
 #include "vm/PlainObject.h"
+#include "vm/Realm.h"
 #include "vm/StringType.h"
 
 #include "vm/NativeObject-inl.h"
@@ -464,6 +465,14 @@ static bool SingularRelativeTimeUnit(
              StringEqualsLiteral(unit, "years")) {
     *result = FormatUnit::Year;
   } else {
+    if (cx->realm()->creationOptions().compactNativeFunctionSource()) {
+      if (UniqueChars unitChars = StringToNewUTF8CharsZ(cx, *unit)) {
+        JS_ReportErrorNumberUTF8(cx, GetErrorMessage, nullptr,
+                                 JSMSG_CHROMIUM_RELATIVE_TIME_UNIT,
+                                 unitChars.get());
+      }
+      return false;
+    }
     if (auto unitChars = QuoteString(cx, unit, '"')) {
       JS_ReportErrorNumberASCII(cx, GetErrorMessage, nullptr,
                                 JSMSG_INVALID_OPTION_VALUE, "unit",

@@ -1077,3 +1077,5 @@ MSG_DEF(JSMSG_CHROMIUM_INVALID_DESCRIPTOR, 1, JSEXN_TYPEERR, "Invalid property d
 MSG_DEF(JSMSG_CHROMIUM_TYPED_ARRAY_OFFSET, 0, JSEXN_RANGEERR, "offset is out of bounds")
 MSG_DEF(JSMSG_CHROMIUM_DATA_VIEW_BUFFER, 0, JSEXN_TYPEERR, "First argument to DataView constructor must be an ArrayBuffer")
 MSG_DEF(JSMSG_CHROMIUM_ATOMIC_INDEX, 1, JSEXN_RANGEERR, "Invalid atomic access index: {0}")
+MSG_DEF(JSMSG_CHROMIUM_INTL_NUMBER_OPTION, 1, JSEXN_RANGEERR, "{0} value is out of range.")
+MSG_DEF(JSMSG_CHROMIUM_RELATIVE_TIME_UNIT, 1, JSEXN_RANGEERR, "Invalid unit argument for Intl.RelativeTimeFormat.prototype.format() '{0}'")

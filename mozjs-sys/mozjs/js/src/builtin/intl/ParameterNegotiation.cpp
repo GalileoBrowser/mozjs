@@ -66,7 +66,22 @@ static void ReportInvalidOptionValue(
   }
 }
 
+// The numeric option GetNumberOption is reading on this thread. Property
+// names are atoms, which are neither moved nor collected while a caller
+// holds them rooted.
+static thread_local PropertyName* sNumberOptionName = nullptr;
+
 static void ReportInvalidOptionError(JSContext* cx, double number) {
+  if (sNumberOptionName &&
+      cx->realm()->creationOptions().compactNativeFunctionSource()) {
+    // V8 names the option instead of the value.
+    if (auto propertyChars = EncodeAscii(cx, sNumberOptionName)) {
+      JS_ReportErrorNumberASCII(cx, GetErrorMessage, nullptr,
+                                JSMSG_CHROMIUM_INTL_NUMBER_OPTION,
+                                propertyChars.get());
+    }
+    return;
+  }
   ToCStringBuf cbuf;
   const char* str = NumberToCString(&cbuf, number);
   MOZ_ASSERT(str);
@@ -319,7 +334,11 @@ bool js::intl::GetNumberOption(JSContext* cx, Handle<JSObject*> options,
   }
 
   // Step 2.
-  return DefaultNumberOption(cx, value, minimum, maximum, result);
+  PropertyName* previous = sNumberOptionName;
+  sNumberOptionName = property;
+  bool ok = DefaultNumberOption(cx, value, minimum, maximum, result);
+  sNumberOptionName = previous;
+  return ok;
 }
 
 static constexpr std::string_view LocaleMatcherToString(

@@ -882,17 +882,23 @@ bool js::intl::SetNumberFormatDigitOptions(
     if (hasSd) {
       // Step 22.a.i.
       int32_t minimumSignificantDigits;
-      if (!DefaultNumberOption(cx, mnsd, 1, 21, 1, &minimumSignificantDigits)) {
-        return false;
+      {
+        AutoNumberOptionName optionName(cx->names().minimumSignificantDigits);
+        if (!DefaultNumberOption(cx, mnsd, 1, 21, 1, &minimumSignificantDigits)) {
+          return false;
+        }
       }
       obj.minimumSignificantDigits =
           static_cast<int8_t>(minimumSignificantDigits);
 
       // Step 22.a.i.
       int32_t maximumSignificantDigits;
-      if (!DefaultNumberOption(cx, mxsd, obj.minimumSignificantDigits, 21, 21,
-                               &maximumSignificantDigits)) {
-        return false;
+      {
+        AutoNumberOptionName optionName(cx->names().maximumSignificantDigits);
+        if (!DefaultNumberOption(cx, mxsd, obj.minimumSignificantDigits, 21, 21,
+                                 &maximumSignificantDigits)) {
+          return false;
+        }
       }
       obj.maximumSignificantDigits =
           static_cast<int8_t>(maximumSignificantDigits);
@@ -911,14 +917,20 @@ bool js::intl::SetNumberFormatDigitOptions(
     if (hasFd) {
       // Step 23.a.i.
       mozilla::Maybe<int32_t> minFracDigits{};
-      if (!DefaultNumberOption(cx, mnfd, 0, 100, &minFracDigits)) {
-        return false;
+      {
+        AutoNumberOptionName optionName(cx->names().minimumFractionDigits);
+        if (!DefaultNumberOption(cx, mnfd, 0, 100, &minFracDigits)) {
+          return false;
+        }
       }
 
       // Step 23.a.ii.
       mozilla::Maybe<int32_t> maxFracDigits{};
-      if (!DefaultNumberOption(cx, mxfd, 0, 100, &maxFracDigits)) {
-        return false;
+      {
+        AutoNumberOptionName optionName(cx->names().maximumFractionDigits);
+        if (!DefaultNumberOption(cx, mxfd, 0, 100, &maxFracDigits)) {
+          return false;
+        }
       }
 
       MOZ_ASSERT(minFracDigits.isSome() || maxFracDigits.isSome(),

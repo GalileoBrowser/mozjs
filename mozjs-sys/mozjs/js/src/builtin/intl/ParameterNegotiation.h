@@ -198,6 +198,18 @@ inline bool GetBooleanOrStringNumberFormatOption(
 }
 
 /**
+ * Names the option being validated, for Chromium-policy diagnostics. The
+ * name must be a permanent atom.
+ */
+class MOZ_STACK_CLASS AutoNumberOptionName {
+  PropertyName* previous_;
+
+ public:
+  explicit AutoNumberOptionName(PropertyName* name);
+  ~AutoNumberOptionName();
+};
+
+/**
  * DefaultNumberOption ( value, minimum, maximum, fallback )
  *
  * If |value| in not undefined, convert it to a number and then validate against

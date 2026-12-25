@@ -21,6 +21,12 @@ class JS_PUBLIC_API JSTracer;
 namespace js::intl {
 
 /**
+ * Report a malformed language tag the way V8 does.
+ */
+void ReportChromiumInvalidLanguageTag(JSContext* cx,
+                                      JS::Handle<JSLinearString*> str);
+
+/**
  * Parse a string Unicode BCP 47 locale identifier. If successful, store in
  * |result| and return true. Otherwise return false.
  */

@@ -89,6 +89,15 @@ static void ReportInvalidOptionError(JSContext* cx, double number) {
                             JSMSG_INVALID_DIGITS_VALUE, str);
 }
 
+js::intl::AutoNumberOptionName::AutoNumberOptionName(PropertyName* name)
+    : previous_(sNumberOptionName) {
+  sNumberOptionName = name;
+}
+
+js::intl::AutoNumberOptionName::~AutoNumberOptionName() {
+  sNumberOptionName = previous_;
+}
+
 /**
  * GetOption ( options, property, type, values, default )
  */

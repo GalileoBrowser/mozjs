@@ -1080,3 +1080,4 @@ MSG_DEF(JSMSG_CHROMIUM_ATOMIC_INDEX, 1, JSEXN_RANGEERR, "Invalid atomic access i
 MSG_DEF(JSMSG_CHROMIUM_INTL_NUMBER_OPTION, 1, JSEXN_RANGEERR, "{0} value is out of range.")
 MSG_DEF(JSMSG_CHROMIUM_RELATIVE_TIME_UNIT, 1, JSEXN_RANGEERR, "Invalid unit argument for Intl.RelativeTimeFormat.prototype.format() '{0}'")
 MSG_DEF(JSMSG_CHROMIUM_NOT_SHARED_TYPED_ARRAY, 1, JSEXN_TYPEERR, "{0} is not a shared typed array.")
+MSG_DEF(JSMSG_CHROMIUM_INVALID_ARGUMENT, 0, JSEXN_TYPEERR, "invalid_argument")

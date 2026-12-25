@@ -47,6 +47,104 @@
   return true;
 }
 
+// V8's JSLocale::StartsWithUnicodeLanguageId: a tag that passes this loose
+// check is lower-cased before ICU rejects it, and reported in that form.
+static bool ChromiumStartsWithUnicodeLanguageId(const char* chars) {
+  auto isAlpha = [](char c) {
+    return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z');
+  };
+  auto isDigit = [](char c) { return c >= '0' && c <= '9'; };
+  auto all = [](const char* b, const char* e, auto pred) {
+    for (; b < e; b++) {
+      if (!pred(*b)) {
+        return false;
+      }
+    }
+    return true;
+  };
+  auto isAlnum = [&](char c) { return isAlpha(c) || isDigit(c); };
+
+  // Split on '-' as std::getline does: a trailing empty token is dropped.
+  const char* starts[64];
+  const char* ends[64];
+  size_t count = 0;
+  const char* p = chars;
+  while (*p) {
+    const char* e = p;
+    while (*e && *e != '-') {
+      e++;
+    }
+    if (count == 64) {
+      return false;
+    }
+    starts[count] = p;
+    ends[count] = e;
+    count++;
+    p = *e ? e + 1 : e;
+  }
+  if (count == 0) {
+    return false;
+  }
+  auto len = [&](size_t i) { return size_t(ends[i] - starts[i]); };
+  auto isSingleton = [&](size_t i) {
+    return len(i) == 1 && isAlnum(*starts[i]);
+  };
+  size_t l0 = len(0);
+  if (!(((l0 >= 2 && l0 <= 3) || (l0 >= 5 && l0 <= 8)) &&
+        all(starts[0], ends[0], isAlpha))) {
+    return false;
+  }
+  if (count == 1) {
+    return true;
+  }
+  if (isSingleton(1)) {
+    return true;
+  }
+  size_t index = 1;
+  if (len(index) == 4 && all(starts[index], ends[index], isAlpha)) {
+    index++;
+    if (index == count) {
+      return true;
+    }
+  }
+  if ((len(index) == 2 && all(starts[index], ends[index], isAlpha)) ||
+      (len(index) == 3 && all(starts[index], ends[index], isDigit))) {
+    index++;
+  }
+  for (; index < count; index++) {
+    if (isSingleton(index)) {
+      return true;
+    }
+    size_t n = len(index);
+    bool variant =
+        (n >= 5 && n <= 8 && all(starts[index], ends[index], isAlnum)) ||
+        (n == 4 && isDigit(*starts[index]) &&
+         all(starts[index], ends[index], isAlnum));
+    if (!variant) {
+      return false;
+    }
+  }
+  return true;
+}
+
+void js::intl::ReportChromiumInvalidLanguageTag(JSContext* cx,
+                                                Handle<JSLinearString*> str) {
+  UniqueChars localeChars = StringToNewUTF8CharsZ(cx, *str);
+  if (!localeChars) {
+    return;
+  }
+  if (ChromiumStartsWithUnicodeLanguageId(localeChars.get())) {
+    for (char* c = localeChars.get(); *c; c++) {
+      if (*c >= 'A' && *c <= 'Z') {
+        *c = char(*c - 'A' + 'a');
+      }
+    }
+  }
+  JS_ReportErrorNumberUTF8(cx, GetErrorMessage, nullptr,
+                           JSMSG_CHROMIUM_INVALID_LANGUAGE_TAG,
+                           localeChars.get());
+}
+
 bool js::intl::ParseLocale(JSContext* cx, Handle<JSLinearString*> str,
                                mozilla::intl::Locale& result,
                                bool forLocaleConstructor) {
@@ -69,11 +167,7 @@ bool js::intl::ParseLocale(JSContext* cx, Handle<JSLinearString*> str,
                                 JSMSG_CHROMIUM_INVALID_LOCALE);
       return false;
     }
-    if (UniqueChars localeChars = StringToNewUTF8CharsZ(cx, *str)) {
-      JS_ReportErrorNumberUTF8(cx, GetErrorMessage, nullptr,
-                               JSMSG_CHROMIUM_INVALID_LANGUAGE_TAG,
-                               localeChars.get());
-    }
+    ReportChromiumInvalidLanguageTag(cx, str);
     return false;
   }
 

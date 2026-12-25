@@ -2421,6 +2421,10 @@ static JSLinearString* ValidateAndCanonicalizeLanguageTag(
   if (result.isErr()) {
     if (result.unwrapErr() ==
         mozilla::intl::Locale::CanonicalizationError::DuplicateVariant) {
+      if (cx->realm()->creationOptions().compactNativeFunctionSource()) {
+        ReportChromiumInvalidLanguageTag(cx, string);
+        return nullptr;
+      }
       JS_ReportErrorNumberASCII(cx, GetErrorMessage, nullptr,
                                 JSMSG_DUPLICATE_VARIANT_SUBTAG);
     } else {

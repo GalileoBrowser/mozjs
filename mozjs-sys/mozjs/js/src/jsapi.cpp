@@ -253,10 +253,11 @@ JS::UniqueChars js::ChromiumReceiverDescription(JSContext* cx,
           if (!description.append(tag)) {
             return nullptr;
           }
-        } else if (!description.append(
-                       object->is<ArrayObject>()
-                           ? "Array"
-                           : object->is<ErrorObject>() ? "Error" : "Object")) {
+        } else if (!(object->is<ArrayObject>()
+                         ? description.append("Array")
+                         : object->is<ErrorObject>()
+                               ? description.append("Error")
+                               : description.append("Object"))) {
           return nullptr;
         }
         if (!description.append(']')) {

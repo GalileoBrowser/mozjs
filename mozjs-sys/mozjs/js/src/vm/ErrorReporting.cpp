@@ -320,8 +320,15 @@ static void ReportCompileErrorImpl(FrontendContext* fc,
       if (chromiumNumber != JSMSG_NOT_AN_ERROR) {
         err.errorNumber = chromiumNumber;
         const char* messageArgs[] = {argument.get(), nullptr};
+        // A message without operands must not be handed an argument array.
+        const bool takesArgument =
+            js_ErrorFormatString[chromiumNumber].argCount > 0;
+        if (takesArgument && !argument) {
+          return;
+        }
         if (!ExpandChromiumCompileError(
-                fc, chromiumNumber, argument ? messageArgs : nullptr, &err)) {
+                fc, chromiumNumber, takesArgument ? messageArgs : nullptr,
+                &err)) {
           return;
         }
         fc->reportError(std::move(err));

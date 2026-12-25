@@ -1075,3 +1075,5 @@ MSG_DEF(JSMSG_CHROMIUM_LOCALE_ARGUMENT_EMPTY, 0, JSEXN_RANGEERR, "First argument
 MSG_DEF(JSMSG_CHROMIUM_ACCESSOR_NOT_FUNCTION, 2, JSEXN_TYPEERR, "{0} must be a function: {1}")
 MSG_DEF(JSMSG_CHROMIUM_INVALID_DESCRIPTOR, 1, JSEXN_TYPEERR, "Invalid property descriptor. Cannot both specify accessors and a value or writable attribute, {0}")
 MSG_DEF(JSMSG_CHROMIUM_TYPED_ARRAY_OFFSET, 0, JSEXN_RANGEERR, "offset is out of bounds")
+MSG_DEF(JSMSG_CHROMIUM_DATA_VIEW_BUFFER, 0, JSEXN_TYPEERR, "First argument to DataView constructor must be an ArrayBuffer")
+MSG_DEF(JSMSG_CHROMIUM_ATOMIC_INDEX, 1, JSEXN_RANGEERR, "Invalid atomic access index: {0}")

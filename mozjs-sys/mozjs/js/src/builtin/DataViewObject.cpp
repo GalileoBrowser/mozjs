@@ -347,6 +347,13 @@ bool DataViewObject::construct(JSContext* cx, unsigned argc, Value* vp) {
     return false;
   }
 
+  if (!args.get(0).isObject() &&
+      cx->realm()->creationOptions().compactNativeFunctionSource()) {
+    JS_ReportErrorNumberASCII(cx, GetErrorMessage, nullptr,
+                              JSMSG_CHROMIUM_DATA_VIEW_BUFFER);
+    return false;
+  }
+
   RootedObject bufobj(cx);
   if (!GetFirstArgumentAsObject(cx, args, "DataView constructor", &bufobj)) {
     return false;

@@ -11,6 +11,8 @@
 
 #include "builtin/AtomicsObject.h"
 
+#include <inttypes.h>
+#include "mozilla/Sprintf.h"
 #include "mozilla/Atomics.h"
 #include "mozilla/DebugOnly.h"
 #include "mozilla/FloatingPoint.h"
@@ -34,6 +36,7 @@
 #include "vm/Compartment-inl.h"
 #include "vm/JSObject-inl.h"
 #include "vm/Realm-inl.h"
+#include "vm/Realm.h"
 
 using namespace js;
 
@@ -145,6 +148,13 @@ static bool ValidateAtomicAccess(JSContext* cx,
 
   // Step 5.
   if (accessIndex >= *length) {
+    if (cx->realm()->creationOptions().compactNativeFunctionSource()) {
+      char number[32];
+      SprintfLiteral(number, "%" PRIu64, accessIndex);
+      JS_ReportErrorNumberASCII(cx, GetErrorMessage, nullptr,
+                                JSMSG_CHROMIUM_ATOMIC_INDEX, number);
+      return false;
+    }
     return ReportOutOfRange(cx);
   }
 

@@ -70,6 +70,24 @@ struct ErrorMetadata {
   // load.  See the comment in TransitiveCompileOptions in jsapi.h for
   // details.
   bool isMuted;
+
+  // Whether the error is in strict mode code. Only filled in for errors for
+  // which SyntaxErrorDependsOnStrictMode() holds.
+  bool strictMode = false;
+};
+
+// Whether an embedder's wording of a syntax error can depend on strictness.
+// These are reported by the parser proper, which always knows it.
+extern bool SyntaxErrorDependsOnStrictMode(unsigned errorNumber);
+
+// Marks the compilation of source text assembled by the Function constructor
+// and its relatives, which V8 parses inside parentheses.
+class MOZ_RAII AutoCompilingDynamicFunction {
+  bool previous_;
+
+ public:
+  AutoCompilingDynamicFunction();
+  ~AutoCompilingDynamicFunction();
 };
 
 class CompileError : public JSErrorReport {

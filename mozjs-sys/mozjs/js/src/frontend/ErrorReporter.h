@@ -144,6 +144,9 @@ class ErrorReportMixin : public StrictModeGetter {
     if (!computeErrorMetadata(&metadata, offset)) {
       return;
     }
+    if (SyntaxErrorDependsOnStrictMode(errorNumber)) {
+      metadata.strictMode = strictMode();
+    }
 
     ReportCompileErrorLatin1VA(getContext(), std::move(metadata),
                                std::move(notes), errorNumber, args);
@@ -301,6 +304,7 @@ class ErrorReportMixin : public StrictModeGetter {
     if (!computeErrorMetadata(&metadata, offset)) {
       return false;
     }
+    metadata.strictMode = true;
 
     ReportCompileErrorLatin1VA(getContext(), std::move(metadata),
                                std::move(notes), errorNumber, args);

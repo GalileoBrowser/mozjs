@@ -3555,7 +3555,9 @@ bool GeneralParser<ParseHandler, Unit>::functionFormalParametersAndBody(
   // When parsing something for new Function() we have to make sure to
   // only treat a certain part of the source as a parameter list.
   if (parameterListEnd.isSome() && parameterListEnd.value() != pos().begin) {
-    error(JSMSG_UNEXPECTED_PARAMLIST_END);
+    error(pos().begin < parameterListEnd.value()
+              ? JSMSG_PARAMLIST_ENDS_EARLY
+              : JSMSG_UNEXPECTED_PARAMLIST_END);
     return false;
   }
 

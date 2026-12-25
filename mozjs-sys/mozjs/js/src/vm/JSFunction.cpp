@@ -40,6 +40,7 @@
 #include "vm/BooleanObject.h"
 #include "vm/BoundFunctionObject.h"
 #include "vm/Compartment.h"
+#include "vm/ErrorReporting.h"         // js::AutoCompilingDynamicFunction
 #include "vm/FunctionFlags.h"          // js::FunctionFlags
 #include "vm/GeneratorAndAsyncKind.h"  // js::GeneratorKind, js::FunctionAsyncKind
 #include "vm/GlobalObject.h"
@@ -1629,6 +1630,7 @@ static bool CreateDynamicFunction(JSContext* cx, const CallArgs& args,
 
   RootedFunction fun(cx);
   JSProtoKey protoKey;
+  AutoCompilingDynamicFunction compilingDynamicFunction;
   if (isAsync) {
     if (isGenerator) {
       fun = CompileStandaloneAsyncGenerator(cx, options, srcBuf,

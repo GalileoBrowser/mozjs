@@ -290,11 +290,28 @@ bool js::Throw(JSContext* cx, HandleId id, unsigned errorNumber,
 
 /*** PropertyDescriptor operations and DefineProperties *********************/
 
+// V8 names the accessor and prints the value that is not a function.
+static void ReportBadAccessorField(JSContext* cx, HandleValue value,
+                                   const char* fieldName) {
+  if (cx->realm()->creationOptions().compactNativeFunctionSource()) {
+    UniqueChars description = ChromiumReceiverDescription(cx, value);
+    if (description) {
+      JS_ReportErrorNumberUTF8(
+          cx, GetErrorMessage, nullptr, JSMSG_CHROMIUM_ACCESSOR_NOT_FUNCTION,
+          strcmp(fieldName, "getter") == 0 ? "Getter" : "Setter",
+          description.get());
+    }
+    return;
+  }
+  JS_ReportErrorNumberASCII(cx, GetErrorMessage, nullptr,
+                            JSMSG_BAD_GET_SET_FIELD, fieldName);
+}
+
 static Result<> CheckCallable(JSContext* cx, JSObject* obj,
                               const char* fieldName) {
   if (obj && !obj->isCallable()) {
-    JS_ReportErrorNumberASCII(cx, GetErrorMessage, nullptr,
-                              JSMSG_BAD_GET_SET_FIELD, fieldName);
+    RootedValue value(cx, ObjectValue(*obj));
+    ReportBadAccessorField(cx, value, fieldName);
     return cx->alreadyReportedError();
   }
   return Ok();
@@ -373,8 +390,7 @@ bool js::ToPropertyDescriptor(JSContext* cx, HandleValue descval,
     } else if (v.isUndefined()) {
       getter = nullptr;
     } else {
-      JS_ReportErrorNumberASCII(cx, GetErrorMessage, nullptr,
-                                JSMSG_BAD_GET_SET_FIELD, "getter");
+      ReportBadAccessorField(cx, v, "getter");
       return false;
     }
   }
@@ -395,8 +411,7 @@ bool js::ToPropertyDescriptor(JSContext* cx, HandleValue descval,
     } else if (v.isUndefined()) {
       setter = nullptr;
     } else {
-      JS_ReportErrorNumberASCII(cx, GetErrorMessage, nullptr,
-                                JSMSG_BAD_GET_SET_FIELD, "setter");
+      ReportBadAccessorField(cx, v, "setter");
       return false;
     }
   }
@@ -404,6 +419,17 @@ bool js::ToPropertyDescriptor(JSContext* cx, HandleValue descval,
   // Step 15.
   if (hasGet || hasSet) {
     if (hasValue || hasWritable) {
+      if (cx->realm()->creationOptions().compactNativeFunctionSource()) {
+        RootedValue descriptorValue(cx, ObjectValue(*obj));
+        UniqueChars description =
+            ChromiumReceiverDescription(cx, descriptorValue);
+        if (description) {
+          JS_ReportErrorNumberUTF8(cx, GetErrorMessage, nullptr,
+                                   JSMSG_CHROMIUM_INVALID_DESCRIPTOR,
+                                   description.get());
+        }
+        return false;
+      }
       JS_ReportErrorNumberASCII(cx, GetErrorMessage, nullptr,
                                 JSMSG_INVALID_DESCRIPTOR);
       return false;

@@ -568,13 +568,22 @@ static bool Locale(JSContext* cx, unsigned argc, Value* vp) {
   } else if (tagValue.isString()) {
     tagStr = tagValue.toString();
   } else {
-    JS_ReportErrorNumberASCII(cx, GetErrorMessage, nullptr,
-                              JSMSG_INVALID_LOCALES_ELEMENT);
+    JS_ReportErrorNumberASCII(
+        cx, GetErrorMessage, nullptr,
+        cx->realm()->creationOptions().compactNativeFunctionSource()
+            ? JSMSG_CHROMIUM_LOCALE_ARGUMENT_TYPE
+            : JSMSG_INVALID_LOCALES_ELEMENT);
     return false;
   }
 
   Rooted<JSLinearString*> tagLinearStr(cx, tagStr->ensureLinear(cx));
   if (!tagLinearStr) {
+    return false;
+  }
+  if (tagLinearStr->empty() &&
+      cx->realm()->creationOptions().compactNativeFunctionSource()) {
+    JS_ReportErrorNumberASCII(cx, GetErrorMessage, nullptr,
+                              JSMSG_CHROMIUM_LOCALE_ARGUMENT_EMPTY);
     return false;
   }
 

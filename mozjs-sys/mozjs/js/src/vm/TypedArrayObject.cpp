@@ -1917,7 +1917,11 @@ static bool SetTypedArrayFromTypedArray(JSContext* cx,
 
   // Steps 13-14 (Split into two checks to provide better error messages).
   if (targetOffset > targetLength) {
-    JS_ReportErrorNumberASCII(cx, GetErrorMessage, nullptr, JSMSG_BAD_INDEX);
+    JS_ReportErrorNumberASCII(
+        cx, GetErrorMessage, nullptr,
+        cx->realm()->creationOptions().compactNativeFunctionSource()
+            ? JSMSG_CHROMIUM_TYPED_ARRAY_OFFSET
+            : JSMSG_BAD_INDEX);
     return false;
   }
 

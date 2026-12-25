@@ -1070,3 +1070,8 @@ MSG_DEF(JSMSG_CHROMIUM_NULL_TO_OBJECT, 0, JSEXN_TYPEERR, "Cannot convert undefin
 MSG_DEF(JSMSG_CHROMIUM_START_OFFSET_OUT_OF_BUFFER, 1, JSEXN_RANGEERR, "Start offset {0} is outside the bounds of the buffer")
 MSG_DEF(JSMSG_CHROMIUM_INVALID_DATA_VIEW_LENGTH, 1, JSEXN_RANGEERR, "Invalid DataView length {0}")
 MSG_DEF(JSMSG_CHROMIUM_INTL_OPTION_VALUE, 3, JSEXN_RANGEERR, "Value {0} out of range for {1} options property {2}")
+MSG_DEF(JSMSG_CHROMIUM_LOCALE_ARGUMENT_TYPE, 0, JSEXN_TYPEERR, "First argument to Intl.Locale constructor can't be empty or missing")
+MSG_DEF(JSMSG_CHROMIUM_LOCALE_ARGUMENT_EMPTY, 0, JSEXN_RANGEERR, "First argument to Intl.Locale constructor can't be empty or missing")
+MSG_DEF(JSMSG_CHROMIUM_ACCESSOR_NOT_FUNCTION, 2, JSEXN_TYPEERR, "{0} must be a function: {1}")
+MSG_DEF(JSMSG_CHROMIUM_INVALID_DESCRIPTOR, 1, JSEXN_TYPEERR, "Invalid property descriptor. Cannot both specify accessors and a value or writable attribute, {0}")
+MSG_DEF(JSMSG_CHROMIUM_TYPED_ARRAY_OFFSET, 0, JSEXN_RANGEERR, "offset is out of bounds")

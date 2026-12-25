@@ -1117,7 +1117,7 @@ JSString* js::fun_toStringHelper(JSContext* cx, HandleObject obj,
 
     JS_ReportErrorNumberASCII(
         cx, GetErrorMessage, nullptr,
-        cx->realm()->creationOptions().compactNativeFunctionSource()
+        cx->realm()->creationOptions().chromiumProfile()
             ? JSMSG_CHROMIUM_FUNCTION_TO_STRING
             : JSMSG_INCOMPATIBLE_PROTO,
         "Function", "toString", "object");
@@ -1229,7 +1229,7 @@ bool js::fun_apply(JSContext* cx, unsigned argc, Value* vp) {
   if (!args[1].isObject()) {
     JS_ReportErrorNumberASCII(
         cx, GetErrorMessage, nullptr,
-        cx->realm()->creationOptions().compactNativeFunctionSource()
+        cx->realm()->creationOptions().chromiumProfile()
             ? JSMSG_CHROMIUM_APPLY_ARGUMENTS
             : JSMSG_BAD_APPLY_ARGS,
         "apply");
@@ -2414,7 +2414,7 @@ void js::ReportIncompatibleMethod(JSContext* cx, const CallArgs& args,
   if (JSFunction* fun = ReportIfNotFunction(cx, args.calleev())) {
     UniqueChars funNameBytes;
     if (const char* funName = GetFunctionNameBytes(cx, fun, &funNameBytes)) {
-      if (cx->realm()->creationOptions().compactNativeFunctionSource()) {
+      if (cx->realm()->creationOptions().chromiumProfile()) {
         ReportChromiumIncompatibleReceiver(cx, thisv, clasp->name, funName);
         return;
       }
@@ -2429,7 +2429,7 @@ void js::ReportIncompatible(JSContext* cx, const CallArgs& args) {
   if (JSFunction* fun = ReportIfNotFunction(cx, args.calleev())) {
     UniqueChars funNameBytes;
     if (const char* funName = GetFunctionNameBytes(cx, fun, &funNameBytes)) {
-      if (cx->realm()->creationOptions().compactNativeFunctionSource()) {
+      if (cx->realm()->creationOptions().chromiumProfile()) {
         if (const char* owner = ChromiumBuiltinOwnerName(cx, fun)) {
           ReportChromiumIncompatibleReceiver(cx, args.thisv(), owner, funName);
           return;

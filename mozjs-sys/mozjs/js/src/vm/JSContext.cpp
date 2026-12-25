@@ -598,7 +598,7 @@ void js::ReportIsNullOrUndefinedForPropertyAccess(JSContext* cx, HandleValue v,
   MOZ_ASSERT(v.isNullOrUndefined());
 
   if (vIndex == JSDVG_IGNORE_STACK) {
-    if (cx->realm()->creationOptions().compactNativeFunctionSource()) {
+    if (cx->realm()->creationOptions().chromiumProfile()) {
       JS_ReportErrorNumberASCII(cx, GetErrorMessage, nullptr,
                                 JSMSG_CHROMIUM_NULL_TO_OBJECT);
       return;
@@ -630,7 +630,8 @@ void js::ReportIsNullOrUndefinedForPropertyAccess(JSContext* cx, HandleValue v,
   MOZ_ASSERT(v.isNullOrUndefined());
 
   if (cx->realm()->creationOptions().compactNativeFunctionSource()) {
-    if (CurrentOpIsPropertyAssignment(cx)) {
+    if (cx->realm()->creationOptions().chromiumProfile() &&
+        CurrentOpIsPropertyAssignment(cx)) {
       RootedValue keyValue(cx, IdToValue(key));
       if (keyValue.isSymbol() &&
           !SymbolDescriptiveString(cx, keyValue.toSymbol(), &keyValue)) {

@@ -68,7 +68,7 @@ static bool SymbolClassFinish(JSContext* cx, HandleObject ctor,
   unsigned attrs = JSPROP_READONLY | JSPROP_PERMANENT;
   WellKnownSymbols* wks = cx->runtime()->wellKnownSymbols;
   bool defined[JS::WellKnownSymbolLimit] = {};
-  if (cx->realm()->creationOptions().compactNativeFunctionSource()) {
+  if (cx->realm()->creationOptions().chromiumProfile()) {
     // The Chromium-compatible realm policy installs these permanent
     // properties in V8's order. They cannot be reordered once defined.
     static constexpr const char* order[] = {

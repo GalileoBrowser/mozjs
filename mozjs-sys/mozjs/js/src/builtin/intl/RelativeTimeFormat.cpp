@@ -465,7 +465,7 @@ static bool SingularRelativeTimeUnit(
              StringEqualsLiteral(unit, "years")) {
     *result = FormatUnit::Year;
   } else {
-    if (cx->realm()->creationOptions().compactNativeFunctionSource()) {
+    if (cx->realm()->creationOptions().chromiumProfile()) {
       if (UniqueChars unitChars = StringToNewUTF8CharsZ(cx, *unit)) {
         JS_ReportErrorNumberUTF8(cx, GetErrorMessage, nullptr,
                                  JSMSG_CHROMIUM_RELATIVE_TIME_UNIT,

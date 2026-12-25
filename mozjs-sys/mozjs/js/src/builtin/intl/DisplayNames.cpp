@@ -312,7 +312,7 @@ static bool DisplayNames(JSContext* cx, const CallArgs& args,
 
   // ResolveOptions, steps 2-3.
   if (!args.get(1).isObject() &&
-      cx->realm()->creationOptions().compactNativeFunctionSource()) {
+      cx->realm()->creationOptions().chromiumProfile()) {
     JS_ReportErrorNumberASCII(cx, GetErrorMessage, nullptr,
                               JSMSG_CHROMIUM_INVALID_ARGUMENT);
     return false;

@@ -46,7 +46,7 @@ static void ReportInvalidOptionValue(
     JSContext* cx, PropertyName* property, JSLinearString* value,
     JSErrNum errorNumber = JSMSG_INVALID_OPTION_VALUE) {
   if (errorNumber == JSMSG_INVALID_OPTION_VALUE && sIntlServiceName &&
-      cx->realm()->creationOptions().compactNativeFunctionSource()) {
+      cx->realm()->creationOptions().chromiumProfile()) {
     // V8 names the service and prints the value as written.
     auto propertyChars = EncodeAscii(cx, property);
     UniqueChars valueChars = StringToNewUTF8CharsZ(cx, *value);
@@ -73,7 +73,7 @@ static thread_local PropertyName* sNumberOptionName = nullptr;
 
 static void ReportInvalidOptionError(JSContext* cx, double number) {
   if (sNumberOptionName &&
-      cx->realm()->creationOptions().compactNativeFunctionSource()) {
+      cx->realm()->creationOptions().chromiumProfile()) {
     // V8 names the option instead of the value.
     if (auto propertyChars = EncodeAscii(cx, sNumberOptionName)) {
       JS_ReportErrorNumberASCII(cx, GetErrorMessage, nullptr,

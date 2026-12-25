@@ -130,7 +130,7 @@ bool DataViewObject::getAndCheckConstructorArgs(
 
   // Step 7.
   if (offset > bufferByteLength) {
-    if (cx->realm()->creationOptions().compactNativeFunctionSource()) {
+    if (cx->realm()->creationOptions().chromiumProfile()) {
       char number[32];
       SprintfLiteral(number, "%" PRIu64, uint64_t(offset));
       JS_ReportErrorNumberASCII(cx, GetErrorMessage, nullptr,
@@ -165,7 +165,7 @@ bool DataViewObject::getAndCheckConstructorArgs(
 
     // Step 9.b.
     if (offset + viewByteLength > bufferByteLength) {
-      if (cx->realm()->creationOptions().compactNativeFunctionSource()) {
+      if (cx->realm()->creationOptions().chromiumProfile()) {
         char number[32];
         SprintfLiteral(number, "%" PRIu64, uint64_t(viewByteLength));
         JS_ReportErrorNumberASCII(cx, GetErrorMessage, nullptr,
@@ -348,7 +348,7 @@ bool DataViewObject::construct(JSContext* cx, unsigned argc, Value* vp) {
   }
 
   if (!args.get(0).isObject() &&
-      cx->realm()->creationOptions().compactNativeFunctionSource()) {
+      cx->realm()->creationOptions().chromiumProfile()) {
     JS_ReportErrorNumberASCII(cx, GetErrorMessage, nullptr,
                               JSMSG_CHROMIUM_DATA_VIEW_BUFFER);
     return false;

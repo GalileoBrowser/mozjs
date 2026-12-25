@@ -1686,6 +1686,19 @@ bool Servo_UsesCompactNativeFunctionSource(JSObject* object) {
 }
 #endif
 
+// Likewise for a realm its embedding presents as Chromium itself.
+bool Servo_UsesChromiumProfile(JSObject* object);
+
+#ifndef RUST_BINDGEN
+bool Servo_UsesChromiumProfile(JSObject* object) {
+  if (!object) {
+    return false;
+  }
+  JS::Realm* realm = JS::GetObjectRealmOrNull(object);
+  return realm && JS::RealmCreationOptionsRef(realm).chromiumProfile();
+}
+#endif
+
 // These opaque frontend objects contain no live JS heap values. The embedding
 // owns them exclusively and may move them between threads, but must not access
 // one concurrently. Keep the engine initialized throughout their lifetime.

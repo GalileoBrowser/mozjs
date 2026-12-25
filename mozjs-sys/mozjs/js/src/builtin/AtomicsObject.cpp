@@ -149,7 +149,7 @@ static bool ValidateAtomicAccess(JSContext* cx,
 
   // Step 5.
   if (accessIndex >= *length) {
-    if (cx->realm()->creationOptions().compactNativeFunctionSource()) {
+    if (cx->realm()->creationOptions().chromiumProfile()) {
       char number[32];
       SprintfLiteral(number, "%" PRIu64, accessIndex);
       JS_ReportErrorNumberASCII(cx, GetErrorMessage, nullptr,
@@ -1397,7 +1397,7 @@ static bool DoWait(JSContext* cx, bool isAsync, HandleValue objv,
 
   // Step 3
   if (!unwrappedTypedArray->isSharedMemory()) {
-    if (cx->realm()->creationOptions().compactNativeFunctionSource()) {
+    if (cx->realm()->creationOptions().chromiumProfile()) {
       UniqueChars description = ChromiumReceiverDescription(cx, objv);
       if (description) {
         JS_ReportErrorNumberUTF8(cx, GetErrorMessage, nullptr,

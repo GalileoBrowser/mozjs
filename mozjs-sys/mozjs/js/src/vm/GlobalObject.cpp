@@ -474,8 +474,12 @@ bool GlobalObject::resolveConstructor(JSContext* cx,
 
   const bool compactOrder =
       cx->realm()->creationOptions().compactNativeFunctionSource();
-  const auto constructorOrder = NativeBuiltinInitializationOrder(key, false);
-  const auto prototypeOrder = NativeBuiltinInitializationOrder(key, true);
+  const bool chromiumProfile =
+      cx->realm()->creationOptions().chromiumProfile();
+  const auto constructorOrder =
+      NativeBuiltinInitializationOrder(key, false, chromiumProfile);
+  const auto prototypeOrder =
+      NativeBuiltinInitializationOrder(key, true, chromiumProfile);
   const bool orderedClass =
       compactOrder && (!constructorOrder.empty() || !prototypeOrder.empty());
 
@@ -542,9 +546,9 @@ bool GlobalObject::resolveConstructor(JSContext* cx,
       return false;
     }
     // Number's permanent constants follow parseFloat/parseInt, which only its
-    // finish hook can install; that hook defines the constants in this policy.
+    // finish hook can install; in a Chromium realm that hook defines them.
     if (!DefineOrderedNativeMembers(cx, ctor, clasp->specConstructorFunctions(),
-                                    key == JSProto_Number
+                                    key == JSProto_Number && chromiumProfile
                                         ? nullptr
                                         : clasp->specConstructorProperties(),
                                     constructorOrder)) {

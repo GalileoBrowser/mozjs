@@ -1139,7 +1139,7 @@ bool ArrayBufferObject::class_constructor(JSContext* cx, unsigned argc,
   // Step 2.
   uint64_t byteLength;
   if (!ToIndex(cx, args.get(0),
-               cx->realm()->creationOptions().compactNativeFunctionSource()
+               cx->realm()->creationOptions().chromiumProfile()
                    ? JSMSG_CHROMIUM_ARRAY_BUFFER_LENGTH
                    : JSMSG_BAD_INDEX,
                &byteLength)) {

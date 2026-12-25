@@ -753,7 +753,7 @@ JSString* js::ObjectClassToString(JSContext* cx, JSObject* obj) {
 static bool obj_setPrototypeOf(JSContext* cx, unsigned argc, Value* vp) {
   CallArgs args = CallArgsFromVp(argc, vp);
 
-  if (cx->realm()->creationOptions().compactNativeFunctionSource()) {
+  if (cx->realm()->creationOptions().chromiumProfile()) {
     // V8 checks the operands in specification order, with missing
     // arguments read as undefined.
     if (args.get(0).isNullOrUndefined()) {

@@ -90,6 +90,8 @@ bool js::ReportCompileWarning(FrontendContext* fc, ErrorMetadata&& metadata,
 }
 
 static void SelectNativeErrorFormat(JSContext* cx, JSErrorCallback* callback);
+static const JSErrorFormatString* ChromiumProfileErrorMessage(void* userRef,
+                                                              unsigned number);
 
 // ---------------------------------------------------------------------------
 // Chromium-compatible realm policy for parser diagnostics.
@@ -434,7 +436,8 @@ static void ReportCompileErrorImpl(FrontendContext* fc,
   JSErrorCallback callback = GetErrorMessage;
   if (JSContext* cx = fc->maybeCurrentJSContext()) {
     SelectNativeErrorFormat(cx, &callback);
-    if (callback != GetErrorMessage && argumentsType != ArgumentsAreUnicode &&
+    if (callback == ChromiumProfileErrorMessage &&
+        argumentsType != ArgumentsAreUnicode &&
         IsUnexpectedTokenDiagnostic(errorNumber)) {
       const char* firstArgument = nullptr;
       if (js_ErrorFormatString[errorNumber].argCount > 0) {
@@ -906,6 +909,15 @@ static const JSErrorFormatString* ChromiumNativeErrorMessage(void* userRef,
           JSEXN_TYPEERR};
       return &format;
     }
+    default:
+      return GetErrorMessage(userRef, number);
+  }
+}
+
+// The remaining diagnostics of a realm that presents itself as Chromium.
+static const JSErrorFormatString* ChromiumProfileErrorMessage(void* userRef,
+                                                              unsigned number) {
+  switch (number) {
     // Same call-site arguments as the engine's own message, V8's wording.
     // A format may leave an argument unused.
     case JSMSG_DUPLICATE_VARIANT_SUBTAG: {
@@ -1299,13 +1311,18 @@ static const JSErrorFormatString* ChromiumNativeErrorMessage(void* userRef,
       return &format;
     }
     default:
-      return GetErrorMessage(userRef, number);
+      return ChromiumNativeErrorMessage(userRef, number);
   }
 }
 
 static void SelectNativeErrorFormat(JSContext* cx, JSErrorCallback* callback) {
-  if (*callback == GetErrorMessage && cx->realm() &&
-      cx->realm()->creationOptions().compactNativeFunctionSource()) {
+  if (*callback != GetErrorMessage || !cx->realm()) {
+    return;
+  }
+  const auto& options = cx->realm()->creationOptions();
+  if (options.chromiumProfile()) {
+    *callback = ChromiumProfileErrorMessage;
+  } else if (options.compactNativeFunctionSource()) {
     *callback = ChromiumNativeErrorMessage;
   }
 }

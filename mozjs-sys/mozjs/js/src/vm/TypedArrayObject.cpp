@@ -625,7 +625,7 @@ class TypedArrayObjectTemplate {
       //
       // Check if |byteOffset| valid.
       if (byteOffset > bufferByteLength) {
-        if (cx->realm()->creationOptions().compactNativeFunctionSource()) {
+        if (cx->realm()->creationOptions().chromiumProfile()) {
           char number[32];
           SprintfLiteral(number, "%" PRIu64, uint64_t(byteOffset));
           JS_ReportErrorNumberASCII(cx, GetErrorMessage, nullptr,
@@ -1919,7 +1919,7 @@ static bool SetTypedArrayFromTypedArray(JSContext* cx,
   if (targetOffset > targetLength) {
     JS_ReportErrorNumberASCII(
         cx, GetErrorMessage, nullptr,
-        cx->realm()->creationOptions().compactNativeFunctionSource()
+        cx->realm()->creationOptions().chromiumProfile()
             ? JSMSG_CHROMIUM_TYPED_ARRAY_OFFSET
             : JSMSG_BAD_INDEX);
     return false;
@@ -1984,7 +1984,7 @@ static bool SetTypedArrayFromArrayLike(JSContext* cx,
   if (targetOffset > targetLength) {
     JS_ReportErrorNumberASCII(
         cx, GetErrorMessage, nullptr,
-        cx->realm()->creationOptions().compactNativeFunctionSource()
+        cx->realm()->creationOptions().chromiumProfile()
             ? JSMSG_CHROMIUM_TYPED_ARRAY_OFFSET
             : JSMSG_BAD_INDEX);
     return false;
@@ -2049,7 +2049,7 @@ static bool TypedArray_set(JSContext* cx, const CallArgs& args) {
     if (targetOffset < 0) {
       JS_ReportErrorNumberASCII(
           cx, GetErrorMessage, nullptr,
-          cx->realm()->creationOptions().compactNativeFunctionSource()
+          cx->realm()->creationOptions().chromiumProfile()
               ? JSMSG_CHROMIUM_TYPED_ARRAY_OFFSET
               : JSMSG_BAD_INDEX);
       return false;

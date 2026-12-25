@@ -400,7 +400,7 @@ static bool intrinsic_ThrowChromiumApplyNonFunction(JSContext* cx,
                                                     unsigned argc, Value* vp) {
   CallArgs args = CallArgsFromVp(argc, vp);
   MOZ_ASSERT(args.length() == 1);
-  if (cx->realm()->creationOptions().compactNativeFunctionSource()) {
+  if (cx->realm()->creationOptions().chromiumProfile()) {
     ReportChromiumApplyNonFunction(cx, args[0]);
     return false;
   }
@@ -417,7 +417,7 @@ static bool intrinsic_ThrowBadPropertyDescriptor(JSContext* cx, unsigned argc,
   CallArgs args = CallArgsFromVp(argc, vp);
   MOZ_ASSERT(args.length() == 2 && args[0].isInt32());
   const int32_t kind = args[0].toInt32();
-  if (cx->realm()->creationOptions().compactNativeFunctionSource()) {
+  if (cx->realm()->creationOptions().chromiumProfile()) {
     UniqueChars description = ChromiumReceiverDescription(cx, args[1]);
     if (!description) {
       return false;

@@ -502,7 +502,7 @@ bool JS::ObjectOpResult::reportError(JSContext* cx, HandleObject obj,
   }
 
   if (cx->realm() &&
-      cx->realm()->creationOptions().compactNativeFunctionSource()) {
+      cx->realm()->creationOptions().chromiumProfile()) {
     if (code_ == JSMSG_CANT_SET_PROTO) {
       return ReportChromiumSetPrototype(cx, obj);
     }
@@ -560,7 +560,7 @@ bool JS::ObjectOpResult::reportError(JSContext* cx, HandleObject obj) {
   cx->check(obj);
 
   if (code_ == JSMSG_CANT_SET_PROTO && cx->realm() &&
-      cx->realm()->creationOptions().compactNativeFunctionSource()) {
+      cx->realm()->creationOptions().chromiumProfile()) {
     return ReportChromiumSetPrototype(cx, obj);
   }
 

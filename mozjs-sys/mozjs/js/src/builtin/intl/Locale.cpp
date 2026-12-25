@@ -570,7 +570,7 @@ static bool Locale(JSContext* cx, unsigned argc, Value* vp) {
   } else {
     JS_ReportErrorNumberASCII(
         cx, GetErrorMessage, nullptr,
-        cx->realm()->creationOptions().compactNativeFunctionSource()
+        cx->realm()->creationOptions().chromiumProfile()
             ? JSMSG_CHROMIUM_LOCALE_ARGUMENT_TYPE
             : JSMSG_INVALID_LOCALES_ELEMENT);
     return false;
@@ -581,7 +581,7 @@ static bool Locale(JSContext* cx, unsigned argc, Value* vp) {
     return false;
   }
   if (tagLinearStr->empty() &&
-      cx->realm()->creationOptions().compactNativeFunctionSource()) {
+      cx->realm()->creationOptions().chromiumProfile()) {
     JS_ReportErrorNumberASCII(cx, GetErrorMessage, nullptr,
                               JSMSG_CHROMIUM_LOCALE_ARGUMENT_EMPTY);
     return false;
@@ -2421,7 +2421,7 @@ static JSLinearString* ValidateAndCanonicalizeLanguageTag(
   if (result.isErr()) {
     if (result.unwrapErr() ==
         mozilla::intl::Locale::CanonicalizationError::DuplicateVariant) {
-      if (cx->realm()->creationOptions().compactNativeFunctionSource()) {
+      if (cx->realm()->creationOptions().chromiumProfile()) {
         ReportChromiumInvalidLanguageTag(cx, string);
         return nullptr;
       }

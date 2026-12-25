@@ -1578,7 +1578,7 @@ static bool NumberClassFinish(JSContext* cx, HandleObject ctor,
   }
 
   const bool compactOrder =
-      cx->realm()->creationOptions().compactNativeFunctionSource();
+      cx->realm()->creationOptions().chromiumProfile();
   RootedValue valueNaN(cx, JS::NaNValue());
   if (compactOrder) {
     // The Chromium-compatible realm policy lists parseFloat and parseInt

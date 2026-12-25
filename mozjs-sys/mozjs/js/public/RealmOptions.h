@@ -211,6 +211,16 @@ class JS_PUBLIC_API RealmCreationOptions {
     return *this;
   }
 
+  // The embedding presents this realm as Chromium itself, not merely as an
+  // engine with a Chromium-style API: V8's wording for every diagnostic and
+  // V8's own-key order for the remaining builtins. The embedding sets it in
+  // addition to compactNativeFunctionSource, never instead of it.
+  bool chromiumProfile() const { return chromiumProfile_; }
+  RealmCreationOptions& setChromiumProfile(bool flag) {
+    chromiumProfile_ = flag;
+    return *this;
+  }
+
   // This flag doesn't affect JS engine behavior.  It is used by Gecko to
   // mark whether content windows and workers are "Secure Context"s. See
   // https://w3c.github.io/webappsec-secure-contexts/
@@ -261,6 +271,7 @@ class JS_PUBLIC_API RealmCreationOptions {
   bool toSource_ = false;
   bool v8ErrorStackLimits_ = false;
   bool compactNativeFunctionSource_ = false;
+  bool chromiumProfile_ = false;
 
   bool secureContext_ = false;
   bool freezeBuiltins_ = false;

@@ -293,7 +293,7 @@ bool js::Throw(JSContext* cx, HandleId id, unsigned errorNumber,
 // V8 names the accessor and prints the value that is not a function.
 static void ReportBadAccessorField(JSContext* cx, HandleValue value,
                                    const char* fieldName) {
-  if (cx->realm()->creationOptions().compactNativeFunctionSource()) {
+  if (cx->realm()->creationOptions().chromiumProfile()) {
     UniqueChars description = ChromiumReceiverDescription(cx, value);
     if (description) {
       JS_ReportErrorNumberUTF8(
@@ -419,7 +419,7 @@ bool js::ToPropertyDescriptor(JSContext* cx, HandleValue descval,
   // Step 15.
   if (hasGet || hasSet) {
     if (hasValue || hasWritable) {
-      if (cx->realm()->creationOptions().compactNativeFunctionSource()) {
+      if (cx->realm()->creationOptions().chromiumProfile()) {
         RootedValue descriptorValue(cx, ObjectValue(*obj));
         UniqueChars description =
             ChromiumReceiverDescription(cx, descriptorValue);

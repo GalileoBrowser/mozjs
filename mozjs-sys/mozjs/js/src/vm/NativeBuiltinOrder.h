@@ -16,9 +16,10 @@ namespace js {
 // tables, preserving their functions, accessors, flags, values, and symbols.
 // New/experimental native members absent here are appended in their existing
 // order. Missing members are never synthesized. Gecko realms retain the
-// original class-spec order.
+// original class-spec order. |chromiumProfile| adds the classes that only a
+// realm presenting itself as Chromium reorders.
 inline mozilla::Span<const char* const> NativeBuiltinInitializationOrder(
-    JSProtoKey key, bool prototype) {
+    JSProtoKey key, bool prototype, bool chromiumProfile) {
   switch (key) {
     case JSProto_Object: {
       static constexpr const char* constructorOrder[] = {
@@ -445,6 +446,9 @@ inline mozilla::Span<const char* const> NativeBuiltinInitializationOrder(
     case JSProto_BigInt64Array:
     case JSProto_BigUint64Array:
     case JSProto_Float16Array: {
+      if (!chromiumProfile) {
+        return {};
+      }
       // The concrete typed arrays only add their element size (and, for
       // Uint8Array, the base64/hex helpers). Listing them makes the class
       // link its constructor and prototype before the permanent

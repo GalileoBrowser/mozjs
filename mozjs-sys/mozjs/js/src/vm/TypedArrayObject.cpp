@@ -1982,7 +1982,11 @@ static bool SetTypedArrayFromArrayLike(JSContext* cx,
 
   // Steps 6-7 (Split into two checks to provide better error messages).
   if (targetOffset > targetLength) {
-    JS_ReportErrorNumberASCII(cx, GetErrorMessage, nullptr, JSMSG_BAD_INDEX);
+    JS_ReportErrorNumberASCII(
+        cx, GetErrorMessage, nullptr,
+        cx->realm()->creationOptions().compactNativeFunctionSource()
+            ? JSMSG_CHROMIUM_TYPED_ARRAY_OFFSET
+            : JSMSG_BAD_INDEX);
     return false;
   }
 
@@ -2043,7 +2047,11 @@ static bool TypedArray_set(JSContext* cx, const CallArgs& args) {
 
     // Step 5.
     if (targetOffset < 0) {
-      JS_ReportErrorNumberASCII(cx, GetErrorMessage, nullptr, JSMSG_BAD_INDEX);
+      JS_ReportErrorNumberASCII(
+          cx, GetErrorMessage, nullptr,
+          cx->realm()->creationOptions().compactNativeFunctionSource()
+              ? JSMSG_CHROMIUM_TYPED_ARRAY_OFFSET
+              : JSMSG_BAD_INDEX);
       return false;
     }
   }

@@ -394,6 +394,41 @@ static bool intrinsic_ThrowInvalidDefinePropertyTarget(JSContext* cx,
   return false;
 }
 
+// ToPropertyDescriptor failures. |kind| is 0 for a `get` field that is not a
+// function, 1 for `set`, and 2 for a descriptor that mixes accessor and data
+// fields; |value| is the offending field (0, 1) or the descriptor (2). V8
+// prints that value; Gecko's diagnostics name the field only.
+static bool intrinsic_ThrowBadPropertyDescriptor(JSContext* cx, unsigned argc,
+                                                 Value* vp) {
+  CallArgs args = CallArgsFromVp(argc, vp);
+  MOZ_ASSERT(args.length() == 2 && args[0].isInt32());
+  const int32_t kind = args[0].toInt32();
+  if (cx->realm()->creationOptions().compactNativeFunctionSource()) {
+    UniqueChars description = ChromiumReceiverDescription(cx, args[1]);
+    if (!description) {
+      return false;
+    }
+    if (kind == 2) {
+      JS_ReportErrorNumberUTF8(cx, GetErrorMessage, nullptr,
+                               JSMSG_CHROMIUM_INVALID_DESCRIPTOR,
+                               description.get());
+    } else {
+      JS_ReportErrorNumberUTF8(cx, GetErrorMessage, nullptr,
+                               JSMSG_CHROMIUM_ACCESSOR_NOT_FUNCTION,
+                               kind == 0 ? "Getter" : "Setter",
+                               description.get());
+    }
+  } else if (kind == 2) {
+    JS_ReportErrorNumberASCII(cx, GetErrorMessage, nullptr,
+                              JSMSG_INVALID_DESCRIPTOR);
+  } else {
+    JS_ReportErrorNumberASCII(cx, GetErrorMessage, nullptr,
+                              JSMSG_BAD_GET_SET_FIELD,
+                              kind == 0 ? "get" : "set");
+  }
+  return false;
+}
+
 static bool intrinsic_ThrowRangeError(JSContext* cx, unsigned argc, Value* vp) {
   CallArgs args = CallArgsFromVp(argc, vp);
   MOZ_ASSERT(args.length() >= 1);
@@ -1802,6 +1837,8 @@ static const JSFunctionSpec intrinsic_functions[] = {
     JS_INLINABLE_FN("SubstringKernel", intrinsic_SubstringKernel, 3, 0,
                     IntrinsicSubstringKernel),
     JS_FN("ThrowAggregateError", intrinsic_ThrowAggregateError, 4, 0),
+    JS_FN("ThrowBadPropertyDescriptor", intrinsic_ThrowBadPropertyDescriptor,
+          2, 0),
     JS_FN("ThrowInternalError", intrinsic_ThrowInternalError, 4, 0),
     JS_FN("ThrowInvalidDefinePropertyTarget",
           intrinsic_ThrowInvalidDefinePropertyTarget, 2, 0),

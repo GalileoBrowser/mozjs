@@ -282,7 +282,7 @@ function ObjectOrReflectDefineProperty(obj, propertyKey, attributes, strict) {
     attrs |= ACCESSOR_DESCRIPTOR_KIND;
     getter = attributes.get;
     if (!IsCallable(getter) && getter !== undefined) {
-      ThrowTypeError(JSMSG_BAD_GET_SET_FIELD, "get");
+      ThrowBadPropertyDescriptor(0, getter);
     }
   }
 
@@ -291,14 +291,14 @@ function ObjectOrReflectDefineProperty(obj, propertyKey, attributes, strict) {
     attrs |= ACCESSOR_DESCRIPTOR_KIND;
     setter = attributes.set;
     if (!IsCallable(setter) && setter !== undefined) {
-      ThrowTypeError(JSMSG_BAD_GET_SET_FIELD, "set");
+      ThrowBadPropertyDescriptor(1, setter);
     }
   }
 
   if (attrs & ACCESSOR_DESCRIPTOR_KIND) {
     // 6.2.4.5 ToPropertyDescriptor, step 15.
     if (attrs & DATA_DESCRIPTOR_KIND) {
-      ThrowTypeError(JSMSG_INVALID_DESCRIPTOR);
+      ThrowBadPropertyDescriptor(2, attributes);
     }
 
     // Step 4 (accessor descriptor property).

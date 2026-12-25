@@ -2284,6 +2284,16 @@ static void ReportChromiumIncompatibleReceiver(JSContext* cx, HandleValue thisv,
     }
   }
 
+  // V8 reports an object that is not a DateTimeFormat from the abstract
+  // operation the `format` getter calls.
+  if (thisv.isObject() && strcmp(owner, "Intl.DateTimeFormat") == 0 &&
+      strcmp(funName, "get format") == 0) {
+    JS_ReportErrorNumberUTF8(cx, GetErrorMessage, nullptr,
+                             JSMSG_CHROMIUM_INCOMPATIBLE_RECEIVER,
+                             "UnwrapDateTimeFormat", receiver.get());
+    return;
+  }
+
   const bool getter = strncmp(funName, "get ", 4) == 0;
   Sprinter method(cx);
   if (!method.init()) {
@@ -2298,6 +2308,10 @@ static void ReportChromiumIncompatibleReceiver(JSContext* cx, HandleValue thisv,
   JS_ReportErrorNumberUTF8(cx, GetErrorMessage, nullptr,
                            JSMSG_CHROMIUM_INCOMPATIBLE_RECEIVER,
                            methodBytes.get(), receiver.get());
+}
+
+void js::ReportChromiumApplyNonFunction(JSContext* cx, HandleValue target) {
+  ReportChromiumIncompatibleReceiver(cx, target, "Function", "apply");
 }
 
 // The builtin whose prototype holds |fun| as a method or getter, in the

@@ -36,6 +36,9 @@ function CreateListFromArrayLikeForArgs(obj) {
 function Reflect_apply(target, thisArgument, argumentsList) {
   // Step 1.
   if (!IsCallable(target)) {
+    // Under the Chromium policy this throws V8's Function.prototype.apply
+    // diagnostic; otherwise it returns.
+    ThrowChromiumApplyNonFunction(target);
     ThrowTypeError(JSMSG_NOT_FUNCTION, DecompileArg(0, target));
   }
 

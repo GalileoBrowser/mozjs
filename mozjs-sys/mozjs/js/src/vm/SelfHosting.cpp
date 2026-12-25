@@ -394,6 +394,20 @@ static bool intrinsic_ThrowInvalidDefinePropertyTarget(JSContext* cx,
   return false;
 }
 
+// Throws V8's Function.prototype.apply diagnostic for a non-callable
+// |target| under the Chromium policy; returns normally otherwise.
+static bool intrinsic_ThrowChromiumApplyNonFunction(JSContext* cx,
+                                                    unsigned argc, Value* vp) {
+  CallArgs args = CallArgsFromVp(argc, vp);
+  MOZ_ASSERT(args.length() == 1);
+  if (cx->realm()->creationOptions().compactNativeFunctionSource()) {
+    ReportChromiumApplyNonFunction(cx, args[0]);
+    return false;
+  }
+  args.rval().setUndefined();
+  return true;
+}
+
 // ToPropertyDescriptor failures. |kind| is 0 for a `get` field that is not a
 // function, 1 for `set`, and 2 for a descriptor that mixes accessor and data
 // fields; |value| is the offending field (0, 1) or the descriptor (2). V8
@@ -1839,6 +1853,8 @@ static const JSFunctionSpec intrinsic_functions[] = {
     JS_FN("ThrowAggregateError", intrinsic_ThrowAggregateError, 4, 0),
     JS_FN("ThrowBadPropertyDescriptor", intrinsic_ThrowBadPropertyDescriptor,
           2, 0),
+    JS_FN("ThrowChromiumApplyNonFunction",
+          intrinsic_ThrowChromiumApplyNonFunction, 1, 0),
     JS_FN("ThrowInternalError", intrinsic_ThrowInternalError, 4, 0),
     JS_FN("ThrowInvalidDefinePropertyTarget",
           intrinsic_ThrowInvalidDefinePropertyTarget, 2, 0),

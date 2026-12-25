@@ -962,6 +962,10 @@ JSString* FunctionToString(JSContext* cx, HandleFunction fun, bool isToSource);
  * assuming that the method (clasp->name).prototype.<name of callee function>
  * is what was called.
  */
+// V8's "Function.prototype.apply was called on ..." diagnostic.
+extern void ReportChromiumApplyNonFunction(JSContext* cx,
+                                           JS::Handle<JS::Value> target);
+
 extern void ReportIncompatibleMethod(JSContext* cx, const CallArgs& args,
                                      const JSClass* clasp);
 

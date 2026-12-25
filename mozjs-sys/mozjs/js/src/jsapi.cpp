@@ -299,10 +299,27 @@ JS::UniqueChars js::ChromiumReceiverDescription(JSContext* cx,
             return nullptr;
           }
         } else if (!object->is<NativeObject>() && !IsScriptedProxy(object)) {
-          // A host exotic object (Location): its class is its interface.
-          const char* className = object->getClass()->name;
-          if (!description.append(className, strlen(className))) {
-            return nullptr;
+          // A host exotic object (Location): the interface name is the tag
+          // on its prototype, else its class.
+          Value protoTag = UndefinedValue();
+          // The host's handler answers for a dynamic prototype; it is not
+          // script.
+          RootedObject proto(cx);
+          if (!GetPrototype(cx, object, &proto)) {
+            cx->clearPendingException();
+            proto = nullptr;
+          }
+          if (proto && LookupResolvedDataProperty(proto, tagId, &protoTag) &&
+              protoTag.isString()) {
+            RootedString tag(cx, protoTag.toString());
+            if (!description.append(tag)) {
+              return nullptr;
+            }
+          } else {
+            const char* className = object->getClass()->name;
+            if (!description.append(className, strlen(className))) {
+              return nullptr;
+            }
           }
         } else if (object->is<TypedArrayObject>()) {
           // The typed array tag is an accessor; the class carries the name.

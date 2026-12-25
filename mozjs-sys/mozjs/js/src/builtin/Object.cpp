@@ -753,6 +753,24 @@ JSString* js::ObjectClassToString(JSContext* cx, JSObject* obj) {
 static bool obj_setPrototypeOf(JSContext* cx, unsigned argc, Value* vp) {
   CallArgs args = CallArgsFromVp(argc, vp);
 
+  if (cx->realm()->creationOptions().compactNativeFunctionSource()) {
+    // V8 checks the operands in specification order, with missing
+    // arguments read as undefined.
+    if (args.get(0).isNullOrUndefined()) {
+      JS_ReportErrorNumberASCII(cx, GetErrorMessage, nullptr,
+                                JSMSG_CHROMIUM_SET_PROTOTYPE_NULL);
+      return false;
+    }
+    if (!args.get(1).isObjectOrNull()) {
+      UniqueChars proto = ChromiumReceiverDescription(cx, args.get(1));
+      if (proto) {
+        JS_ReportErrorNumberUTF8(cx, GetErrorMessage, nullptr,
+                                 JSMSG_CHROMIUM_PROTOTYPE_VALUE, proto.get());
+      }
+      return false;
+    }
+  }
+
   if (!args.requireAtLeast(cx, "Object.setPrototypeOf", 2)) {
     return false;
   }

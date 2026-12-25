@@ -1181,6 +1181,18 @@ extern void ReportIsNotDefined(JSContext* cx, Handle<PropertyName*> name);
 extern void ReportIsNotDefined(JSContext* cx, HandleId id);
 
 /*
+ * V8's rendering of a value in the diagnostics of the Chromium-compatible
+ * realm policy: primitives as their string, functions as their source, and
+ * other objects as "#<Constructor>" or "[object Tag]". Uses no accessor, proxy
+ * trap or user toString. Returns null on OOM.
+ */
+extern JS::UniqueChars ChromiumReceiverDescription(JSContext* cx,
+                                                   HandleValue value);
+
+/* Whether the currently executing bytecode is a property assignment. */
+extern bool CurrentOpIsPropertyAssignment(JSContext* cx);
+
+/*
  * Report an attempt to access the property of a null or undefined value (v).
  */
 extern void ReportIsNullOrUndefinedForPropertyAccess(JSContext* cx,

@@ -22,7 +22,8 @@
 // Chromium distinguishes malformed language/subtag spellings from a
 // structurally plausible tag that ICU cannot accept. Keep this lexical check
 // independent of the locale parser so grammar failures retain their cause.
-static bool IsPlausibleLanguageTag(const JSLinearString* str) {
+[[maybe_unused]] static bool IsPlausibleLanguageTag(
+    const JSLinearString* str) {
   size_t start = 0;
   for (size_t i = 0; i <= str->length(); i++) {
     if (i < str->length() && str->latin1OrTwoByteChar(i) != '-') {
@@ -61,7 +62,9 @@ bool js::intl::ParseLocale(JSContext* cx, Handle<JSLinearString*> str,
   }
 
   if (cx->realm()->creationOptions().compactNativeFunctionSource()) {
-    if (forLocaleConstructor || !IsPlausibleLanguageTag(str)) {
+    // Measured against Chrome 158: every malformed tag is reported with its
+    // spelling, except by the Intl.Locale constructor.
+    if (forLocaleConstructor) {
       JS_ReportErrorNumberASCII(cx, GetErrorMessage, nullptr,
                                 JSMSG_CHROMIUM_INVALID_LOCALE);
       return false;

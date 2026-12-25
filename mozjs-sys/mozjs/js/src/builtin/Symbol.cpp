@@ -8,6 +8,8 @@
 #include "js/friend/ErrorMessages.h"  // js::GetErrorMessage, JSMSG_*
 #include "js/PropertySpec.h"
 #include "vm/PlainObject.h"  // js::PlainObject
+#include "vm/Realm.h"        // JS::Realm::creationOptions
+#include "vm/StringType.h"   // js::StringEqualsAscii
 #include "vm/SymbolType.h"
 
 #include "vm/JSObject-inl.h"
@@ -65,7 +67,33 @@ static bool SymbolClassFinish(JSContext* cx, HandleObject ctor,
   RootedValue value(cx);
   unsigned attrs = JSPROP_READONLY | JSPROP_PERMANENT;
   WellKnownSymbols* wks = cx->runtime()->wellKnownSymbols;
+  bool defined[JS::WellKnownSymbolLimit] = {};
+  if (cx->realm()->creationOptions().compactNativeFunctionSource()) {
+    // The Chromium-compatible realm policy installs these permanent
+    // properties in V8's order. They cannot be reordered once defined.
+    static constexpr const char* order[] = {
+        "asyncIterator", "hasInstance", "isConcatSpreadable", "iterator",
+        "match",         "matchAll",    "replace",            "search",
+        "species",       "split",       "toPrimitive",        "toStringTag",
+        "unscopables",   "dispose",     "asyncDispose",
+    };
+    for (const char* wanted : order) {
+      for (size_t i = 0; i < JS::WellKnownSymbolLimit; i++) {
+        if (defined[i] || !StringEqualsAscii(names[i], wanted)) {
+          continue;
+        }
+        value.setSymbol(wks->get(i));
+        if (!NativeDefineDataProperty(cx, nativeCtor, names[i], value, attrs)) {
+          return false;
+        }
+        defined[i] = true;
+      }
+    }
+  }
   for (size_t i = 0; i < JS::WellKnownSymbolLimit; i++) {
+    if (defined[i]) {
+      continue;
+    }
     value.setSymbol(wks->get(i));
     if (!NativeDefineDataProperty(cx, nativeCtor, names[i], value, attrs)) {
       return false;

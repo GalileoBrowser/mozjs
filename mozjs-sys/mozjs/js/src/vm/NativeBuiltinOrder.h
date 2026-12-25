@@ -433,6 +433,33 @@ inline mozilla::Span<const char* const> NativeBuiltinInitializationOrder(
       return prototype ? mozilla::Span<const char* const>()
                        : mozilla::Span<const char* const>(constructorOrder);
     }
+    case JSProto_Int8Array:
+    case JSProto_Uint8Array:
+    case JSProto_Int16Array:
+    case JSProto_Uint16Array:
+    case JSProto_Int32Array:
+    case JSProto_Uint32Array:
+    case JSProto_Float32Array:
+    case JSProto_Float64Array:
+    case JSProto_Uint8ClampedArray:
+    case JSProto_BigInt64Array:
+    case JSProto_BigUint64Array:
+    case JSProto_Float16Array: {
+      // The concrete typed arrays only add their element size (and, for
+      // Uint8Array, the base64/hex helpers). Listing them makes the class
+      // link its constructor and prototype before the permanent
+      // BYTES_PER_ELEMENT constants are defined.
+      static constexpr const char* constructorOrder[] = {
+          "length",  "name", "prototype", "BYTES_PER_ELEMENT", "fromBase64",
+          "fromHex",
+      };
+      static constexpr const char* prototypeOrder[] = {
+          "constructor", "BYTES_PER_ELEMENT", "toBase64",
+          "setFromBase64", "toHex",           "setFromHex",
+      };
+      return prototype ? mozilla::Span<const char* const>(prototypeOrder)
+                       : mozilla::Span<const char* const>(constructorOrder);
+    }
     default:
       return {};
   }

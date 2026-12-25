@@ -78,6 +78,10 @@
 #include "util/Text.h"
 #include "vm/BoundFunctionObject.h"
 #include "vm/EnvironmentObject.h"
+#include "builtin/Object.h"  // js::obj_toString
+#include "js/friend/WindowProxy.h"  // js::ToWindowIfWindowProxy
+#include "vm/BytecodeUtil.h"  // JSOp
+#include "vm/GlobalObject.h"
 #include "vm/ArrayObject.h"
 #include "vm/ErrorObject.h"
 #include "vm/ErrorReporting.h"
@@ -195,6 +199,188 @@ static JSString* ReadOnlyObjectDescription(JSContext* cx, HandleObject object) {
   return JS_NewStringCopyZ(cx, "[object Object]");
 }
 
+JS::UniqueChars js::ChromiumReceiverDescription(JSContext* cx,
+                                               HandleValue value) {
+  RootedString text(cx);
+  if (value.isSymbol()) {
+    RootedValue descriptive(cx);
+    if (!SymbolDescriptiveString(cx, value.toSymbol(), &descriptive)) {
+      return nullptr;
+    }
+    text = descriptive.toString();
+  } else if (!value.isObject()) {
+    // No primitive conversion runs script.
+    text = ToString<CanGC>(cx, value);
+  } else {
+    RootedObject object(cx, ToWindowIfWindowProxy(&value.toObject()));
+    if (object->is<JSFunction>()) {
+      RootedFunction function(cx, &object->as<JSFunction>());
+      text = FunctionToString(cx, function, false);
+    } else {
+      Value found = UndefinedValue();
+      bool objectToString = false;
+      if (GetPropertyPure(cx, object, NameToId(cx->names().toString), &found) &&
+          found.isObject() && found.toObject().is<JSFunction>()) {
+        JSFunction& function = found.toObject().as<JSFunction>();
+        objectToString =
+            function.isNativeFun() && function.native() == obj_toString;
+      }
+      JSStringBuilder description(cx);
+      if (objectToString) {
+        Rooted<JSAtom*> name(cx);
+        found.setUndefined();
+        if (GetPropertyPure(cx, object, NameToId(cx->names().constructor),
+                            &found) &&
+            found.isObject() && found.toObject().is<JSFunction>()) {
+          name = found.toObject().as<JSFunction>().fullExplicitOrInferredName();
+        }
+        if (!description.append("#<") ||
+            !(name && name->length() ? description.append(name)
+                                     : description.append("Object")) ||
+            !description.append('>')) {
+          return nullptr;
+        }
+      } else {
+        found.setUndefined();
+        jsid tagId = PropertyKey::Symbol(cx->wellKnownSymbols().toStringTag);
+        bool hasTag =
+            GetPropertyPure(cx, object, tagId, &found) && found.isString();
+        if (!description.append("[object ")) {
+          return nullptr;
+        }
+        if (hasTag) {
+          RootedString tag(cx, found.toString());
+          if (!description.append(tag)) {
+            return nullptr;
+          }
+        } else if (!description.append(
+                       object->is<ArrayObject>()
+                           ? "Array"
+                           : object->is<ErrorObject>() ? "Error" : "Object")) {
+          return nullptr;
+        }
+        if (!description.append(']')) {
+          return nullptr;
+        }
+      }
+      text = description.finishString();
+    }
+  }
+  if (!text) {
+    return nullptr;
+  }
+  return JS_EncodeStringToUTF8(cx, text);
+}
+
+bool js::CurrentOpIsPropertyAssignment(JSContext* cx) {
+  jsbytecode* pc = nullptr;
+  JSScript* script = cx->currentScript(&pc);
+  if (!script || !pc) {
+    return false;
+  }
+  switch (JSOp(*pc)) {
+    case JSOp::SetProp:
+    case JSOp::StrictSetProp:
+    case JSOp::SetElem:
+    case JSOp::StrictSetElem:
+    case JSOp::SetName:
+    case JSOp::StrictSetName:
+    case JSOp::SetGName:
+    case JSOp::StrictSetGName:
+      return true;
+    default:
+      return false;
+  }
+}
+
+// V8's operands for a failed object operation: the property key unquoted and
+// the object as ChromiumReceiverDescription renders it. Returns false with
+// |*handled| unset when this code keeps the engine's own diagnostic.
+static bool ReportChromiumObjectOperation(JSContext* cx, unsigned code,
+                                          HandleObject object, HandleId id,
+                                          bool* handled) {
+  unsigned chromiumCode;
+  bool takesObject = false;
+  switch (code) {
+    case JSMSG_CANT_DEFINE_PROP_OBJECT_NOT_EXTENSIBLE:
+      chromiumCode = CurrentOpIsPropertyAssignment(cx)
+                         ? JSMSG_CHROMIUM_ADD_NOT_EXTENSIBLE
+                         : JSMSG_CHROMIUM_DEFINE_NOT_EXTENSIBLE;
+      break;
+    case JSMSG_CANT_REDEFINE_PROP:
+      chromiumCode = JSMSG_CHROMIUM_REDEFINE_PROPERTY;
+      break;
+    case JSMSG_CANT_DELETE:
+      chromiumCode = JSMSG_CHROMIUM_DELETE_PROPERTY;
+      takesObject = true;
+      break;
+    case JSMSG_GETTER_ONLY:
+      chromiumCode = JSMSG_CHROMIUM_GETTER_ONLY;
+      takesObject = true;
+      break;
+    default:
+      return true;
+  }
+  *handled = true;
+
+  RootedValue key(cx, IdToValue(id));
+  RootedString property(cx);
+  if (key.isSymbol()) {
+    RootedValue descriptive(cx);
+    if (!SymbolDescriptiveString(cx, key.toSymbol(), &descriptive)) {
+      return false;
+    }
+    property = descriptive.toString();
+  } else {
+    property = ToString<CanGC>(cx, key);
+  }
+  if (!property) {
+    return false;
+  }
+  UniqueChars propertyBytes = JS_EncodeStringToUTF8(cx, property);
+  if (!propertyBytes) {
+    return false;
+  }
+  if (!takesObject) {
+    JS_ReportErrorNumberUTF8(cx, GetErrorMessage, nullptr, chromiumCode,
+                             propertyBytes.get());
+    return false;
+  }
+  RootedValue objectValue(cx, ObjectValue(*object));
+  UniqueChars objectBytes = ChromiumReceiverDescription(cx, objectValue);
+  if (!objectBytes) {
+    return false;
+  }
+  JS_ReportErrorNumberUTF8(cx, GetErrorMessage, nullptr, chromiumCode,
+                           propertyBytes.get(), objectBytes.get());
+  return false;
+}
+
+// A failed [[SetPrototypeOf]]: V8 distinguishes an object that is not
+// extensible from one whose prototype is immutable, and names the object.
+static bool ReportChromiumSetPrototype(JSContext* cx, HandleObject object) {
+  bool extensible = true;
+  if (object->is<NativeObject>()) {
+    extensible = object->as<NativeObject>().isExtensible();
+  }
+  RootedValue objectValue(cx, ObjectValue(*object));
+  UniqueChars objectBytes;
+  if (extensible &&
+      object == cx->global()->maybeGetPrototype(JSProto_Object)) {
+    objectBytes = DuplicateString(cx, "Object.prototype");
+  } else {
+    objectBytes = ChromiumReceiverDescription(cx, objectValue);
+  }
+  if (!objectBytes) {
+    return false;
+  }
+  JS_ReportErrorNumberUTF8(cx, GetErrorMessage, nullptr,
+                           extensible ? JSMSG_CHROMIUM_IMMUTABLE_PROTOTYPE
+                                      : JSMSG_CHROMIUM_NOT_EXTENSIBLE,
+                           objectBytes.get());
+  return false;
+}
+
 static bool ReportProfileReadOnlyObject(JSContext* cx, HandleObject object,
                                       HandleId id) {
   RootedValue key(cx, IdToValue(id));
@@ -238,6 +424,18 @@ bool JS::ObjectOpResult::reportError(JSContext* cx, HandleObject obj,
       cx->realm()->creationOptions().compactNativeFunctionSource() &&
       (obj->is<PlainObject>() || obj->is<ArrayObject>())) {
     return ReportProfileReadOnlyObject(cx, obj, id);
+  }
+
+  if (cx->realm() &&
+      cx->realm()->creationOptions().compactNativeFunctionSource()) {
+    if (code_ == JSMSG_CANT_SET_PROTO) {
+      return ReportChromiumSetPrototype(cx, obj);
+    }
+    bool handled = false;
+    if (!ReportChromiumObjectOperation(cx, code_, obj, id, &handled)) {
+      return false;
+    }
+    MOZ_ASSERT(!handled);
   }
 
   if (code_ == JSMSG_OBJECT_NOT_EXTENSIBLE) {
@@ -285,6 +483,11 @@ bool JS::ObjectOpResult::reportError(JSContext* cx, HandleObject obj) {
   MOZ_ASSERT(!ok());
   MOZ_ASSERT(!ErrorTakesArguments(code_));
   cx->check(obj);
+
+  if (code_ == JSMSG_CANT_SET_PROTO && cx->realm() &&
+      cx->realm()->creationOptions().compactNativeFunctionSource()) {
+    return ReportChromiumSetPrototype(cx, obj);
+  }
 
   JS_ReportErrorNumberASCII(cx, GetErrorMessage, nullptr, code_);
   return false;

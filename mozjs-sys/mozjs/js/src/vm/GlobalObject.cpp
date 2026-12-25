@@ -541,8 +541,12 @@ bool GlobalObject::resolveConstructor(JSContext* cx,
             prototypeOrder)) {
       return false;
     }
+    // Number's permanent constants follow parseFloat/parseInt, which only its
+    // finish hook can install; that hook defines the constants in this policy.
     if (!DefineOrderedNativeMembers(cx, ctor, clasp->specConstructorFunctions(),
-                                    clasp->specConstructorProperties(),
+                                    key == JSProto_Number
+                                        ? nullptr
+                                        : clasp->specConstructorProperties(),
                                     constructorOrder)) {
       return false;
     }

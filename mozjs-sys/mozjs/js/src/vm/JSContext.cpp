@@ -625,6 +625,23 @@ void js::ReportIsNullOrUndefinedForPropertyAccess(JSContext* cx, HandleValue v,
   MOZ_ASSERT(v.isNullOrUndefined());
 
   if (cx->realm()->creationOptions().compactNativeFunctionSource()) {
+    if (CurrentOpIsPropertyAssignment(cx)) {
+      RootedValue keyValue(cx, IdToValue(key));
+      if (keyValue.isSymbol() &&
+          !SymbolDescriptiveString(cx, keyValue.toSymbol(), &keyValue)) {
+        return;
+      }
+      RootedString keyString(cx, ToString<CanGC>(cx, keyValue));
+      if (!keyString) {
+        return;
+      }
+      if (UniqueChars keyBytes = StringToNewUTF8CharsZ(cx, *keyString)) {
+        JS_ReportErrorNumberUTF8(cx, GetErrorMessage, nullptr,
+                                 JSMSG_CHROMIUM_NULL_PROPERTY_SET,
+                                 NullOrUndefinedToCharZ(v), keyBytes.get());
+      }
+      return;
+    }
     if (key.isSymbol() && key.toSymbol() == cx->wellKnownSymbols().get(
                                                 JS::SymbolCode::iterator)) {
       // Iterator acquisition is emitted as GetElem, Swap, CallIter. This

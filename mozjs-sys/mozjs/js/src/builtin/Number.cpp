@@ -1577,6 +1577,71 @@ static bool NumberClassFinish(JSContext* cx, HandleObject ctor,
     return false;
   }
 
+  const bool compactOrder =
+      cx->realm()->creationOptions().compactNativeFunctionSource();
+  RootedValue valueNaN(cx, JS::NaNValue());
+  if (compactOrder) {
+    // The Chromium-compatible realm policy lists parseFloat and parseInt
+    // before the constants, and NaN among them. The constants are permanent,
+    // so this order has to be established as they are defined; the generic
+    // class initialization leaves them to this hook in that policy.
+    RootedId parseFloatId(cx, NameToId(cx->names().parseFloat));
+    JSFunction* parseFloat = DefineFunction(
+        cx, global, parseFloatId, num_parseFloat, 1, JSPROP_RESOLVING);
+    if (!parseFloat) {
+      return false;
+    }
+    RootedValue parseFloatValue(cx, ObjectValue(*parseFloat));
+    if (!DefineDataProperty(cx, ctor, parseFloatId, parseFloatValue, 0)) {
+      return false;
+    }
+    RootedId parseIntId(cx, NameToId(cx->names().parseInt));
+    JSFunction* parseInt = DefineFunction(cx, global, parseIntId, num_parseInt,
+                                          2, JSPROP_RESOLVING);
+    if (!parseInt) {
+      return false;
+    }
+    parseInt->setJitInfo(&jit::JitInfo_NumberParseInt);
+    RootedValue parseIntValue(cx, ObjectValue(*parseInt));
+    if (!DefineDataProperty(cx, ctor, parseIntId, parseIntValue, 0)) {
+      return false;
+    }
+
+    static constexpr const char* constantOrder[] = {
+        "MAX_VALUE",         "MIN_VALUE",        "NaN",
+        "NEGATIVE_INFINITY", "POSITIVE_INFINITY", "MAX_SAFE_INTEGER",
+        "MIN_SAFE_INTEGER",  "EPSILON",
+    };
+    for (const char* wanted : constantOrder) {
+      if (strcmp(wanted, "NaN") == 0) {
+        if (!DefineDataProperty(
+                cx, ctor, cx->names().NaN, valueNaN,
+                JSPROP_PERMANENT | JSPROP_READONLY | JSPROP_RESOLVING)) {
+          return false;
+        }
+        continue;
+      }
+      for (const JSPropertySpec* entry = number_static_properties; entry->name;
+           ++entry) {
+        if (!entry->name.isSymbol() &&
+            strcmp(wanted, entry->name.string()) == 0) {
+          const JSPropertySpec one[] = {*entry, JS_PS_END};
+          if (!JS_DefineProperties(cx, ctor, one)) {
+            return false;
+          }
+        }
+      }
+    }
+
+    RootedValue valueInfinity(cx, JS::InfinityValue());
+    return NativeDefineDataProperty(
+               cx, global, cx->names().NaN, valueNaN,
+               JSPROP_PERMANENT | JSPROP_READONLY | JSPROP_RESOLVING) &&
+           NativeDefineDataProperty(
+               cx, global, cx->names().Infinity, valueInfinity,
+               JSPROP_PERMANENT | JSPROP_READONLY | JSPROP_RESOLVING);
+  }
+
   // Number.parseInt should be the same function object as global parseInt.
   RootedId parseIntId(cx, NameToId(cx->names().parseInt));
   JSFunction* parseInt =
@@ -1604,7 +1669,6 @@ static bool NumberClassFinish(JSContext* cx, HandleObject ctor,
     return false;
   }
 
-  RootedValue valueNaN(cx, JS::NaNValue());
   RootedValue valueInfinity(cx, JS::InfinityValue());
 
   if (!DefineDataProperty(

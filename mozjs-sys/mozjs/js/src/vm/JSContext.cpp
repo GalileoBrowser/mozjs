@@ -598,6 +598,11 @@ void js::ReportIsNullOrUndefinedForPropertyAccess(JSContext* cx, HandleValue v,
   MOZ_ASSERT(v.isNullOrUndefined());
 
   if (vIndex == JSDVG_IGNORE_STACK) {
+    if (cx->realm()->creationOptions().compactNativeFunctionSource()) {
+      JS_ReportErrorNumberASCII(cx, GetErrorMessage, nullptr,
+                                JSMSG_CHROMIUM_NULL_TO_OBJECT);
+      return;
+    }
     JS_ReportErrorNumberASCII(cx, GetErrorMessage, nullptr,
                               JSMSG_CANT_CONVERT_TO, NullOrUndefinedToCharZ(v),
                               "object");

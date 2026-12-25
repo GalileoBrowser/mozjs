@@ -4,6 +4,8 @@
 
 #include "builtin/DataViewObject.h"
 
+#include <inttypes.h>
+#include "mozilla/Sprintf.h"
 #include "mozilla/EndianUtils.h"
 #include "mozilla/IntegerTypeTraits.h"
 #include "mozilla/WrappingOperations.h"
@@ -34,6 +36,7 @@
 
 #include "vm/ArrayBufferObject-inl.h"
 #include "vm/NativeObject-inl.h"
+#include "vm/Realm.h"
 
 using namespace js;
 
@@ -127,6 +130,14 @@ bool DataViewObject::getAndCheckConstructorArgs(
 
   // Step 7.
   if (offset > bufferByteLength) {
+    if (cx->realm()->creationOptions().compactNativeFunctionSource()) {
+      char number[32];
+      SprintfLiteral(number, "%" PRIu64, uint64_t(offset));
+      JS_ReportErrorNumberASCII(cx, GetErrorMessage, nullptr,
+                                JSMSG_CHROMIUM_START_OFFSET_OUT_OF_BUFFER,
+                                number);
+      return false;
+    }
     JS_ReportErrorNumberASCII(cx, GetErrorMessage, nullptr,
                               JSMSG_OFFSET_OUT_OF_BUFFER);
     return false;
@@ -154,6 +165,14 @@ bool DataViewObject::getAndCheckConstructorArgs(
 
     // Step 9.b.
     if (offset + viewByteLength > bufferByteLength) {
+      if (cx->realm()->creationOptions().compactNativeFunctionSource()) {
+        char number[32];
+        SprintfLiteral(number, "%" PRIu64, uint64_t(viewByteLength));
+        JS_ReportErrorNumberASCII(cx, GetErrorMessage, nullptr,
+                                  JSMSG_CHROMIUM_INVALID_DATA_VIEW_LENGTH,
+                                  number);
+        return false;
+      }
       JS_ReportErrorNumberASCII(cx, GetErrorMessage, nullptr,
                                 JSMSG_INVALID_DATA_VIEW_LENGTH);
       return false;

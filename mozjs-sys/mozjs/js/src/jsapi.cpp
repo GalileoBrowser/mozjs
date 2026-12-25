@@ -199,6 +199,31 @@ static JSString* ReadOnlyObjectDescription(JSContext* cx, HandleObject object) {
   return JS_NewStringCopyZ(cx, "[object Object]");
 }
 
+// Reads a data property along the prototype chain from what the objects
+// already hold: no resolve hook, accessor or proxy trap runs. Host objects
+// with a resolve hook still answer for their eagerly defined members, which
+// is where interfaces keep `constructor`, `toString` and `@@toStringTag`.
+static bool LookupResolvedDataProperty(JSObject* start, jsid id, Value* vp) {
+  for (JSObject* current = start; current;) {
+    if (!current->is<NativeObject>()) {
+      return false;
+    }
+    NativeObject* native = &current->as<NativeObject>();
+    if (mozilla::Maybe<PropertyInfo> property = native->lookupPure(id)) {
+      if (!property->isDataProperty()) {
+        return false;
+      }
+      *vp = native->getSlot(property->slot());
+      return true;
+    }
+    if (current->hasDynamicPrototype()) {
+      return false;
+    }
+    current = current->staticPrototype();
+  }
+  return false;
+}
+
 JS::UniqueChars js::ChromiumReceiverDescription(JSContext* cx,
                                                HandleValue value) {
   RootedString text(cx);
@@ -219,7 +244,8 @@ JS::UniqueChars js::ChromiumReceiverDescription(JSContext* cx,
     } else {
       Value found = UndefinedValue();
       bool objectToString = false;
-      if (GetPropertyPure(cx, object, NameToId(cx->names().toString), &found) &&
+      if (LookupResolvedDataProperty(object, NameToId(cx->names().toString),
+                                     &found) &&
           found.isObject() && found.toObject().is<JSFunction>()) {
         JSFunction& function = found.toObject().as<JSFunction>();
         objectToString =
@@ -229,8 +255,8 @@ JS::UniqueChars js::ChromiumReceiverDescription(JSContext* cx,
       if (objectToString) {
         Rooted<JSAtom*> name(cx);
         found.setUndefined();
-        if (GetPropertyPure(cx, object, NameToId(cx->names().constructor),
-                            &found) &&
+        if (LookupResolvedDataProperty(
+                object, NameToId(cx->names().constructor), &found) &&
             found.isObject() && found.toObject().is<JSFunction>()) {
           name = found.toObject().as<JSFunction>().fullExplicitOrInferredName();
         }
@@ -244,7 +270,8 @@ JS::UniqueChars js::ChromiumReceiverDescription(JSContext* cx,
         found.setUndefined();
         jsid tagId = PropertyKey::Symbol(cx->wellKnownSymbols().toStringTag);
         bool hasTag =
-            GetPropertyPure(cx, object, tagId, &found) && found.isString();
+            LookupResolvedDataProperty(object, tagId, &found) &&
+            found.isString();
         if (!description.append("[object ")) {
           return nullptr;
         }

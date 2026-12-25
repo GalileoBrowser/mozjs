@@ -5,6 +5,8 @@
 #include "vm/TypedArrayObject-inl.h"
 #include "vm/TypedArrayObject.h"
 
+#include <inttypes.h>
+#include "mozilla/Sprintf.h"
 #include "mozilla/Casting.h"
 #include "mozilla/CheckedInt.h"
 #include "mozilla/EndianUtils.h"
@@ -68,6 +70,7 @@
 #include "vm/GeckoProfiler-inl.h"
 #include "vm/NativeObject-inl.h"
 #include "vm/StringType-inl.h"
+#include "vm/Realm.h"
 
 using namespace js;
 
@@ -622,6 +625,14 @@ class TypedArrayObjectTemplate {
       //
       // Check if |byteOffset| valid.
       if (byteOffset > bufferByteLength) {
+        if (cx->realm()->creationOptions().compactNativeFunctionSource()) {
+          char number[32];
+          SprintfLiteral(number, "%" PRIu64, uint64_t(byteOffset));
+          JS_ReportErrorNumberASCII(cx, GetErrorMessage, nullptr,
+                                    JSMSG_CHROMIUM_START_OFFSET_OUT_OF_BUFFER,
+                                    number);
+          return false;
+        }
         JS_ReportErrorNumberASCII(
             cx, GetErrorMessage, nullptr,
             JSMSG_TYPED_ARRAY_CONSTRUCT_OFFSET_LENGTH_BOUNDS,

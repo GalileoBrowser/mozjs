@@ -1066,3 +1066,6 @@ MSG_DEF(JSMSG_CHROMIUM_ARRAY_BUFFER_LENGTH, 0, JSEXN_RANGEERR, "Invalid array bu
 MSG_DEF(JSMSG_CHROMIUM_APPLY_ARGUMENTS, 0, JSEXN_TYPEERR, "CreateListFromArrayLike called on non-object")
 MSG_DEF(JSMSG_CHROMIUM_PROTOTYPE_VALUE, 1, JSEXN_TYPEERR, "Object prototype may only be an Object or null: {0}")
 MSG_DEF(JSMSG_CHROMIUM_SET_PROTOTYPE_NULL, 0, JSEXN_TYPEERR, "Object.setPrototypeOf called on null or undefined")
+MSG_DEF(JSMSG_CHROMIUM_NULL_TO_OBJECT, 0, JSEXN_TYPEERR, "Cannot convert undefined or null to object")
+MSG_DEF(JSMSG_CHROMIUM_START_OFFSET_OUT_OF_BUFFER, 1, JSEXN_RANGEERR, "Start offset {0} is outside the bounds of the buffer")
+MSG_DEF(JSMSG_CHROMIUM_INVALID_DATA_VIEW_LENGTH, 1, JSEXN_RANGEERR, "Invalid DataView length {0}")

@@ -55,7 +55,17 @@ bool ElemOpEmitter::emitGet() {
 
   // Inc/dec and compound assignment use the KEY twice, but if it's an object,
   // it must be converted by ToPropertyKey only once, per spec.
-  if (isIncDec() || isCompoundAssignment()) {
+  if ((isIncDec() || isCompoundAssignment()) &&
+      bce_->compilationState.input.options.chromiumProfile()) {
+    // V8 converts it for the reading and again for the writing.
+    if (!bce_->emitDupAt(isSuper() ? 2 : 1, isSuper() ? 3 : 2)) {
+      //            [stack] # if Super
+      //            [stack] THIS KEY SUPERBASE THIS KEY SUPERBASE
+      //            [stack] # otherwise
+      //            [stack] OBJ KEY OBJ KEY
+      return false;
+    }
+  } else if (isIncDec() || isCompoundAssignment()) {
     if (isSuper()) {
       if (!bce_->emit1(JSOp::Swap)) {
         //          [stack] THIS SUPERBASE KEY

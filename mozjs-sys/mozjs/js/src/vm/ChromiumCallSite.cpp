@@ -49,6 +49,7 @@
 #include "vm/JSContext-inl.h"
 #include "vm/JSObject-inl.h"
 #include "vm/JSScript-inl.h"
+#include "frontend/ChromiumPositions.h"
 
 using namespace js;
 using namespace js::frontend;
@@ -118,111 +119,51 @@ static bool AppendAscii(TextBuffer& text, const char* chars) {
 
 namespace {
 
-class Positions {
+class CallSiteText final : public ChromiumSourceText {
   const char16_t* text_;
   size_t length_;
+
+ public:
+  CallSiteText(const char16_t* text, size_t length)
+      : text_(text), length_(length) {}
+
+  using ChromiumSourceText::at;
+  char32_t at(uint32_t offset, uint32_t* next) const override {
+    if (offset >= length_) {
+      *next = offset;
+      return 0;
+    }
+    *next = offset + 1;
+    const char16_t ch = text_[offset];
+    if (unicode::IsLeadSurrogate(ch) && offset + 1 < length_ &&
+        unicode::IsTrailSurrogate(text_[offset + 1])) {
+      *next = offset + 2;
+      return unicode::UTF16Decode(ch, text_[offset + 1]);
+    }
+    return ch;
+  }
+};
+
+class Positions {
+  const CallSiteText text_;
+  const ChromiumNodePositions nodes_;
   int64_t origin_;
-
-  char16_t at(size_t index) const { return index < length_ ? text_[index] : 0; }
-
-  // The index of the next character that is neither white space nor part of a
-  // comment.
-  size_t skipTrivia(size_t index) const {
-    while (index < length_) {
-      char16_t ch = text_[index];
-      if (unicode::IsSpace(ch)) {
-        index++;
-      } else if (ch == '/' && at(index + 1) == '/') {
-        while (index < length_ && at(index) != '\n' && at(index) != '\r') {
-          index++;
-        }
-      } else if (ch == '/' && at(index + 1) == '*') {
-        index += 2;
-        while (index < length_ &&
-               !(at(index) == '*' && at(index + 1) == '/')) {
-          index++;
-        }
-        index += 2;
-      } else {
-        break;
-      }
-    }
-    return index;
-  }
-
-  // The index of the last character before |index| that is not white space.
-  size_t previous(size_t index) const {
-    while (index > 0 && unicode::IsSpace(text_[index - 1])) {
-      index--;
-    }
-    return index ? index - 1 : 0;
-  }
-
-  // Whether |object| is a call, or a member of what a call returned: V8 parses
-  // the rest of such a chain in a function that takes positions differently.
-  static bool continuesCall(const ParseNode* object) {
-    while (!object->isInParens()) {
-      switch (object->getKind()) {
-        case Kind::CallExpr:
-        case Kind::OptionalCallExpr:
-        case Kind::SuperCallExpr:
-        case Kind::SetThis:
-        case Kind::OptionalDotExpr:
-        case Kind::OptionalElemExpr:
-        case Kind::OptionalPrivateMemberExpr:
-          return true;
-        case Kind::DotExpr:
-        case Kind::ArgumentsLength:
-        case Kind::ElemExpr:
-        case Kind::PrivateMemberExpr:
-        case Kind::TaggedTemplateExpr:
-          object = object->as<BinaryNode>().left();
-          break;
-        default:
-          return false;
-      }
-    }
-    return false;
-  }
 
  public:
   // No position. V8's kNoSourcePosition, or one that no node has.
   static constexpr int64_t None = INT64_MIN;
 
   Positions(const char16_t* text, size_t length, int64_t origin)
-      : text_(text), length_(length), origin_(origin) {}
+      : text_(text, length), nodes_(text_), origin_(origin) {}
 
   // The token after |node| and the parentheses around it.
   size_t tokenAfter(const ParseNode* node) const {
-    size_t index = skipTrivia(node->pn_pos.end);
-    while (at(index) == ')') {
-      index = skipTrivia(index + 1);
-    }
-    return index;
-  }
-
-  // The start of |node|. That of a function's node is not always its text's.
-  static size_t begin(const ParseNode* node) {
-    return node->isKind(Kind::Function)
-               ? node->as<FunctionNode>().funbox()->extent().toStringStart
-               : node->pn_pos.begin;
-  }
-
-  // The start of |node|, counting parentheses around it.
-  size_t start(const ParseNode* node) const {
-    size_t index = begin(node);
-    if (node->isInParens()) {
-      size_t open = previous(index);
-      if (at(open) == '(') {
-        return open;
-      }
-    }
-    return index;
+    return nodes_.tokenAfter(node);
   }
 
   // The start of the initializer of `pattern = initializer` in a declaration.
   int64_t ofInitializer(const AssignmentNode* declarator) const {
-    return int64_t(skipTrivia(tokenAfter(declarator->left()) + 1));
+    return int64_t(nodes_.ofInitializer(declarator));
   }
 
   // V8 iterates over a declared pattern through a temporary variable.
@@ -231,11 +172,21 @@ class Positions {
   }
 
   bool isPrecededBy(const ParseNode* node, char16_t ch) const {
-    size_t index = begin(node);
-    return index && at(previous(index)) == ch;
+    uint32_t offset = ChromiumNodePositions::begin(node);
+    while (offset) {
+      offset--;
+      const char32_t previous = text_.at(offset);
+      if (!unicode::IsSpace(previous)) {
+        return previous == ch;
+      }
+    }
+    return false;
   }
 
-  int64_t of(const ParseNode* node) const;
+  int64_t of(const ParseNode* node) const {
+    return node->isKind(Kind::OptionalChain) ? origin_
+                                             : int64_t(nodes_.of(node));
+  }
 
   // The source positions V8 records while it evaluates an expression. Later
   // bytecodes that have none go by the last one. The first bytecode of a
@@ -263,127 +214,6 @@ class Positions {
 };
 
 }  // namespace
-
-int64_t Positions::of(const ParseNode* node) const {
-  switch (node->getKind()) {
-    case Kind::OptionalChain:
-      return origin_;
-
-    case Kind::DotExpr:
-    case Kind::OptionalDotExpr:
-    case Kind::ArgumentsLength:
-    case Kind::PrivateMemberExpr:
-    case Kind::OptionalPrivateMemberExpr: {
-      const BinaryNode& access = node->as<BinaryNode>();
-      size_t key = access.right()->pn_pos.begin;
-      bool optional = node->isKind(Kind::OptionalDotExpr) ||
-                      node->isKind(Kind::OptionalPrivateMemberExpr);
-      if (!optional && !continuesCall(access.left())) {
-        return int64_t(key);
-      }
-      size_t dot = previous(key);
-      return int64_t(optional && dot ? dot - 1 : dot);
-    }
-
-    case Kind::ElemExpr:
-    case Kind::OptionalElemExpr: {
-      size_t bracket = tokenAfter(node->as<BinaryNode>().left());
-      if (at(bracket) == '?') {
-        bracket = skipTrivia(bracket + 2);
-      }
-      return int64_t(bracket);
-    }
-
-    case Kind::CallExpr: {
-      // The name that was called, or else the parenthesis.
-      const CallNode& call = node->as<CallNode>();
-      const ParseNode* callee = call.left();
-      if (!callee->isInParens()) {
-        if (callee->isKind(Kind::Name)) {
-          return callee->pn_pos.begin;
-        }
-        if (callee->isKind(Kind::DotExpr) ||
-            callee->isKind(Kind::OptionalDotExpr) ||
-            callee->isKind(Kind::ArgumentsLength)) {
-          return callee->as<BinaryNode>().right()->pn_pos.begin;
-        }
-      }
-      return call.right()->pn_pos.begin;
-    }
-    case Kind::OptionalCallExpr:
-    case Kind::TaggedTemplateExpr:
-      return node->as<CallNode>().right()->pn_pos.begin;
-
-    case Kind::CommaExpr: {
-      const ListNode& list = node->as<ListNode>();
-      return of(list.count() == 2 ? list.last() : list.head());
-    }
-    case Kind::ConditionalExpr:
-      return int64_t(start(node->as<TernaryNode>().kid1()));
-
-    case Kind::CoalesceExpr: {
-      const ListNode& list = node->as<ListNode>();
-      return list.count() == 2 ? int64_t(start(list.last())) : of(list.head());
-    }
-    case Kind::PowExpr:
-      return int64_t(tokenAfter(node->as<ListNode>().head()));
-    case Kind::StrictEqExpr:
-    case Kind::EqExpr:
-    case Kind::StrictNeExpr:
-    case Kind::NeExpr:
-    case Kind::LtExpr:
-    case Kind::LeExpr:
-    case Kind::GtExpr:
-    case Kind::GeExpr:
-    case Kind::InstanceOfExpr:
-    case Kind::InExpr:
-    case Kind::PrivateInExpr: {
-      // V8 has a node for each comparison; this is the outermost one's.
-      const ParseNode* left = node->as<ListNode>().head();
-      while (left->pn_next && left->pn_next->pn_next) {
-        left = left->pn_next;
-      }
-      return int64_t(tokenAfter(left));
-    }
-    case Kind::OrExpr:
-    case Kind::AndExpr:
-    case Kind::BitOrExpr:
-    case Kind::BitXorExpr:
-    case Kind::BitAndExpr:
-    case Kind::LshExpr:
-    case Kind::RshExpr:
-    case Kind::UrshExpr:
-    case Kind::AddExpr:
-    case Kind::SubExpr:
-    case Kind::MulExpr:
-    case Kind::DivExpr:
-    case Kind::ModExpr: {
-      const ListNode& list = node->as<ListNode>();
-      return list.count() == 2 ? int64_t(tokenAfter(list.head()))
-                               : of(list.head());
-    }
-
-    case Kind::PreIncrementExpr:
-    case Kind::PreDecrementExpr: {
-      // The last token of the operand.
-      const ParseNode* operand = node->as<UnaryNode>().kid();
-      if (operand->isKind(Kind::DotExpr)) {
-        return operand->as<BinaryNode>().right()->pn_pos.begin;
-      }
-      return operand->isKind(Kind::Name) ? int64_t(operand->pn_pos.begin)
-                                         : int64_t(operand->pn_pos.end) - 1;
-    }
-    case Kind::PostIncrementExpr:
-    case Kind::PostDecrementExpr:
-      return int64_t(tokenAfter(node->as<UnaryNode>().kid()));
-
-    default:
-      if (node->is<AssignmentNode>()) {
-        return int64_t(tokenAfter(node->as<AssignmentNode>().left()));
-      }
-      return int64_t(begin(node));
-  }
-}
 
 static bool IsPattern(const ParseNode* node) {
   return node->isKind(Kind::ArrayExpr) || node->isKind(Kind::ObjectExpr);
@@ -764,71 +594,6 @@ class FunctionFinder : public ParseNodeVisitor<FunctionFinder> {
   }
 };
 
-// The call or `new` expression whose bytecode has a given source note.
-class CallFinder : public ParseNodeVisitor<CallFinder> {
-  using Base = ParseNodeVisitor<CallFinder>;
-  uint32_t offset_;
-  bool constructing_;
-
-  // The choices of BytecodeEmitter::getCoordNode, before constant folding.
-  bool matches(CallNode* call) const {
-    if (constructing_ != call->isKind(Kind::NewExpr)) {
-      return false;
-    }
-    if (constructing_) {
-      return call->pn_pos.begin == offset_;
-    }
-    if (call->right()->pn_pos.begin == offset_) {
-      return true;
-    }
-    ParseNode* callee = call->callee();
-    switch (callee->getKind()) {
-      case Kind::Name:
-        return callee->pn_pos.begin == offset_;
-      case Kind::DotExpr:
-      case Kind::OptionalDotExpr:
-      case Kind::ArgumentsLength:
-        return callee->as<BinaryNode>().right()->pn_pos.begin == offset_;
-      case Kind::ElemExpr:
-      case Kind::OptionalElemExpr: {
-        // A constant key was folded to a name.
-        ParseNode* key = callee->as<BinaryNode>().right();
-        return key->pn_pos.begin == offset_ && IsConstant(key);
-      }
-      default:
-        return false;
-    }
-  }
-
-  template <bool (Base::*Visit)(CallNode*)>
-  bool visitCall(CallNode* call) {
-    if (!found && matches(call)) {
-      found = call;
-    }
-    return found || (this->*Visit)(call);
-  }
-
- public:
-  CallNode* found = nullptr;
-
-  CallFinder(FrontendContext* fc, uint32_t offset, bool constructing)
-      : Base(fc), offset_(offset), constructing_(constructing) {}
-
-  bool visitFunction(FunctionNode* node) { return true; }
-  bool visitCallExpr(CallNode* call) {
-    return visitCall<&Base::visitCallExpr>(call);
-  }
-  bool visitOptionalCallExpr(CallNode* call) {
-    return visitCall<&Base::visitOptionalCallExpr>(call);
-  }
-  bool visitTaggedTemplateExpr(CallNode* call) {
-    return visitCall<&Base::visitTaggedTemplateExpr>(call);
-  }
-  bool visitNewExpr(CallNode* call) {
-    return visitCall<&Base::visitNewExpr>(call);
-  }
-};
-
 // An operation compiled to JSOp::CallIter or JSOp::CheckObjCoercible.
 struct Site {
   enum class Kind : uint8_t {
@@ -897,12 +662,20 @@ class SiteCollector : public ParseNodeVisitor<SiteCollector> {
     if (!recursion.check(fc_)) {
       return false;
     }
-    if (!add({.kind = Site::Kind::Pattern,
-              .source = source,
-              .node = node,
-              .owner = owner,
-              .defaultValue = defaultValue,
-              .computedKey = computedKey})) {
+    const Site site = {.kind = Site::Kind::Pattern,
+                       .source = source,
+                       .node = node,
+                       .owner = owner,
+                       .defaultValue = defaultValue,
+                       .computedKey = computedKey};
+    // Reading the first property of an object checks the value.
+    ParseNode* first = node->as<ListNode>().head();
+    const bool isChecked =
+        node->isKind(Kind::ArrayExpr) || !first ||
+        first->isKind(Kind::Spread) ||
+        (first->is<BinaryNode>() &&
+         first->as<BinaryNode>().left()->isKind(Kind::ComputedName));
+    if (isChecked && !add(site)) {
       return false;
     }
     for (ParseNode* member : node->as<ListNode>().contents()) {
@@ -937,6 +710,9 @@ class SiteCollector : public ParseNodeVisitor<SiteCollector> {
       }
       bool nested = IsPattern(target);
       if (!nested && !visit(target)) {
+        return false;
+      }
+      if (member == first && !isChecked && !add(site)) {
         return false;
       }
       if (initializer && !visit(initializer)) {
@@ -2328,23 +2104,7 @@ bool CallSiteFinder::print(FrontendContext* fc, const ParserAtomsTable& atoms,
 
   if (failure_.operation == Operation::Call ||
       failure_.operation == Operation::Construct) {
-    CallFinder calls(fc, offset(),
-                     failure_.operation == Operation::Construct);
-    bool ok;
-    if (isFunction_) {
-      ok = true;
-      for (ParseNode* parameter :
-           root->as<FunctionNode>().body()->parameters()) {
-        ok = ok && calls.visit(parameter);
-      }
-      ok = ok && calls.visit(root->as<FunctionNode>().body()->body());
-    } else {
-      ok = calls.visit(root);
-    }
-    if (!ok || !calls.found) {
-      return false;
-    }
-    position = positions.of(calls.found);
+    position = offset();
   } else {
     SiteCollector collector(fc, isAsync);
     if (!(isFunction_ ? collector.collect(&root->as<FunctionNode>())

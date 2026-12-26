@@ -1850,8 +1850,10 @@ bool TokenStreamSpecific<Unit, AnyCharsAccess>::getDirectives(
   // comment. To avoid potentially expensive lookahead and backtracking, we
   // only check for this case if we encounter a '#' code unit.
 
-  bool res = getDisplayURL(isMultiline, shouldWarnDeprecated) &&
-             getSourceMappingURL(isMultiline, shouldWarnDeprecated);
+  bool res = anyCharsAccess().options().chromiumProfile()
+                 ? isMultiline || getChromiumDirective()
+                 : getDisplayURL(isMultiline, shouldWarnDeprecated) &&
+                       getSourceMappingURL(isMultiline, shouldWarnDeprecated);
   if (!res) {
     badToken();
   }
@@ -1944,6 +1946,58 @@ template <typename Unit, class AnyCharsAccess>
     return true;
   }
 
+  return copyCharBufferTo(destination);
+}
+
+// V8 only looks at comments that end with the line. There can be space after
+// the equals sign, but nothing else after the value: then it, and an earlier
+// one, don't count.
+template <typename Unit, class AnyCharsAccess>
+bool TokenStreamSpecific<Unit, AnyCharsAccess>::getChromiumDirective() {
+  auto isSpace = [](char32_t ch) {
+    return unicode::IsSpace(ch) && !IsLineTerminator(ch);
+  };
+  auto peek = [this]() { return this->sourceUnits.peekCodePoint(); };
+
+  PeekedCodePoint<Unit> peeked = peek();
+  if (peeked.isNone() || !isSpace(peeked.codePoint())) {
+    return true;
+  }
+  this->sourceUnits.consumeKnownCodePoint(peeked);
+
+  UniquePtr<char16_t[], JS::FreePolicy>* destination;
+  if (this->sourceUnits.matchCodeUnits("sourceURL=", 10)) {
+    destination = &anyCharsAccess().displayURL_;
+  } else if (this->sourceUnits.matchCodeUnits("sourceMappingURL=", 17)) {
+    destination = &anyCharsAccess().sourceMapURL_;
+  } else {
+    return true;
+  }
+
+  for (peeked = peek(); !peeked.isNone() && isSpace(peeked.codePoint());
+       peeked = peek()) {
+    this->sourceUnits.consumeKnownCodePoint(peeked);
+  }
+  this->charBuffer.clear();
+  for (peeked = peek();
+       !peeked.isNone() && !unicode::IsSpace(peeked.codePoint());
+       peeked = peek()) {
+    this->sourceUnits.consumeKnownCodePoint(peeked);
+    if (!AppendCodePointToCharBuffer(this->charBuffer, peeked.codePoint())) {
+      return false;
+    }
+  }
+  for (peeked = peek(); !peeked.isNone() && isSpace(peeked.codePoint());
+       peeked = peek()) {
+    this->sourceUnits.consumeKnownCodePoint(peeked);
+  }
+  if (!peeked.isNone() && !IsLineTerminator(peeked.codePoint())) {
+    this->charBuffer.clear();
+  }
+  if (this->charBuffer.empty()) {
+    destination->reset();
+    return true;
+  }
   return copyCharBufferTo(destination);
 }
 

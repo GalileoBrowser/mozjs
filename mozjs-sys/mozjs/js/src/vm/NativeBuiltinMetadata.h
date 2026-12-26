@@ -17,8 +17,10 @@ enum class NativePromiseCombinatorKind : uint32_t {
 };
 class MOZ_RAII AutoNativeBuiltinDefinition {
   JSContext* cx_;
+  uint32_t depth_;
  public:
-  explicit AutoNativeBuiltinDefinition(JSContext* cx);
+  // Stack traces don't show the functions if |isVisible| is false.
+  explicit AutoNativeBuiltinDefinition(JSContext* cx, bool isVisible = true);
   ~AutoNativeBuiltinDefinition();
 };
 bool RegisterNativeBuiltinFunction(JSContext* cx, JS::HandleFunction function,

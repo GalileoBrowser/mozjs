@@ -13,6 +13,7 @@
 #include "vm/GeneratorObject.h"
 #include "vm/GlobalObject.h"
 #include "vm/Interpreter.h"
+#include "vm/NativeBuiltinMetadata.h"
 #include "vm/PlainObject.h"    // js::PlainObject
 #include "vm/PromiseObject.h"  // js::PromiseObject
 #include "vm/Realm.h"
@@ -1666,6 +1667,11 @@ bool GlobalObject::initAsyncFromSyncIteratorProto(
                                                        asyncIterProto));
   if (!asyncFromSyncIterProto) {
     return false;
+  }
+  // V8 shows its frames.
+  mozilla::Maybe<AutoNativeBuiltinDefinition> definition;
+  if (global->realm()->creationOptions().chromiumProfile()) {
+    definition.emplace(cx);
   }
   if (!DefinePropertiesAndFunctions(cx, asyncFromSyncIterProto, nullptr,
                                     async_from_sync_iter_methods) ||

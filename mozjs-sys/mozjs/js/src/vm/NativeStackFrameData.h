@@ -60,6 +60,11 @@ class NativeStackFrameData : public NativeObject {
   static bool capture(JSContext* cx, FrameIter& iter,
                       Handle<JSAtom*> locationSource, MutableHandleObject result);
   static bool isEvalSource(ScriptSource* source);
+  // V8's Object.hasOwn() has another frame, whose receiver is the object. Sets
+  // |result| to its record if |iter| is a frame of that function.
+  static bool captureInnerHasOwn(JSContext* cx, FrameIter& iter,
+                                 HandleObject record,
+                                 MutableHandleObject result);
   static bool captureNative(JSContext* cx, const NativeInvocationSnapshot& invocation,
                             MutableHandleObject result);
   static bool capturePromise(JSContext* cx, const NativePromiseStackSnapshot& snapshot,

@@ -1261,6 +1261,7 @@ static bool FoldAdd(FoldInfo info, ParseNode** nodePtr) {
             return false;
           }
         }
+        (*current)->pn_pos.end = (*next)->pn_pos.end;
         // Append this string and remove the node.
         if (!accum->append(info.parserAtoms, (*next)->as<NameNode>().atom())) {
           return false;

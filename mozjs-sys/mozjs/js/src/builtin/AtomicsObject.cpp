@@ -153,7 +153,8 @@ static bool ValidateIntegerTypedArray(
 // 24.4.1.2 ValidateAtomicAccess ( typedArray, requestIndex )
 static bool ValidateAtomicAccess(JSContext* cx,
                                  Handle<TypedArrayObject*> typedArray,
-                                 HandleValue requestIndex, size_t* index) {
+                                 HandleValue requestIndex, size_t* index,
+                                 bool reportsNumber = false) {
   MOZ_ASSERT(!typedArray->hasDetachedBuffer());
 
   // Steps 1-2.
@@ -172,8 +173,12 @@ static bool ValidateAtomicAccess(JSContext* cx,
       return false;
     }
     if (number < 0 || number >= double(*length)) {
+      RootedValue reported(cx, requestIndex);
+      if (reportsNumber) {
+        reported.setNumber(number);
+      }
       return ReportChromiumValueError(
-          cx, JSEXN_RANGEERR, "Invalid atomic access index: %", requestIndex);
+          cx, JSEXN_RANGEERR, "Invalid atomic access index: %", reported);
     }
     accessIndex = uint64_t(number);
   } else if (!ToIndex(cx, requestIndex, &accessIndex)) {
@@ -1615,7 +1620,7 @@ static bool atomics_notify(JSContext* cx, unsigned argc, Value* vp) {
 
   // Step 2.
   size_t intIndex;
-  if (!ValidateAtomicAccess(cx, unwrappedTypedArray, index, &intIndex)) {
+  if (!ValidateAtomicAccess(cx, unwrappedTypedArray, index, &intIndex, true)) {
     return false;
   }
 

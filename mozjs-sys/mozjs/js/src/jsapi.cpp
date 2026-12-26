@@ -99,6 +99,7 @@
 #include "vm/JSObject.h"
 #include "vm/JSScript.h"
 #include "vm/Logging.h"
+#include "vm/NativeInvocation.h"
 #include "vm/NumberObject.h"
 #include "vm/PlainObject.h"    // js::PlainObject
 #include "vm/PromiseObject.h"  // js::PromiseObject
@@ -507,15 +508,8 @@ static bool IsDefiningProperty(JSContext* cx) {
   JSFunction* function = nullptr;
   if (iter.script()->selfHosted()) {
     function = iter.isFunctionFrame() ? iter.callee(cx) : nullptr;
-  } else if (!iter.isIon() && IsInvokeOp(JSOp(*iter.pc())) &&
-             JSOp(*iter.pc()) == JSOp::Call) {
-    size_t depth = GET_ARGC(iter.pc()) + 2;
-    if (iter.numFrameSlots() >= depth) {
-      Value callee = iter.frameSlotValue(iter.numFrameSlots() - depth);
-      if (callee.isObject() && callee.toObject().is<JSFunction>()) {
-        function = &callee.toObject().as<JSFunction>();
-      }
-    }
+  } else {
+    function = CurrentNativeCallee(cx);
   }
   JSAtom* name = function ? function->fullExplicitName() : nullptr;
   // What builtins of Array.prototype add is assigned.

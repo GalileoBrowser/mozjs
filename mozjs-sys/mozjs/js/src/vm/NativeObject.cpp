@@ -1723,7 +1723,7 @@ bool js::NativeDefineProperty(JSContext* cx, Handle<NativeObject*> obj,
       return false;
     }
     if (!desc.resolving() && obj->is<JSFunction>() && id.isAtom(cx->names().name)) {
-      NoteNativeFunctionNameMutation(obj);
+      NoteNativeFunctionNameMutation(cx, obj);
     }
     return result.succeed();
   }
@@ -1745,7 +1745,7 @@ bool js::NativeDefineProperty(JSContext* cx, Handle<NativeObject*> obj,
     // readonly name's allowed same-value definition is likewise a no-op.
     if (desc.hasValue() && attrs.configurable() && !desc.resolving() &&
         obj->is<JSFunction>() && id.isAtom(cx->names().name)) {
-      NoteNativeFunctionNameMutation(obj);
+      NoteNativeFunctionNameMutation(cx, obj);
     }
     return result.succeed();
   }
@@ -1886,7 +1886,7 @@ bool js::NativeDefineProperty(JSContext* cx, Handle<NativeObject*> obj,
     return false;
   }
   if (!desc.resolving() && obj->is<JSFunction>() && id.isAtom(cx->names().name)) {
-    NoteNativeFunctionNameMutation(obj);
+    NoteNativeFunctionNameMutation(cx, obj);
   }
 
   // Step 7.
@@ -2933,7 +2933,7 @@ bool js::NativeDeleteProperty(JSContext* cx, Handle<NativeObject*> obj,
                              HandleId id, ObjectOpResult& result) {
   bool ok = NativeDeletePropertyImpl(cx, obj, id, result);
   if (ok && result.ok() && obj->is<JSFunction>() && id.isAtom(cx->names().name)) {
-    NoteNativeFunctionNameMutation(obj);
+    NoteNativeFunctionNameMutation(cx, obj);
   }
   return ok;
 }

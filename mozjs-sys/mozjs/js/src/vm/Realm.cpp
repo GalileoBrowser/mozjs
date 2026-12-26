@@ -258,6 +258,7 @@ void Realm::traceGlobalRoot(JSTracer* trc, const char* name) {
 
 void ObjectRealm::trace(JSTracer* trc) {
   if (nativeBuiltinData_) nativeBuiltinData_->trace(trc);
+  if (prototypeUsers_) prototypeUsers_->trace(trc);
   if (dynamicFunctionNameData_) dynamicFunctionNameData_->trace(trc);
   if (errorStackData_) {
     errorStackData_->trace(trc);
@@ -312,6 +313,7 @@ void Realm::traceRoots(JSTracer* trc,
 
 void ObjectRealm::finishRoots() {
   if (nativeBuiltinData_) nativeBuiltinData_->clear();
+  if (prototypeUsers_) prototypeUsers_->clear();
   if (dynamicFunctionNameData_) dynamicFunctionNameData_->clear();
   if (errorStackData_) {
     errorStackData_->clear();
@@ -628,6 +630,11 @@ void ObjectRealm::addSizeOfExcludingThis(
     *objectMetadataTablesArg += mallocSizeOf(nativeBuiltinData_.get()) +
         nativeBuiltinData_->shallowSizeOfExcludingThis(mallocSizeOf);
   }
+  if (prototypeUsers_) {
+    *objectMetadataTablesArg +=
+        mallocSizeOf(prototypeUsers_.get()) +
+        prototypeUsers_->shallowSizeOfExcludingThis(mallocSizeOf);
+  }
   if (dynamicFunctionNameData_) {
     *objectMetadataTablesArg += mallocSizeOf(dynamicFunctionNameData_.get()) +
         dynamicFunctionNameData_->shallowSizeOfExcludingThis(mallocSizeOf);
@@ -662,6 +669,25 @@ bool ObjectRealm::putNativeBuiltinData(JSContext* cx, HandleObject function, Han
     if (!nativeBuiltinData_) return false;
   }
   if (!nativeBuiltinData_->put(function, data)) {
+    ReportOutOfMemory(cx);
+    return false;
+  }
+  return true;
+}
+
+JSObject* ObjectRealm::getPrototypeUser(JSObject* prototype) {
+  MOZ_ASSERT(&ObjectRealm::get(prototype) == this);
+  return prototypeUsers_ ? prototypeUsers_->get(prototype) : nullptr;
+}
+bool ObjectRealm::putPrototypeUser(JSContext* cx, HandleObject prototype,
+                                   HandleObject function) {
+  MOZ_ASSERT(&ObjectRealm::get(prototype) == this);
+  cx->check(prototype, function);
+  if (!prototypeUsers_) {
+    prototypeUsers_ = cx->make_unique<NativeDataMap>(cx->zone());
+    if (!prototypeUsers_) return false;
+  }
+  if (!prototypeUsers_->put(prototype, function)) {
     ReportOutOfMemory(cx);
     return false;
   }

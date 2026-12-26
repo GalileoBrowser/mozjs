@@ -8,6 +8,7 @@
 #include "frontend/NameOpEmitter.h"
 #include "vm/Opcodes.h"
 #include "vm/ThrowMsgKind.h"  // ThrowMsgKind
+#include "mozilla/Maybe.h"
 
 using namespace js;
 using namespace js::frontend;
@@ -38,6 +39,10 @@ bool PrivateOpEmitter::emitLoadPrivateBrand() {
 }
 
 bool PrivateOpEmitter::emitBrandCheck() {
+  mozilla::Maybe<BytecodeEmitter::AutoPosition> position;
+  if (brandLoc_) {
+    position.emplace(bce_, ChromiumPositions::Role::Brand);
+  }
   MOZ_ASSERT(state_ == State::Reference);
 
   if (isBrandCheck()) {
@@ -99,6 +104,10 @@ bool PrivateOpEmitter::emitReference() {
 }
 
 bool PrivateOpEmitter::emitGet() {
+  mozilla::Maybe<BytecodeEmitter::AutoPosition> position;
+  if (brandLoc_) {
+    position.emplace(bce_, ChromiumPositions::Role::Brand);
+  }
   MOZ_ASSERT(state_ == State::Reference);
 
   //                [stack] OBJ NAME
@@ -195,6 +204,10 @@ bool PrivateOpEmitter::emitGet() {
 bool PrivateOpEmitter::emitGetForCallOrNew() { return emitGet(); }
 
 bool PrivateOpEmitter::emitAssignment() {
+  mozilla::Maybe<BytecodeEmitter::AutoPosition> position;
+  if (brandLoc_) {
+    position.emplace(bce_, ChromiumPositions::Role::Brand);
+  }
   MOZ_ASSERT(isSimpleAssignment() || isFieldInit() || isCompoundAssignment());
   MOZ_ASSERT_IF(!isCompoundAssignment(), state_ == State::Reference);
   MOZ_ASSERT_IF(isCompoundAssignment(), state_ == State::Get);
@@ -249,6 +262,10 @@ bool PrivateOpEmitter::emitAssignment() {
 }
 
 bool PrivateOpEmitter::emitIncDec(ValueUsage valueUsage) {
+  mozilla::Maybe<BytecodeEmitter::AutoPosition> position;
+  if (brandLoc_) {
+    position.emplace(bce_, ChromiumPositions::Role::Brand);
+  }
   MOZ_ASSERT(state_ == State::Reference);
   MOZ_ASSERT(isIncDec());
   //                [stack] OBJ NAME

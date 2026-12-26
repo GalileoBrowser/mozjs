@@ -509,6 +509,8 @@ struct JS_PUBLIC_API JSContext : public JS::RootingContext,
   uint32_t nativeBuiltinDefinitionDepth = 0;
   bool nativeBuiltinStackCapture = false;
   const JS::Value* nativeStackCaptureSkipInvocation = nullptr;
+  // Whether stack traces leave out the youngest frame.
+  bool nativeStackCaptureSkipsFrame = false;
   // Non-owning links to real, GC-rooted Promise execution scopes. Scopes
   // restore these pointers before their rooted fields leave the stack.
   const JS::RootedObject* nativePromiseTaskPromise = nullptr;

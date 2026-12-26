@@ -200,12 +200,22 @@ class AbstractGeneratorObject : public NativeObject {
 
 class GeneratorObject : public AbstractGeneratorObject {
  public:
-  enum { RESERVED_SLOTS = AbstractGeneratorObject::RESERVED_SLOTS };
+  enum {
+    // What |this| was when the generator was made, for the frames of stack
+    // traces. Only in realms that present themselves as Chromium.
+    RECEIVER_SLOT = AbstractGeneratorObject::RESERVED_SLOTS,
+    RESERVED_SLOTS
+  };
 
   static const JSClass class_;
   static const JSClassOps classOps_;
 
   static GeneratorObject* create(JSContext* cx, HandleFunction fun);
+
+  const Value& receiver() const { return getFixedSlot(RECEIVER_SLOT); }
+  void setReceiver(const Value& receiver) {
+    setFixedSlot(RECEIVER_SLOT, receiver);
+  }
 };
 
 bool GeneratorThrowOrReturn(JSContext* cx, AbstractFramePtr frame,

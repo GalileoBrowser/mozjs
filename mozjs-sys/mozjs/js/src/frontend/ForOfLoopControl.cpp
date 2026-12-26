@@ -18,6 +18,7 @@ ForOfLoopControl::ForOfLoopControl(BytecodeEmitter* bce, int32_t iterDepth,
                                    IteratorKind iterKind)
     : LoopControl(bce, StatementKind::ForOfLoop),
       iterDepth_(iterDepth),
+      positionNode_(bce->positionNode()),
       numYieldsAtBeginCodeNeedingIterClose_(UINT32_MAX),
       selfHostedIter_(selfHostedIter),
       iterKind_(iterKind) {}
@@ -185,6 +186,7 @@ bool ForOfLoopControl::emitIteratorCloseInInnermostScopeWithTryNote(
 bool ForOfLoopControl::emitIteratorCloseInScope(BytecodeEmitter* bce,
                                                 EmitterScope& currentScope,
                                                 CompletionKind completionKind) {
+  BytecodeEmitter::AutoPosition position(bce, positionNode_);
   return bce->emitIteratorCloseInScope(currentScope, iterKind_, completionKind,
                                        selfHostedIter_);
 }

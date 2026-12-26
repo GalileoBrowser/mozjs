@@ -6723,6 +6723,12 @@ AttachDecision InlinableNativeIRGenerator::tryAttachArrayPopShift(
 }
 
 AttachDecision InlinableNativeIRGenerator::tryAttachArrayJoin() {
+  // The stub would leave no frame for a stack trace that is taken while an
+  // element is converted.
+  if (cx_->realm()->creationOptions().chromiumProfile()) {
+    return AttachDecision::NoAction;
+  }
+
   // Only handle argc <= 1.
   if (argsLength() > 1) {
     return AttachDecision::NoAction;
@@ -12396,6 +12402,12 @@ AttachDecision InlinableNativeIRGenerator::tryAttachMapSetConstructor(
 
   // Must have either no arguments or a single (iterable) argument.
   if (argsLength() > 1) {
+    return AttachDecision::NoAction;
+  }
+
+  // The stub would leave no frame for a stack trace that is taken while the
+  // argument is iterated.
+  if (argsLength() == 1 && cx_->realm()->creationOptions().chromiumProfile()) {
     return AttachDecision::NoAction;
   }
 

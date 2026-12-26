@@ -354,6 +354,11 @@ bool WeakMapObject::tryOptimizeCtorWithIterable(JSContext* cx,
       MOZ_ASSERT(!keyVal.isMagic(JS_ELEMENTS_HOLE));
       MOZ_ASSERT(!value.isMagic(JS_ELEMENTS_HOLE));
 
+      if (!CanBeHeldWeakly(keyVal) &&
+          cx->realm()->creationOptions().chromiumProfile()) {
+        // Stack traces show the call of WeakMap.prototype.set() then.
+        return true;
+      }
       if (!SetWeakMapEntryImpl(cx, obj, keyVal, value)) {
         return false;
       }

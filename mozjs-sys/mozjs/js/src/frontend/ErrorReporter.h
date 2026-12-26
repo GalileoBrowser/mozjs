@@ -334,6 +334,10 @@ class ErrorReporter : public ErrorReportMixin {
 
   // Returns the column number for given offset.
   virtual JS::LimitedColumnNumberOneOrigin columnAt(size_t offset) const = 0;
+
+  // Returns the character at given offset, or 0 if the source ends there or it
+  // has none, and the offset after it.
+  virtual char32_t characterAt(uint32_t offset, uint32_t* next) const = 0;
 };
 
 }  // namespace frontend

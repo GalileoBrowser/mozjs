@@ -1159,8 +1159,15 @@ JSObject* CreateGenerator(JSContext* cx, HandleFunction callee,
                           HandleObject args) {
   Rooted<ArgumentsObject*> argsObj(
       cx, args ? &args->as<ArgumentsObject>() : nullptr);
-  return AbstractGeneratorObject::create(cx, callee, script, environmentChain,
-                                         argsObj);
+  Rooted<AbstractGeneratorObject*> generator(
+      cx, AbstractGeneratorObject::create(cx, callee, script, environmentChain,
+                                          argsObj));
+  if (generator && generator->is<GeneratorObject>() &&
+      cx->realm()->creationOptions().chromiumProfile()) {
+    FrameIter iter(cx);
+    generator->as<GeneratorObject>().setReceiver(iter.thisArgument(cx));
+  }
+  return generator;
 }
 
 bool NormalSuspend(JSContext* cx, HandleObject obj, BaselineFrame* frame,

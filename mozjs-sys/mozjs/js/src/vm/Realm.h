@@ -255,8 +255,14 @@ class ObjectRealm {
   // Compiler-origin/name-property provenance for actual dynamic functions.
   js::UniquePtr<NativeDataMap> dynamicFunctionNameData_;
   js::UniquePtr<NativeDataMap> nativeBuiltinData_;
+  // The function that makes objects with a prototype, if the prototype itself
+  // doesn't say so.
+  js::UniquePtr<NativeDataMap> prototypeUsers_;
 
  public:
+  JSObject* getPrototypeUser(JSObject* prototype);
+  bool putPrototypeUser(JSContext* cx, JS::HandleObject prototype,
+                        JS::HandleObject function);
   JSObject* getNativeBuiltinData(JSObject* function);
   bool putNativeBuiltinData(JSContext* cx, JS::HandleObject function, JS::HandleObject data);
 

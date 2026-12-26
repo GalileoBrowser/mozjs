@@ -9,6 +9,8 @@
 #include "vm/JSContext-inl.h"
 #include "vm/JSObject-inl.h"
 #include "vm/Realm-inl.h"
+#include "builtin/Array.h"
+#include "proxy/ScriptedProxyHandler.h"
 
 using namespace js;
 namespace {
@@ -27,17 +29,22 @@ NativeBuiltinData* LookupNativeBuiltinDefinition(JSObject* function) {
 }
 }  // namespace
 
-AutoNativeBuiltinDefinition::AutoNativeBuiltinDefinition(JSContext* cx) : cx_(cx) {
-  ++cx_->nativeBuiltinDefinitionDepth;
+AutoNativeBuiltinDefinition::AutoNativeBuiltinDefinition(JSContext* cx, bool isVisible)
+    : cx_(cx), depth_(cx->nativeBuiltinDefinitionDepth) {
+  cx_->nativeBuiltinDefinitionDepth = isVisible ? depth_ + 1 : 0;
 }
 AutoNativeBuiltinDefinition::~AutoNativeBuiltinDefinition() {
-  MOZ_ASSERT(cx_->nativeBuiltinDefinitionDepth);
-  --cx_->nativeBuiltinDefinitionDepth;
+  cx_->nativeBuiltinDefinitionDepth = depth_;
 }
 
 bool js::RegisterNativeBuiltinFunction(JSContext* cx, JS::HandleFunction function,
                                       bool publicDefinition) {
   if (!cx->nativeBuiltinDefinitionDepth || !function->isBuiltinNative() || function->isIntrinsic()) return true;
+  // V8 calls these two in a way that leaves no frame.
+  if ((function->native() == ArrayConstructor || function->native() == js::proxy) &&
+      function->realm()->creationOptions().chromiumProfile()) {
+    publicDefinition = false;
+  }
   uint32_t role = EngineDefinition | (publicDefinition ? PublicNativeBuiltin : 0);
   // Actual forwarding implementation identity, never the public name.
   if (function->native() == fun_call || function->native() == fun_apply) role |= TransparentNativeForwarder;

@@ -2555,6 +2555,27 @@ class MOZ_STACK_CLASS TokenStreamSpecific
     return computeColumn(anyCharsAccess().lineToken(offset), offset);
   }
 
+  char32_t characterAt(uint32_t offset, uint32_t* next) const final {
+    *next = offset;
+    const Unit* limit = this->sourceUnits.limit();
+    if (offset < this->sourceUnits.startOffset() ||
+        offset - this->sourceUnits.startOffset() >=
+            mozilla::PointerRangeSize(
+                this->sourceUnits.codeUnitPtrAt(
+                    this->sourceUnits.startOffset()),
+                limit)) {
+      return 0;
+    }
+    auto codePoint =
+        PeekCodePoint(this->sourceUnits.codeUnitPtrAt(offset), limit);
+    if (codePoint.isNone()) {
+      *next = offset + 1;
+      return 0;
+    }
+    *next = offset + codePoint.lengthInUnits();
+    return codePoint.codePoint();
+  }
+
  private:
   // Implement ErrorReportMixin.
 
@@ -2893,6 +2914,7 @@ class MOZ_STACK_CLASS TokenStreamSpecific
       bool isMultiline, bool shouldWarnDeprecated, const char* directive,
       uint8_t directiveLength, const char* errorMsgPragma,
       UniquePtr<char16_t[], JS::FreePolicy>* destination);
+  [[nodiscard]] bool getChromiumDirective();
   [[nodiscard]] bool getDisplayURL(bool isMultiline, bool shouldWarnDeprecated);
   [[nodiscard]] bool getSourceMappingURL(bool isMultiline,
                                          bool shouldWarnDeprecated);

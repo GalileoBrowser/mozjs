@@ -208,6 +208,11 @@ bool WeakSetObject::tryOptimizeCtorWithIterable(JSContext* cx,
       keyVal.set(array->getDenseElement(index));
       MOZ_ASSERT(!keyVal.isMagic(JS_ELEMENTS_HOLE));
 
+      if (!CanBeHeldWeakly(keyVal) &&
+          cx->realm()->creationOptions().chromiumProfile()) {
+        // Stack traces show the call of WeakSet.prototype.add() then.
+        return true;
+      }
       if (!AddWeakSetEntryImpl(cx, obj, keyVal)) {
         return false;
       }

@@ -252,8 +252,218 @@ bool BytecodeEmitter::markSimpleBreakpoint() {
   return true;
 }
 
+// The source of a script, for the positions of its nodes.
+class MOZ_STACK_CLASS EmitterSourceText final : public ChromiumSourceText {
+  const ErrorReporter& reporter_;
+
+ public:
+  explicit EmitterSourceText(const ErrorReporter& reporter)
+      : reporter_(reporter) {}
+
+  char32_t at(uint32_t offset, uint32_t* next) const override {
+    return reporter_.characterAt(offset, next);
+  }
+};
+
+bool BytecodeEmitter::computeChromiumPositions(ParseNode* root,
+                                               uint32_t begin) {
+  if (!compilationState.input.options.chromiumProfile() ||
+      suppressBreakpointsAndSourceNotes) {
+    return true;
+  }
+  auto positions = MakeUnique<ChromiumPositions>();
+  if (!positions) {
+    ReportOutOfMemory(fc);
+    return false;
+  }
+  if (positions->compute(fc, EmitterSourceText(errorReporter()), root, begin,
+                         sc->strict())) {
+    chromiumPositions_ = std::move(positions);
+  }
+  return true;
+}
+
+bool BytecodeEmitter::nameFunctions(ParseNode* root) {
+  if (!compilationState.input.options.chromiumProfile()) {
+    return NameFunctions(fc, parserAtoms(), root);
+  }
+  return InferChromiumNames(fc, parserAtoms(),
+                            EmitterSourceText(errorReporter()), root);
+}
+
+// What |op| does for a node, if it can fail or run other code.
+static ChromiumPositions::Role RoleOfOperation(JSOp op) {
+  using Role = ChromiumPositions::Role;
+  switch (op) {
+    case JSOp::GetName:
+    case JSOp::GetGName:
+    case JSOp::GetImport:
+    case JSOp::GetBoundName:
+    case JSOp::CheckLexical:
+    case JSOp::CheckAliasedLexical:
+    case JSOp::CheckThis:
+    case JSOp::GetProp:
+    case JSOp::GetElem:
+    case JSOp::GetPropSuper:
+    case JSOp::GetElemSuper:
+    case JSOp::CheckPrivateField:
+      return Role::Load;
+
+    case JSOp::SetName:
+    case JSOp::StrictSetName:
+    case JSOp::SetGName:
+    case JSOp::StrictSetGName:
+    case JSOp::SetProp:
+    case JSOp::StrictSetProp:
+    case JSOp::SetPropSuper:
+    case JSOp::StrictSetPropSuper:
+    case JSOp::SetElem:
+    case JSOp::StrictSetElem:
+    case JSOp::SetElemSuper:
+    case JSOp::StrictSetElemSuper:
+    case JSOp::ThrowSetConst:
+    case JSOp::CheckThisReinit:
+    case JSOp::BindName:
+    case JSOp::BindUnqualifiedName:
+    case JSOp::BindUnqualifiedGName:
+      return Role::Store;
+
+    case JSOp::Pos:
+    case JSOp::Neg:
+    case JSOp::BitNot:
+    case JSOp::ToNumeric:
+    case JSOp::Inc:
+    case JSOp::Dec:
+    case JSOp::BitOr:
+    case JSOp::BitXor:
+    case JSOp::BitAnd:
+    case JSOp::Lsh:
+    case JSOp::Rsh:
+    case JSOp::Ursh:
+    case JSOp::Add:
+    case JSOp::Sub:
+    case JSOp::Mul:
+    case JSOp::Div:
+    case JSOp::Mod:
+    case JSOp::Pow:
+    case JSOp::DelProp:
+    case JSOp::StrictDelProp:
+    case JSOp::DelElem:
+    case JSOp::StrictDelElem:
+    case JSOp::DelName:
+    case JSOp::EnterWith:
+    case JSOp::Throw:
+    case JSOp::CheckReturn:
+    case JSOp::DynamicImport:
+    case JSOp::ThrowMsg:
+      return Role::Operate;
+
+    case JSOp::Call:
+    case JSOp::CallIgnoresRv:
+    case JSOp::New:
+    case JSOp::SuperCall:
+    case JSOp::SpreadCall:
+    case JSOp::SpreadNew:
+    case JSOp::SpreadSuperCall:
+    case JSOp::Eval:
+    case JSOp::StrictEval:
+    case JSOp::SpreadEval:
+    case JSOp::StrictSpreadEval:
+      return Role::Call;
+
+    case JSOp::Iter:
+      return Role::Iterate;
+    case JSOp::MoreIter:
+      return Role::Next;
+    case JSOp::CloseIter:
+      return Role::Close;
+    case JSOp::ToPropertyKey:
+      return Role::Key;
+    case JSOp::CheckObjCoercible:
+      return Role::Coerce;
+    case JSOp::Yield:
+    case JSOp::Await:
+      return Role::Suspend;
+    case JSOp::CheckClassHeritage:
+      return Role::Define;
+    case JSOp::SuperFun:
+      return Role::Super;
+    default:
+      return Role::FromOperation;
+  }
+}
+
+bool BytecodeEmitter::updateChromiumPosition(JSOp op) {
+  using Role = ChromiumPositions::Role;
+  if (!positionNode_) {
+    return true;
+  }
+  const Role operation = RoleOfOperation(op);
+  const Role role =
+      positionRole_ != Role::FromOperation ? positionRole_ : operation;
+  if (role == Role::FromOperation) {
+    return true;
+  }
+
+  uint32_t position;
+  if (!((op == JSOp::GetGName &&
+         chromiumPositions_->lookup(positionNode_, Role::LoadGlobal,
+                                    &position)) ||
+        chromiumPositions_->lookup(positionNode_, role, &position) ||
+        // The check that an assignment comes after the declaration.
+        (role == Role::Load &&
+         chromiumPositions_->lookup(positionNode_, Role::Store, &position)) ||
+        // The key of a member that is updated is converted first.
+        (role == Role::Key &&
+         chromiumPositions_->lookup(positionNode_, Role::Load, &position)))) {
+    return true;
+  }
+  if (position == ChromiumPositions::ScriptStart && sc->isFunctionBox()) {
+    return updateSourceCoordNotesToScriptStart();
+  }
+  isUpdatingChromiumPosition_ = true;
+  const bool ok = updateSourceCoordNotes(position);
+  isUpdatingChromiumPosition_ = false;
+  return ok;
+}
+
+// The parser of a function that is compiled later has not seen the start.
+bool BytecodeEmitter::updateSourceCoordNotesToScriptStart() {
+  if (skipLocationSrcNotes()) {
+    return true;
+  }
+  const uint32_t line = compilationState.source->startLine();
+  const JS::LimitedColumnNumberOneOrigin column =
+      compilationState.source->startColumn();
+  if (line != sc->extent().lineno) {
+    // Notes can't go to a line before that of the function.
+    return true;
+  }
+  if (bytecodeSection().currentLine() != line) {
+    bytecodeSection().setCurrentLine(line, 0);
+    if (!newSrcNote2(SrcNoteType::SetLine,
+                     SrcNote::SetLine::toOperand(line, line))) {
+      return false;
+    }
+    lastLineOnlySrcNoteIndex = LastSrcNoteIsNotLineOnly;
+  }
+  const JS::ColumnNumberOffset span =
+      column - bytecodeSection().lastColumn();
+  if (span != JS::ColumnNumberOffset::zero()) {
+    if (!newSrcNote2(SrcNoteType::ColSpan, SrcNote::ColSpan::toOperand(span))) {
+      return false;
+    }
+    bytecodeSection().setLastColumn(column, 0);
+  }
+  return true;
+}
+
 bool BytecodeEmitter::emitCheck(JSOp op, ptrdiff_t delta,
                                 BytecodeOffset* offset) {
+  if (MOZ_UNLIKELY(chromiumPositions_) && !updateChromiumPosition(op)) {
+    return false;
+  }
+
   size_t oldLength = bytecodeSection().code().length();
   *offset = BytecodeOffset(oldLength);
 
@@ -546,7 +756,7 @@ bool BytecodeEmitter::emitBuiltinObject(BuiltinObjectKind kind) {
 
 /* Updates line number notes, not column notes. */
 bool BytecodeEmitter::updateLineNumberNotes(uint32_t offset) {
-  if (skipLocationSrcNotes()) {
+  if (skipLocationSrcNotes() || skipOtherPositions()) {
     return true;
   }
 
@@ -601,7 +811,7 @@ bool BytecodeEmitter::updateLineNumberNotes(uint32_t offset) {
 
 /* Updates the line number and column number information in the source notes. */
 bool BytecodeEmitter::updateSourceCoordNotes(uint32_t offset) {
-  if (skipLocationSrcNotes()) {
+  if (skipLocationSrcNotes() || skipOtherPositions()) {
     return true;
   }
 
@@ -1641,7 +1851,15 @@ bool BytecodeEmitter::emitPropLHS(PropertyAccess* prop) {
 
   ParseNode* expr = &prop->expression();
 
-  if (!expr->is<PropertyAccess>() || expr->as<PropertyAccess>().isSuper()) {
+  // |arguments.length| is a property access that can have no |arguments|.
+  // Firefox 153 does not know that here, so this is for Chromium only.
+  const bool isChromium = compilationState.input.options.chromiumProfile();
+  auto isChained = [isChromium](ParseNode* node) {
+    return node->is<PropertyAccess>() && !node->as<PropertyAccess>().isSuper() &&
+           !(isChromium && node->isKind(ParseNodeKind::ArgumentsLength));
+  };
+
+  if (!isChained(expr)) {
     // The non-optimized case.
     return emitTree(expr);
   }
@@ -1656,8 +1874,7 @@ bool BytecodeEmitter::emitPropLHS(PropertyAccess* prop) {
     // Reverse pndot->expression() to point up, not down.
     pndown = &pndot->expression();
     pndot->setExpression(pnup);
-    if (!pndown->is<PropertyAccess>() ||
-        pndown->as<PropertyAccess>().isSuper()) {
+    if (!isChained(pndown)) {
       break;
     }
     pnup = pndot;
@@ -1671,6 +1888,7 @@ bool BytecodeEmitter::emitPropLHS(PropertyAccess* prop) {
 
   while (true) {
     // Walk back up the list, emitting annotated name ops.
+    AutoPosition position(this, pndot);
     if (!emitAtomOp(JSOp::GetProp, pndot->key().atom())) {
       return false;
     }
@@ -2368,6 +2586,9 @@ bool BytecodeEmitter::emitDeclarationInstantiation(ParseNode* body) {
 
 bool BytecodeEmitter::emitScript(ParseNode* body) {
   setScriptStartOffsetIfUnset(body->pn_pos.begin);
+  if (!computeChromiumPositions(body, 0)) {
+    return false;
+  }
 
   MOZ_ASSERT(inPrologue());
 
@@ -2489,7 +2710,7 @@ bool BytecodeEmitter::emitScript(ParseNode* body) {
     return false;
   }
 
-  if (!NameFunctions(fc, parserAtoms(), body)) {
+  if (!nameFunctions(body)) {
     return false;
   }
 
@@ -2564,6 +2785,10 @@ bool BytecodeEmitter::emitFunctionScript(FunctionNode* funNode) {
   FunctionBox* funbox = sc->asFunctionBox();
 
   setScriptStartOffsetIfUnset(paramsBody->pn_pos.begin);
+  if (!computeChromiumPositions(funNode, funbox->extent().sourceStart)) {
+    return false;
+  }
+  AutoPosition position(this, funNode);
 
   //                [stack]
 
@@ -2595,7 +2820,7 @@ bool BytecodeEmitter::emitFunctionScript(FunctionNode* funNode) {
   }
 
   if (funbox->index() == CompilationStencil::TopLevelIndex) {
-    if (!NameFunctions(fc, parserAtoms(), funNode)) {
+    if (!nameFunctions(funNode)) {
       return false;
     }
   }
@@ -2756,6 +2981,7 @@ bool BytecodeEmitter::emitDestructuringLHSRef(ParseNode* target,
 
 bool BytecodeEmitter::emitSetOrInitializeDestructuring(
     ParseNode* target, DestructuringFlavor flav, DestructuringLHSRef& lref) {
+  AutoPosition position(this, target);
   // Now emit the lvalue opcode sequence. If the lvalue is a nested
   // destructuring initialiser-form, call ourselves to handle it, then pop
   // the matched value. Otherwise emit an lvalue bytecode sequence followed
@@ -2869,6 +3095,7 @@ JSOp BytecodeEmitter::getIterCallOp(JSOp callOp,
 bool BytecodeEmitter::emitIteratorNext(
     const Maybe<uint32_t>& callSourceCoordOffset, IteratorKind iterKind,
     SelfHostedIter selfHostedIter) {
+  AutoPosition position(this, ChromiumPositions::Role::Next);
   MOZ_ASSERT(selfHostedIter != SelfHostedIter::Deny ||
                  emitterMode != BytecodeEmitter::SelfHosting,
              ".next() iteration is prohibited in self-hosted code because it"
@@ -2901,6 +3128,7 @@ bool BytecodeEmitter::emitIteratorCloseInScope(EmitterScope& currentScope,
                                                IteratorKind iterKind,
                                                CompletionKind completionKind,
                                                SelfHostedIter selfHostedIter) {
+  AutoPosition position(this, ChromiumPositions::Role::Close);
   MOZ_ASSERT(selfHostedIter != SelfHostedIter::Deny ||
                  emitterMode != BytecodeEmitter::SelfHosting,
              ".close() on iterators is prohibited in self-hosted code because "
@@ -3163,6 +3391,9 @@ void BytecodeEmitter::setFunName(FunctionBox* funbox,
   if (funbox->hasInferredName()) {
     MOZ_ASSERT(!funbox->emitBytecode);
     MOZ_ASSERT(funbox->displayAtom() == name);
+  } else if (name == TaggedParserAtomIndex::WellKnown::empty() &&
+             compilationState.input.options.chromiumProfile()) {
+    // Scripts see the same without it, and V8 finds a name for stack traces.
   } else {
     funbox->setInferredName(name);
   }
@@ -3188,6 +3419,7 @@ bool BytecodeEmitter::emitInitializer(ParseNode* initializer,
 bool BytecodeEmitter::emitDestructuringOpsArray(ListNode* pattern,
                                                 DestructuringFlavor flav,
                                                 SelfHostedIter selfHostedIter) {
+  AutoPosition position(this, pattern);
   MOZ_ASSERT(pattern->isKind(ParseNodeKind::ArrayExpr));
   MOZ_ASSERT(bytecodeSection().stackDepth() != 0);
 
@@ -3495,6 +3727,7 @@ bool BytecodeEmitter::emitDestructuringOpsArray(ListNode* pattern,
   int32_t tryNoteDepth = bytecodeSection().stackDepth();
 
   for (ParseNode* member : pattern->contents()) {
+    AutoPosition memberPosition(this, member);
     bool isFirst = member == pattern->head();
     DebugOnly<bool> hasNext = !!member->pn_next;
 
@@ -3800,17 +4033,30 @@ bool BytecodeEmitter::emitDestructuringOpsArray(ListNode* pattern,
 
 bool BytecodeEmitter::emitComputedPropertyName(UnaryNode* computedPropName) {
   MOZ_ASSERT(computedPropName->isKind(ParseNodeKind::ComputedName));
-  return emitTree(computedPropName->kid()) && emit1(JSOp::ToPropertyKey);
+  if (!emitTree(computedPropName->kid())) {
+    return false;
+  }
+  AutoPosition position(this, computedPropName);
+  return emit1(JSOp::ToPropertyKey);
 }
 
 bool BytecodeEmitter::emitDestructuringOpsObject(ListNode* pattern,
                                                  DestructuringFlavor flav) {
+  AutoPosition position(this, pattern);
   MOZ_ASSERT(pattern->isKind(ParseNodeKind::ObjectExpr));
 
   //                [stack] ... RHS
   MOZ_ASSERT(bytecodeSection().stackDepth() > 0);
 
-  if (!emit1(JSOp::CheckObjCoercible)) {
+  // In V8, reading the first property is what fails for null and undefined, if
+  // the pattern has one that is not computed. The target is evaluated before.
+  ParseNode* first = pattern->head();
+  const bool checksWithFirst =
+      compilationState.input.options.chromiumProfile() && first &&
+      !first->isKind(ParseNodeKind::Spread) &&
+      !(first->is<BinaryNode>() &&
+        first->as<BinaryNode>().left()->isKind(ParseNodeKind::ComputedName));
+  if (!checksWithFirst && !emit1(JSOp::CheckObjCoercible)) {
     //              [stack] ... RHS
     return false;
   }
@@ -3833,6 +4079,7 @@ bool BytecodeEmitter::emitDestructuringOpsObject(ListNode* pattern,
   }
 
   for (ParseNode* member : pattern->contents()) {
+    AutoPosition memberPosition(this, member);
     ParseNode* subpattern;
     bool hasKeyOnStack = false;
     if (member->isKind(ParseNodeKind::MutateProto) ||
@@ -3878,6 +4125,13 @@ bool BytecodeEmitter::emitDestructuringOpsObject(ListNode* pattern,
     if (!emitDupAt(emitted + hasKeyOnStack)) {
       //            [stack] ... SET? RHS KEY? LREF* RHS
       return false;
+    }
+    if (checksWithFirst && member == first) {
+      AutoPosition checkPosition(this, pattern);
+      if (!emit1(JSOp::CheckObjCoercible)) {
+        //          [stack] ... SET? RHS KEY? LREF* RHS
+        return false;
+      }
     }
 
     if (member->isKind(ParseNodeKind::Spread)) {
@@ -4148,6 +4402,7 @@ bool BytecodeEmitter::emitTemplateString(ListNode* templateString) {
 
     if (!isString) {
       // We need to convert the expression to a string
+      AutoPosition position(this, item, ChromiumPositions::Role::Combine);
       if (!emit1(JSOp::ToString)) {
         return false;
       }
@@ -5346,6 +5601,7 @@ bool BytecodeEmitter::emitWith(BinaryNode* withNode) {
 }
 
 bool BytecodeEmitter::emitCopyDataProperties(CopyOption option) {
+  AutoPosition position(this, ChromiumPositions::Role::Operate);
   DebugOnly<int32_t> depth = bytecodeSection().stackDepth();
 
   uint32_t argc;
@@ -5493,6 +5749,7 @@ bool BytecodeEmitter::emitIterable(ParseNode* value,
 }
 
 bool BytecodeEmitter::emitIterator(SelfHostedIter selfHostedIter) {
+  AutoPosition position(this, ChromiumPositions::Role::Iterate);
   MOZ_ASSERT(selfHostedIter != SelfHostedIter::Deny ||
                  emitterMode != BytecodeEmitter::SelfHosting,
              "[Symbol.iterator]() call is prohibited in self-hosted code "
@@ -5551,6 +5808,7 @@ bool BytecodeEmitter::emitIterator(SelfHostedIter selfHostedIter) {
 }
 
 bool BytecodeEmitter::emitAsyncIterator(SelfHostedIter selfHostedIter) {
+  AutoPosition position(this, ChromiumPositions::Role::Iterate);
   MOZ_ASSERT(selfHostedIter != SelfHostedIter::AllowContentWithNext);
   MOZ_ASSERT(selfHostedIter != SelfHostedIter::Deny ||
                  emitterMode != BytecodeEmitter::SelfHosting,
@@ -5781,6 +6039,7 @@ bool BytecodeEmitter::emitInitializeForInOrOfTarget(TernaryNode* forHead) {
   // initialization is just assigning the iteration value to a target
   // expression.
   if (!target->is<DeclarationListNode>()) {
+    AutoPosition position(this, target);
     return emitAssignmentOrInit(ParseNodeKind::AssignExpr, target, nullptr);
     //              [stack] ... ITERVAL
   }
@@ -6172,6 +6431,7 @@ bool BytecodeEmitter::emitCStyleFor(
 
 bool BytecodeEmitter::emitFor(ForNode* forNode,
                               const EmitterScope* headLexicalEmitterScope) {
+  AutoPosition position(this, forNode);
   if (forNode->head()->isKind(ParseNodeKind::ForHead)) {
     return emitCStyleFor(forNode, headLexicalEmitterScope);
   }
@@ -6385,6 +6645,7 @@ bool BytecodeEmitter::emitGetFunctionThis(NameNode* thisName) {
 }
 
 bool BytecodeEmitter::emitGetThisForSuperBase(UnaryNode* superBase) {
+  AutoPosition position(this, superBase);
   MOZ_ASSERT(superBase->isKind(ParseNodeKind::SuperBase));
   NameNode* nameNode = &superBase->kid()->as<NameNode>();
   return emitGetFunctionThis(nameNode);
@@ -8044,6 +8305,7 @@ bool BytecodeEmitter::emitOptionalCalleeAndThis(ParseNode* callee,
   if (!recursion.check(fc)) {
     return false;
   }
+  AutoPosition position(this, callee);
 
   switch (ParseNodeKind kind = callee->getKind()) {
     case ParseNodeKind::Name: {
@@ -8166,6 +8428,8 @@ bool BytecodeEmitter::emitOptionalCalleeAndThis(ParseNode* callee,
 bool BytecodeEmitter::emitCalleeAndThis(ParseNode* callee, CallNode* maybeCall,
                                         CallOrNewEmitter& cone) {
   MOZ_ASSERT_IF(maybeCall, maybeCall->callee() == callee);
+  AutoPosition position(
+      this, callee->isKind(ParseNodeKind::SuperBase) ? positionNode_ : callee);
 
   switch (callee->getKind()) {
     case ParseNodeKind::Name: {
@@ -8767,6 +9031,12 @@ bool BytecodeEmitter::emitRightAssociative(ListNode* node) {
     }
   }
   for (uint32_t i = 0; i < node->count() - 1; i++) {
+    // The last operator is evaluated first.
+    ParseNode* right = node->head();
+    for (uint32_t j = node->count() - 1 - i; j > 0; j--) {
+      right = right->pn_next;
+    }
+    AutoPosition position(this, right, ChromiumPositions::Role::Combine);
     if (!emit1(JSOp::Pow)) {
       return false;
     }
@@ -8898,6 +9168,7 @@ bool BytecodeEmitter::emitLeftAssociative(ListNode* node) {
     if (!emitTree(nextExpr)) {
       return false;
     }
+    AutoPosition position(this, nextExpr, ChromiumPositions::Role::Combine);
     if (!emit1(op)) {
       return false;
     }
@@ -8928,6 +9199,7 @@ bool BytecodeEmitter::emitPrivateInExpr(ListNode* node) {
     return false;
   }
 
+  AutoPosition position(this, valueNode, ChromiumPositions::Role::Combine);
   if (!xoe.emitBrandCheck()) {
     //              [stack] OBJ BRAND BOOL if private method
     //              [stack] OBJ NAME  BOOL if private field or accessor.
@@ -8960,6 +9232,7 @@ bool BytecodeEmitter::emitOptionalTree(
   if (!recursion.check(fc)) {
     return false;
   }
+  AutoPosition position(this, pn);
   ParseNodeKind kind = pn->getKind();
   switch (kind) {
     case ParseNodeKind::OptionalDotExpr: {
@@ -9530,6 +9803,7 @@ bool BytecodeEmitter::emitPropertyList(ListNode* obj, PropertyEmitter& pe,
           return false;
         }
 
+        AutoPosition position(this, &field->name());
         if (!emit1(JSOp::ToPropertyKey)) {
           //        [stack] CTOR OBJ ARRAY KEY
           return false;
@@ -9600,6 +9874,7 @@ bool BytecodeEmitter::emitPropertyList(ListNode* obj, PropertyEmitter& pe,
         //          [stack] OBJ OBJ VAL
         return false;
       }
+      AutoPosition position(this, propdef);
       if (!pe.emitSpread()) {
         //          [stack] OBJ
         return false;
@@ -9826,6 +10101,7 @@ bool BytecodeEmitter::emitPropertyList(ListNode* obj, PropertyEmitter& pe,
         //          [stack] CTOR? OBJ CTOR? KEY
         return false;
       }
+      AutoPosition position(this, key);
       if (!pe.prepareForComputedPropValue()) {
         //          [stack] CTOR? OBJ CTOR? KEY
         return false;
@@ -10927,6 +11203,7 @@ const MemberInitializers& BytecodeEmitter::findMemberInitializersForCall()
 
 bool BytecodeEmitter::emitInitializeInstanceMembers(
     bool isDerivedClassConstructor) {
+  AutoPosition position(this, ChromiumPositions::Role::Fields);
   const MemberInitializers& memberInitializers =
       findMemberInitializersForCall();
   MOZ_ASSERT(memberInitializers.valid);
@@ -11135,6 +11412,7 @@ bool BytecodeEmitter::emitInitializeInstanceMembers(
 }
 
 bool BytecodeEmitter::emitInitializeStaticFields(ListNode* classMembers) {
+  AutoPosition position(this, ChromiumPositions::Role::Fields);
   auto isStaticField = [](ParseNode* propdef) {
     return HasInitializer(propdef, true);
   };
@@ -11517,6 +11795,7 @@ bool BytecodeEmitter::emitArray(ListNode* array) {
         }
       }
 
+      AutoPosition position(this, elem);
       ParseNode* expr = elem->as<UnaryNode>().kid();
       SelfHostedIter selfHostedIter = getSelfHostedIterFor(expr);
 
@@ -11584,6 +11863,7 @@ bool BytecodeEmitter::emitArray(ListNode* array) {
 }
 
 bool BytecodeEmitter::emitSpreadIntoArray(UnaryNode* elem) {
+  AutoPosition position(this, elem);
   MOZ_ASSERT(elem->isKind(ParseNodeKind::Spread));
 
   if (!updateSourceCoordNotes(elem->pn_pos.begin)) {
@@ -12141,6 +12421,7 @@ bool BytecodeEmitter::emitClass(
     ClassNameKind nameKind /* = ClassNameKind::BindingName */,
     TaggedParserAtomIndex
         nameForAnonymousClass /* = TaggedParserAtomIndex::null() */) {
+  AutoPosition position(this, classNode);
   MOZ_ASSERT((nameKind == ClassNameKind::InferredName) ==
              bool(nameForAnonymousClass));
 
@@ -12490,6 +12771,7 @@ bool BytecodeEmitter::emitTree(
   if (!recursion.check(fc)) {
     return false;
   }
+  AutoPosition position(this, pn);
 
   /* Emit notes to tell the current bytecode's source line number.
      However, a couple trees require special treatment; see the

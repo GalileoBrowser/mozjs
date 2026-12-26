@@ -1324,6 +1324,13 @@ static const JSErrorFormatString* ChromiumProfileErrorMessage(void* userRef,
           1, JSEXN_RANGEERR};
       return &format;
     }
+    case JSMSG_CANT_DELETE_SUPER: {
+      static constexpr JSErrorFormatString format = {
+          "JSMSG_CANT_DELETE_SUPER",
+          "Unsupported reference to 'super'",
+          0, JSEXN_REFERENCEERR};
+      return &format;
+    }
     case JSMSG_CANT_SET_PROTO_CYCLE: {
       static constexpr JSErrorFormatString format = {
           "JSMSG_CANT_SET_PROTO_CYCLE",

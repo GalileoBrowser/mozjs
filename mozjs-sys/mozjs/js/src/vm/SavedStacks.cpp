@@ -1516,6 +1516,10 @@ bool SavedStacks::insertFrames(JSContext* cx, MutableHandle<SavedFrame*> frame,
                          ? FrameIter::IGNORE_DEBUGGER_EVAL_PREV_LINK
                          : FrameIter::FOLLOW_DEBUGGER_EVAL_PREV_LINK);
 
+  if (captureNative && cx->nativeStackCaptureSkipsFrame && !iter.done()) {
+    ++iter;
+  }
+
   // Once we've seen one frame with its hasCachedSavedFrame bit set, all its
   // parents (that can be cached) ought to have it set too.
   DebugOnly<bool> seenCached = false;
@@ -1688,6 +1692,30 @@ bool SavedStacks::insertFrames(JSContext* cx, MutableHandle<SavedFrame*> frame,
           nativeFrameData->as<NativeStackFrameData>().hasFlag(NativeStackFrameData::SelfHosted) &&
           !nativeFrameData->as<NativeStackFrameData>().hasFlag(NativeStackFrameData::PublicBuiltin)) {
         framePushed = false;
+      }
+      RootedObject innerData(cx);
+      if (framePushed && captureNative && nativeFrameData &&
+          cx->realm()->creationOptions().chromiumProfile()) {
+        if (!NativeStackFrameData::captureInnerHasOwn(
+                cx, iter, nativeFrameData, &innerData)) {
+          return false;
+        }
+        if (innerData &&
+            !stackChain.emplaceBack(location.source(), location.sourceId(),
+                                    location.line(), location.column(),
+                                    displayAtom, nullptr, nullptr, principals,
+                                    iter.mutedErrors(), framePtr, iter.pc(),
+                                    &activation, innerData)) {
+          return false;
+        }
+        if (innerData) {
+          if (captureIsSatisfied(cx, principals, location.source(), capture)) {
+            break;
+          }
+          if (capture.is<JS::MaxFrames>()) {
+            --capture.as<JS::MaxFrames>().maxFrames;
+          }
+        }
       }
       if (!stackChain.emplaceBack(location.source(), location.sourceId(),
                                   location.line(), location.column(),

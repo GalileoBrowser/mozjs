@@ -24,10 +24,14 @@ namespace frontend {
 struct BytecodeEmitter;
 class BytecodeOffset;
 class EmitterScope;
+class ParseNode;
 
 class ForOfLoopControl : public LoopControl {
   // The stack depth of the iterator.
   int32_t iterDepth_;
+
+  // The loop, for the position of what is done when it is left.
+  const ParseNode* positionNode_;
 
   // For-of loops, when throwing from non-iterator code (i.e. from the body
   // or from evaluating the LHS of the loop condition), need to call

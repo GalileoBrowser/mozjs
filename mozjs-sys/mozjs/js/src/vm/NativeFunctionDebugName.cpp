@@ -26,21 +26,41 @@ DynamicFunctionNameData* Lookup(JSObject* function) {
   return data ? &data->as<DynamicFunctionNameData>() : nullptr;
 }
 }  // namespace
-bool js::RegisterNativeDynamicFunctionName(JSContext* cx, JS::HandleFunction function) {
+static bool Register(JSContext* cx, JS::HandleFunction function, bool isIntrinsic) {
   RootedObject key(cx, function.get());
   Rooted<DynamicFunctionNameData*> data(
       cx, NewObjectWithGivenProto<DynamicFunctionNameData>(cx, nullptr));
   if (!data) return false;
-  data->initReservedSlot(DynamicFunctionNameData::IntrinsicName, BooleanValue(true));
+  data->initReservedSlot(DynamicFunctionNameData::IntrinsicName, BooleanValue(isIntrinsic));
   return ObjectRealm::get(function).putDynamicFunctionNameData(cx, key, data);
+}
+bool js::RegisterNativeDynamicFunctionName(JSContext* cx, JS::HandleFunction function) {
+  return Register(cx, function, true);
 }
 bool js::HasNativeDynamicFunctionName(JSObject* function) { return Lookup(function) != nullptr; }
 bool js::HasNativeIntrinsicFunctionName(JSObject* function) {
   auto* data = Lookup(function);
   return data && data->getReservedSlot(DynamicFunctionNameData::IntrinsicName).toBoolean();
 }
-void js::NoteNativeFunctionNameMutation(JSObject* function) {
-  if (auto* data = Lookup(function)) {
+void js::NoteNativeFunctionNameMutation(JSContext* cx, JS::HandleObject object) {
+  if (auto* data = Lookup(object)) {
     data->setReservedSlot(DynamicFunctionNameData::IntrinsicName, BooleanValue(false));
+    return;
+  }
+  // V8 infers names for functions that have none. They stop to show even if the
+  // property is given the same empty string.
+  RootedFunction function(cx, &object->as<JSFunction>());
+  if (!function->hasGuessedAtom() ||
+      !function->realm()->creationOptions().chromiumProfile()) {
+    return;
+  }
+  RootedValue name(cx);
+  if (!GetPropertyPure(cx, object, NameToId(cx->names().name), name.address()) ||
+      !name.isString() || !name.toString()->empty()) {
+    return;
+  }
+  AutoRealm ar(cx, function);
+  if (!Register(cx, function, false)) {
+    cx->recoverFromOutOfMemory();
   }
 }

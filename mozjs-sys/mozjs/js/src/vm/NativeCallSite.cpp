@@ -7,6 +7,7 @@
 #include "builtin/Number.h"
 #include "builtin/Array.h"
 #include "js/CallArgs.h"
+#include "js/experimental/JitInfo.h"
 #include "js/Conversions.h"
 #include "js/PropertySpec.h"
 #include "js/String.h"
@@ -18,15 +19,19 @@
 #include "util/StringBuilder.h"
 #include "vm/GlobalObject.h"
 #include "vm/ArrayObject.h"
+#include "vm/ChromiumErrors.h"
 #include "vm/JSFunction.h"
 #include "vm/JSScript.h"
 #include "vm/NativeObject.h"
 #include "vm/Compartment.h"
+#include "vm/Iteration.h"
+#include "vm/JSAtomUtils.h"
 #include "vm/NativeStackFrameData.h"
 #include "vm/NativeFunctionDebugName.h"
 #include "vm/NativeBuiltinMetadata.h"
 #include "vm/NativeStackTraceDiagnostic.h"
 #include "vm/PlainObject.h"
+#include "vm/Realm.h"
 #include "vm/SavedFrame.h"
 #include "vm/SavedStacks.h"
 #include "vm/Shape.h"
@@ -34,6 +39,7 @@
 #include "vm/JSObject-inl.h"
 #include "vm/JSScript-inl.h"
 #include "vm/ObjectOperations-inl.h"
+#include "jit/InlinableNatives.h"
 using namespace js;
 
 namespace {
@@ -91,6 +97,95 @@ bool AssignedFunctionName(JSContext* cx, Handle<JSAtom*> atom,
   return true;
 }
 
+// V8's Builtins::NameForStackTrace(). A few functions say what they belong to.
+const char* ChromiumBuiltinName(const JSFunction& function) {
+  if (!function.isNativeFun() || !function.hasJitInfo() ||
+      function.jitInfo()->type() != JSJitInfo::InlinableNative) {
+    return nullptr;
+  }
+  switch (function.jitInfo()->inlinableNative) {
+#define DATA_VIEW_METHOD(NAME)              \
+  case jit::InlinableNative::DataViewGet##NAME: \
+    return "DataView.prototype.get" #NAME;  \
+  case jit::InlinableNative::DataViewSet##NAME: \
+    return "DataView.prototype.set" #NAME;
+    DATA_VIEW_METHOD(Int8)
+    DATA_VIEW_METHOD(Uint8)
+    DATA_VIEW_METHOD(Int16)
+    DATA_VIEW_METHOD(Uint16)
+    DATA_VIEW_METHOD(Int32)
+    DATA_VIEW_METHOD(Uint32)
+    DATA_VIEW_METHOD(Float16)
+    DATA_VIEW_METHOD(Float32)
+    DATA_VIEW_METHOD(Float64)
+    DATA_VIEW_METHOD(BigInt64)
+    DATA_VIEW_METHOD(BigUint64)
+#undef DATA_VIEW_METHOD
+    case jit::InlinableNative::DataViewByteLength:
+      return "get DataView.prototype.byteLength";
+    case jit::InlinableNative::StringIndexOf:
+      return "String.indexOf";
+    case jit::InlinableNative::StringToLowerCase:
+      return "String.toLowerCase";
+    default:
+      return nullptr;
+  }
+}
+
+// V8's JSFunction::GetDebugName(). The |name| property counts if it is not the
+// one that the function was created with.
+bool ChromiumFunctionName(JSContext* cx, HandleFunction function,
+                          MutableHandleValue out) {
+  out.setNull();
+  if (HasNativeIntrinsicFunctionName(function)) {
+    return true;
+  }
+  JSAutoRealm ar(cx, function);
+  Rooted<JSAtom*> atom(cx);
+  if (!function->getDisplayAtom(cx, &atom)) {
+    return false;
+  }
+  if (function->hasResolvedName()) {
+    RootedValue name(cx);
+    bool isChanged = true;
+    if (function->containsPure(cx->names().name)) {
+      if (!GetPropertyPure(cx, function, NameToId(cx->names().name),
+                           name.address())) {
+        name.setUndefined();
+      }
+      if (name.isString()) {
+        // It can have been read only. HasNativeDynamicFunctionName() is set if
+        // it was replaced by the same.
+        const JSAtom* original =
+            atom && !function->hasGuessedAtom() ? atom.get() : cx->emptyString();
+        JSLinearString* linear = name.toString()->ensureLinear(cx);
+        if (!linear) {
+          return false;
+        }
+        isChanged = !EqualStrings(linear, original) ||
+                    HasNativeDynamicFunctionName(function);
+      }
+    } else {
+      // Deleted: that of Function.prototype is the empty string.
+      RootedObject proto(cx, function->staticPrototype());
+      if (proto && !GetPropertyPure(cx, proto, NameToId(cx->names().name),
+                                    name.address())) {
+        name.setUndefined();
+      }
+    }
+    if (name.isString() && isChanged) {
+      if (!name.toString()->empty()) {
+        out.set(name);
+      }
+      return true;
+    }
+  }
+  if (atom && !atom->empty()) {
+    out.setString(atom);
+  }
+  return true;
+}
+
 // Native pure reads never invoke authored name getters or proxy traps.
 bool FunctionName(JSContext* cx, HandleObject function, MutableHandleValue out,
                   bool stackFrame = false) {
@@ -99,6 +194,20 @@ bool FunctionName(JSContext* cx, HandleObject function, MutableHandleValue out,
   RootedObject actual(cx, CheckedUnwrapStatic(function));
   if (!actual || !actual->is<JSFunction>()) return true;
   RootedValue name(cx);
+  if (stackFrame && UsesChromiumErrors(cx)) {
+    if (const char* known = ChromiumBuiltinName(actual->as<JSFunction>())) {
+      JSString* text = JS_NewStringCopyZ(cx, known);
+      if (!text) return false;
+      out.setString(text);
+      return true;
+    }
+    if (!ChromiumFunctionName(cx, actual.as<JSFunction>(), &name) ||
+        !cx->compartment()->wrap(cx, &name)) {
+      return false;
+    }
+    out.set(name);
+    return true;
+  }
   {
     JSAutoRealm ar(cx, actual);
     bool dynamic = stackFrame && HasNativeDynamicFunctionName(actual);
@@ -154,6 +263,106 @@ bool IsGlobalReceiver(HandleValue receiver) {
   JSObject* actual = CheckedUnwrapStatic(&receiver.toObject());
   return actual && (actual->is<GlobalObject>() || js::IsWindowProxy(actual));
 }
+// V8's JSReceiver::GetConstructorName().
+bool ChromiumConstructorName(JSContext* cx, HandleObject object,
+                             MutableHandleValue out) {
+  JSAutoRealm ar(cx, object);
+  if (object->is<IteratorHelperObject>() ||
+      object->is<WrapForValidIteratorObject>()) {
+    out.setString(cx->names().Iterator);
+    return true;
+  }
+
+  auto constructorOf = [&](HandleObject holder, MutableHandleValue name) {
+    RootedValue constructor(cx);
+    if (!holder->is<NativeObject>() ||
+        !holder->as<NativeObject>().containsPure(cx->names().constructor) ||
+        !GetPropertyPure(cx, holder, NameToId(cx->names().constructor),
+                         constructor.address()) ||
+        !constructor.isObject() || !constructor.toObject().is<JSFunction>()) {
+      return true;
+    }
+    RootedFunction function(cx, &constructor.toObject().as<JSFunction>());
+    if (!ChromiumFunctionName(cx, function, name)) {
+      return false;
+    }
+    if (name.isString() &&
+        StringEqualsLiteral(&name.toString()->asLinear(), "Object")) {
+      name.setNull();
+    }
+    return true;
+  };
+
+  // What created the object, unless that was a derived class or the object is
+  // a prototype itself. An object does not say here, but its prototype does.
+  RootedObject proto(cx, object->staticPrototype());
+  if (proto && !object->isUsedAsPrototype()) {
+    if (object->is<PlainObject>() && !IsCrossCompartmentWrapper(proto)) {
+      RootedObject user(cx, ObjectRealm::get(proto).getPrototypeUser(proto));
+      if (user) {
+        if (!ChromiumFunctionName(cx, user.as<JSFunction>(), out)) {
+          return false;
+        }
+        if (out.isString() &&
+            !StringEqualsLiteral(&out.toString()->asLinear(), "Object")) {
+          return true;
+        }
+        out.setNull();
+      }
+    }
+    RootedValue constructor(cx);
+    if (proto->is<NativeObject>() &&
+        proto->as<NativeObject>().containsPure(cx->names().constructor) &&
+        GetPropertyPure(cx, proto, NameToId(cx->names().constructor),
+                        constructor.address()) &&
+        constructor.isObject() && constructor.toObject().is<JSFunction>() &&
+        !constructor.toObject().as<JSFunction>().isDerivedClassConstructor()) {
+      RootedValue prototype(cx);
+      RootedObject function(cx, &constructor.toObject());
+      if (GetPropertyPure(cx, function, NameToId(cx->names().prototype),
+                          prototype.address()) &&
+          prototype.isObject() && &prototype.toObject() == proto) {
+        if (!constructorOf(proto, out)) {
+          return false;
+        }
+        if (out.isString()) {
+          return true;
+        }
+      }
+    }
+  }
+
+  const jsid tagId =
+      PropertyKey::Symbol(cx->wellKnownSymbols().toStringTag);
+  RootedObject current(cx, object);
+  while (current && current->is<NativeObject>()) {
+    RootedValue tag(cx);
+    if (current->as<NativeObject>().containsPure(tagId) &&
+        GetPropertyPure(cx, current, tagId, tag.address()) && tag.isString()) {
+      out.set(tag);
+      return true;
+    }
+    if (current != object) {
+      if (!constructorOf(current, out)) {
+        return false;
+      }
+      if (out.isString()) {
+        return true;
+      }
+    }
+    if (current->hasDynamicPrototype()) {
+      break;
+    }
+    current = current->staticPrototype();
+  }
+  JSString* name = JS_NewStringCopyZ(cx, object->getClass()->name);
+  if (!name) {
+    return false;
+  }
+  out.setString(name);
+  return true;
+}
+
 bool TypeName(JSContext* cx, HandleValue receiver, MutableHandleValue out) {
   out.setNull();
   if (receiver.isNullOrUndefined() || receiver.isMagic() ||
@@ -169,8 +378,12 @@ bool TypeName(JSContext* cx, HandleValue receiver, MutableHandleValue out) {
     return true;
   }
   if (actual->is<JSFunction>()) {
-    if (!FunctionName(cx, actual, out)) return false;
+    if (!FunctionName(cx, actual, out, UsesChromiumErrors(cx))) return false;
     if (out.isString()) return true;
+  }
+  if (UsesChromiumErrors(cx)) {
+    return ChromiumConstructorName(cx, actual, out) &&
+           cx->compartment()->wrap(cx, out);
   }
   RootedValue constructor(cx);
   {
@@ -192,6 +405,85 @@ bool TypeName(JSContext* cx, HandleValue receiver, MutableHandleValue out) {
 bool SameFunction(JSObject* candidate, JSObject* function) {
   return candidate && CheckedUnwrapStatic(candidate) == function;
 }
+// V8's CallSiteInfo::GetMethodName(). A property with the name that the
+// function was created with goes before a search for any that holds it.
+bool ChromiumMethodName(JSContext* cx, HandleObject object,
+                        HandleFunction function, MutableHandleValue out) {
+  Rooted<JSAtom*> name(cx, function->maybePartialDisplayAtom());
+  if (name) {
+    const size_t length = name->length();
+    size_t start = 0;
+    if (function->hasGuessedAtom()) {
+      for (start = length; start && name->latin1OrTwoByteChar(start - 1) != '.';
+           start--) {
+      }
+    } else if (length >= 4 && name->latin1OrTwoByteChar(3) == ' ' &&
+               name->latin1OrTwoByteChar(1) == 'e' &&
+               name->latin1OrTwoByteChar(2) == 't' &&
+               (name->latin1OrTwoByteChar(0) == 'g' ||
+                name->latin1OrTwoByteChar(0) == 's')) {
+      start = 4;
+    }
+    if (start) {
+      JSLinearString* part = NewDependentString(cx, name, start, length - start);
+      name = part ? AtomizeString(cx, part) : nullptr;
+      if (!name) return false;
+    }
+  }
+
+  JS::AutoCheckCannotGC nogc;
+  auto holds = [&](NativeObject& holder, const PropertyInfo& property) {
+    if (property.isAccessorProperty()) {
+      return SameFunction(holder.getGetter(property), function) ||
+             SameFunction(holder.getSetter(property), function);
+    }
+    if (!property.isDataProperty()) return false;
+    const Value& value = holder.getSlot(property.slot());
+    return value.isObject() && SameFunction(&value.toObject(), function);
+  };
+  // The global object isn't looked at this way.
+  if (name && !name->empty() && !object->is<GlobalObject>()) {
+    uint32_t index;
+    const jsid key = name->isIndex(&index) && index <= PropertyKey::IntMax
+                         ? PropertyKey::Int(int32_t(index))
+                         : PropertyKey::NonIntAtom(name);
+    for (JSObject* current = object; current && current->is<NativeObject>();
+         current = current->staticPrototype()) {
+      auto& native = current->as<NativeObject>();
+      bool found = false, matches = false;
+      if (key.isInt() && native.containsDenseElement(uint32_t(key.toInt()))) {
+        const Value& value = native.getDenseElement(uint32_t(key.toInt()));
+        found = true;
+        matches = value.isObject() && SameFunction(&value.toObject(), function);
+      } else if (mozilla::Maybe<PropertyInfo> property = native.lookupPure(key)) {
+        found = true;
+        matches = holds(native, *property);
+      }
+      if (matches) {
+        out.setString(name);
+        return true;
+      }
+      if (found) break;
+    }
+  }
+
+  JSString* inferred = nullptr;
+  for (JSObject* current = object; current && current->is<NativeObject>();
+       current = current->staticPrototype()) {
+    auto& native = current->as<NativeObject>();
+    for (ShapePropertyIter<NoGC> it(native.shape()); !it.done(); it++) {
+      if (!it->key().isString() || !it->enumerable() || !holds(native, *it) ||
+          it->key().toString() == inferred) {
+        continue;
+      }
+      if (inferred) return true;
+      inferred = it->key().toString();
+    }
+  }
+  if (inferred) out.setString(inferred);
+  return true;
+}
+
 bool MethodName(JSContext* cx, HandleValue receiver, HandleObject function,
                 MutableHandleValue out) {
   out.setNull();
@@ -201,6 +493,17 @@ bool MethodName(JSContext* cx, HandleValue receiver, HandleObject function,
   if (!object) return false;
   if (!actualFunction) return true;
   object = CheckedUnwrapStatic(object);
+  if (UsesChromiumErrors(cx)) {
+    if (!object || !actualFunction->is<JSFunction>() ||
+        InitializerName(function, receiver)) {
+      return true;
+    }
+    if (js::IsWindowProxy(object)) {
+      object = ToWindowIfWindowProxy(object);
+    }
+    return ChromiumMethodName(cx, object, actualFunction.as<JSFunction>(), out) &&
+           cx->compartment()->wrap(cx, out);
+  }
   if (!object || !object->is<NativeObject>()) return true;
   Rooted<JSAtom*> exactName(cx, actualFunction->is<JSFunction>()
       ? actualFunction->as<JSFunction>().maybePartialDisplayAtom() : nullptr);
@@ -263,9 +566,11 @@ bool EvalOrigin(JSContext* cx, HandleObject source, MutableHandleValue out) {
     } else {
       Rooted<BaseScript*> intro(cx, object.unwrappedIntroductionScript());
       Rooted<JSAtom*> name(cx);
+      const bool isChromium = UsesChromiumErrors(cx);
       // Guessed atoms describe the enclosing syntactic location for the
       // debugger. Only explicit or inferred names identify an eval caller.
-      if (intro && intro->function() && !intro->function()->hasGuessedAtom() &&
+      if (intro && intro->function() &&
+          (isChromium || !intro->function()->hasGuessedAtom()) &&
           !HasNativeIntrinsicFunctionName(intro->function()) &&
           !intro->function()->getDisplayAtom(cx, &name)) {
         return false;
@@ -296,9 +601,20 @@ bool EvalOrigin(JSContext* cx, HandleObject source, MutableHandleValue out) {
             if (offset < script->length()) {
               JS::LimitedColumnNumberOneOrigin column;
               uint32_t line = PCToLineNumber(script, script->offsetToPC(offset), &column);
+              uint32_t columnNumber = column.oneOriginValue();
+              if (isChromium) {
+                // V8 counts from the start of the script here, not from that
+                // of the document that contains it.
+                const uint32_t startLine = intro->scriptSource()->startLine();
+                if (line == startLine) {
+                  columnNumber -=
+                      intro->scriptSource()->startColumn().oneOriginValue() - 1;
+                }
+                line -= startLine - 1;
+              }
               if (!builder.append(':') || !AppendNumber(builder, line) ||
                   !builder.append(':') ||
-                  !AppendNumber(builder, column.oneOriginValue())) return false;
+                  !AppendNumber(builder, columnNumber)) return false;
             }
           }
         }
@@ -564,7 +880,8 @@ bool ReadFrame(JSContext* cx, HandleObject wrappedFrame, bool hide, Method metho
           value.set(generatorName);
           return cx->compartment()->wrap(cx, value);
         }
-        if ((flags & NativeStackFrameData::CppBuiltin) && receiver.isObject()) {
+        if ((flags & NativeStackFrameData::CppBuiltin) && receiver.isObject() &&
+            !UsesChromiumErrors(cx)) {
           RootedObject object(cx, CheckedUnwrapStatic(&receiver.toObject()));
           RootedValue tag(cx);
           if (object && object->is<NativeObject>()) {
@@ -616,6 +933,8 @@ bool ReadFrame(JSContext* cx, HandleObject wrappedFrame, bool hide, Method metho
         return eval ? EvalOrigin(cx, source, value) : (value.setUndefined(), true);
       case Method::Toplevel:
         value.setBoolean(receiver.isNullOrUndefined() ||
+            (constructing && (flags & NativeStackFrameData::PublicBuiltin) &&
+             UsesChromiumErrors(cx)) ||
             (flags & NativeStackFrameData::UninitializedReceiver) ||
             (!receiver.isMagic() && IsGlobalReceiver(receiver))); return true;
       case Method::Eval: value.setBoolean(eval); return true;
@@ -685,13 +1004,30 @@ bool ReadFrame(JSContext* cx, HandleObject wrappedFrame, bool hide, Method metho
   }
   if (constructing && !builder.append("new ")) return false;
   Rooted<JSLinearString*> labelName(cx);
+  if (UsesChromiumErrors(cx)) {
+    if (methodName.isString() && methodName.toString()->empty()) {
+      methodName.setNull();
+    }
+    // A script that has a name doesn't say where it comes from.
+    if (file.isString()) {
+      origin.setNull();
+    }
+  }
   if (methodCall && named) {
     labelName = name.toString()->ensureLinear(cx);
     if (!labelName) return false;
   }
   // Only a simple identifier needs a receiver prefix. A qualified path,
   // accessor or computed name already describes its receiver or key.
-  if (methodCall && type.isString() && (!labelName || IsIdentifier(labelName)) &&
+  bool isTyped = methodCall && type.isString() &&
+                 (!labelName || IsIdentifier(labelName));
+  if (isTyped && labelName && UsesChromiumErrors(cx)) {
+    // Nor does one that is the type.
+    Rooted<JSLinearString*> typeName(cx, type.toString()->ensureLinear(cx));
+    if (!typeName) return false;
+    isTyped = !EqualStrings(typeName, labelName);
+  }
+  if (isTyped &&
       (!builder.append(type.toString()) || !builder.append('.'))) return false;
   if (label) {
     if (named) {
@@ -703,7 +1039,9 @@ bool ReadFrame(JSContext* cx, HandleObject wrappedFrame, bool hide, Method metho
         if (!same && labelName->length() > key->length()) {
           size_t start = labelName->length() - key->length();
           bool qualified = labelName->latin1OrTwoByteChar(start - 1) == '.';
-          if (start == 4 && function) {
+          if (UsesChromiumErrors(cx)) {
+            qualified |= labelName->latin1OrTwoByteChar(start - 1) == ' ';
+          } else if (start == 4 && function) {
             JSObject* obj = CheckedUnwrapStatic(function);
             if (obj && obj->is<JSFunction>()) {
               JSFunction& fun = obj->as<JSFunction>();

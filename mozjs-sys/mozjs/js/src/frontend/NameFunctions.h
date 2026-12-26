@@ -13,11 +13,18 @@ class FrontendContext;
 
 namespace frontend {
 
+class ChromiumSourceText;
 class ParseNode;
 class ParserAtomsTable;
 
 [[nodiscard]] bool NameFunctions(FrontendContext* fc,
                                  ParserAtomsTable& parserAtoms, ParseNode* pn);
+
+// The same as V8 does it.
+[[nodiscard]] bool InferChromiumNames(FrontendContext* fc,
+                                      ParserAtomsTable& parserAtoms,
+                                      const ChromiumSourceText& text,
+                                      ParseNode* pn);
 
 } /* namespace frontend */
 } /* namespace js */

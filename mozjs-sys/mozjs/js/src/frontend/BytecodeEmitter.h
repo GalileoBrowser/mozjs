@@ -18,6 +18,7 @@
 
 #include "frontend/AbstractScopePtr.h"  // ScopeIndex
 #include "frontend/BytecodeSection.h"  // BytecodeSection, PerScriptData, GCThingList
+#include "frontend/ChromiumPositions.h"  // ChromiumPositions
 #include "frontend/DestructuringFlavor.h"  // DestructuringFlavor
 #include "frontend/EitherParser.h"         // EitherParser
 #include "frontend/IteratorKind.h"         // IteratorKind
@@ -34,6 +35,7 @@
 #include "js/AllocPolicy.h"                // ReportOutOfMemory
 #include "js/ColumnNumber.h"               // JS::LimitedColumnNumberOneOrigin
 #include "js/TypeDecls.h"                  // jsbytecode
+#include "js/UniquePtr.h"  // js::UniquePtr
 #include "vm/BuiltinObjectKind.h"          // BuiltinObjectKind
 #include "vm/CheckIsObjectKind.h"          // CheckIsObjectKind
 #include "vm/CompletionKind.h"             // CompletionKind
@@ -528,6 +530,54 @@ struct MOZ_STACK_CLASS BytecodeEmitter {
 
   // Emit function code for the tree rooted at body.
   [[nodiscard]] bool emitFunctionScript(FunctionNode* funNode);
+
+ private:
+  // In realms that present themselves as Chromium, the positions that V8 has
+  // for this script. Notes are then only made for these.
+  js::UniquePtr<ChromiumPositions> chromiumPositions_;
+  bool isUpdatingChromiumPosition_ = false;
+
+  // What the bytecode that is being emitted is an operation of.
+  const ParseNode* positionNode_ = nullptr;
+  ChromiumPositions::Role positionRole_ =
+      ChromiumPositions::Role::FromOperation;
+
+  // Give names to the functions in |root| that have none.
+  [[nodiscard]] bool nameFunctions(ParseNode* root);
+
+  [[nodiscard]] bool computeChromiumPositions(ParseNode* root, uint32_t begin);
+  [[nodiscard]] bool updateChromiumPosition(JSOp op);
+  [[nodiscard]] bool updateSourceCoordNotesToScriptStart();
+
+  bool skipOtherPositions() const {
+    return chromiumPositions_ && !isUpdatingChromiumPosition_;
+  }
+
+ public:
+  const ParseNode* positionNode() const { return positionNode_; }
+
+  // The bytecode that is emitted belongs to |node|.
+  class MOZ_RAII AutoPosition {
+    BytecodeEmitter* bce_;
+    const ParseNode* node_;
+    ChromiumPositions::Role role_;
+
+   public:
+    AutoPosition(BytecodeEmitter* bce, const ParseNode* node,
+                 ChromiumPositions::Role role =
+                     ChromiumPositions::Role::FromOperation)
+        : bce_(bce), node_(bce->positionNode_), role_(bce->positionRole_) {
+      bce->positionNode_ = node;
+      bce->positionRole_ = role;
+    }
+    // The same node, for operations that all have the same role.
+    AutoPosition(BytecodeEmitter* bce, ChromiumPositions::Role role)
+        : AutoPosition(bce, bce->positionNode_, role) {}
+    ~AutoPosition() {
+      bce_->positionNode_ = node_;
+      bce_->positionRole_ = role_;
+    }
+  };
 
   [[nodiscard]] bool markStepBreakpoint();
   [[nodiscard]] bool markSimpleBreakpoint();

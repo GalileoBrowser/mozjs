@@ -367,7 +367,13 @@ bool GlobalObject::resolveConstructor(JSContext* cx,
 
   // Standard-engine constructor/prototype definition cannot call authored
   // code. Host/embedding function factories do not enter this scope.
-  AutoNativeBuiltinDefinition nativeDefinitions(cx);
+  // The functions of WebAssembly are not part of V8's own builtins, whose
+  // frames are in stack traces.
+  const bool isWebAssembly =
+      key >= JSProto_WebAssembly && key <= JSProto_WasmException;
+  AutoNativeBuiltinDefinition nativeDefinitions(
+      cx,
+      !isWebAssembly || !global->realm()->creationOptions().chromiumProfile());
 
   // Some classes can be disabled at compile time, others at run time;
   // if a feature is compile-time disabled, clasp is null.

@@ -89,6 +89,11 @@ JSObject* AbstractGeneratorObject::createFromFrame(JSContext* cx,
     return nullptr;
   }
 
+  if (genObj->is<GeneratorObject>() &&
+      cx->realm()->creationOptions().chromiumProfile()) {
+    genObj->as<GeneratorObject>().setReceiver(frame.thisArgument());
+  }
+
   if (!DebugAPI::onNewGenerator(cx, frame, genObj)) {
     return nullptr;
   }

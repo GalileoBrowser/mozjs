@@ -10,6 +10,6 @@ bool RegisterNativeDynamicFunctionName(JSContext* cx, JS::HandleFunction functio
 bool HasNativeDynamicFunctionName(JSObject* function);
 bool HasNativeIntrinsicFunctionName(JSObject* function);
 // Only successful non-resolving definitions/deletions replace provenance.
-void NoteNativeFunctionNameMutation(JSObject* function);
+void NoteNativeFunctionNameMutation(JSContext* cx, JS::HandleObject function);
 }  // namespace js
 #endif

@@ -8,6 +8,7 @@
 #include "jit/JitFrames.h"
 #include "js/friend/ErrorMessages.h"
 #include "vm/BoundFunctionObject.h"
+#include "vm/ChromiumErrors.h"
 #include "vm/EqualityOperations.h"
 #include "vm/FrameIter.h"
 #include "vm/JSContext.h"
@@ -120,7 +121,36 @@ void js::ReportBadDerivedReturn(JSContext* cx, JS::HandleValue value) {
   AutoRealm realm(cx, global);
   AutoNativeOperationRealm errorRealm(cx);
   errorRealm.resetForFunctionEntry();
+  // V8 looks at the value after the constructor has returned.
+  cx->nativeStackCaptureSkipsFrame = UsesChromiumErrors(cx);
   ReportValueError(cx, JSMSG_BAD_DERIVED_RETURN, JSDVG_IGNORE_STACK, value, nullptr);
+  cx->nativeStackCaptureSkipsFrame = false;
+}
+
+JSFunction* js::CurrentNativeCallee(JSContext* cx) {
+  if (auto* scope = cx->nativeInvocationTop) {
+    FrameIter caller(cx);
+    if (!caller.done() && scope->caller().activation == caller.activation() &&
+        scope->caller().physicalFrame == caller.rawFramePtr() &&
+        scope->caller().inlineFrameNo == caller.logicalInlineFrameNo() &&
+        scope->callee()->is<JSFunction>()) {
+      return &scope->callee()->as<JSFunction>();
+    }
+  }
+  Activation* activation = cx->activation();
+  if (!activation || !activation->isJit() ||
+      !activation->asJit()->hasJSExitFP()) {
+    return nullptr;
+  }
+  jit::JSJitFrameIter frame(activation->asJit());
+  if (frame.done() || !frame.isExitFrameLayout<jit::NativeExitFrameLayout>()) {
+    return nullptr;
+  }
+  const Value& callee =
+      frame.exitFrame()->as<jit::NativeExitFrameLayout>()->invocationSnapshot()[0];
+  return callee.isObject() && callee.toObject().is<JSFunction>()
+             ? &callee.toObject().as<JSFunction>()
+             : nullptr;
 }
 
 AutoNativeInvocation::AutoNativeInvocation(JSContext* cx, const JS::CallArgs& args,

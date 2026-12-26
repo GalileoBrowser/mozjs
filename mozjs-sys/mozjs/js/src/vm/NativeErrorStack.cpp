@@ -27,15 +27,18 @@
 #include "vm/NativePromiseStack.h"
 #include "vm/GeneratorObject.h"
 #include "vm/NativeCallSite.h"
+#include "vm/NativeFunctionDebugName.h"
 #include "vm/NativeStackTraceDiagnostic.h"
 #include "vm/SavedFrame.h"
 #include "vm/SavedStacks.h"
+#include "vm/SelfHosting.h"
 
 #include "vm/JSContext-inl.h"
 #include "vm/JSObject-inl.h"
 #include "vm/ObjectOperations-inl.h"
 #include "vm/Realm-inl.h"
 #include "vm/FrameIter-inl.h"
+#include "builtin/RegExp.h"
 
 using namespace js;
 
@@ -58,6 +61,36 @@ static bool CaptureNativeFrameReceiver(JSContext* cx, FrameIter& iter,
   RootedFunction callee(cx, iter.callee(cx));
   if (!callee) return false;
   MOZ_ASSERT(iter.hasUsableAbstractFramePtr());
+  if ((callee->isGenerator() || callee->isAsync()) &&
+      iter.realm()->creationOptions().chromiumProfile()) {
+    // A frame that was resumed doesn't have it, but the generator does.
+    AbstractGeneratorObject* generator =
+        GetGeneratorObjectForFrame(cx, iter.abstractFramePtr());
+    JSObject* invocation =
+        generator && !generator->is<GeneratorObject>()
+            ? ObjectRealm::get(generator).getNativeBuiltinData(generator)
+            : nullptr;
+    if (generator && generator->is<GeneratorObject>()) {
+      receiver.set(generator->as<GeneratorObject>().receiver());
+      if (!iter.script()->strict() && !receiver.isObject()) {
+        if (receiver.isNullOrUndefined()) {
+          RootedObject environment(
+              cx, iter.abstractFramePtr().environmentChain());
+          GetNonSyntacticGlobalThis(cx, environment, receiver);
+        } else {
+          JSObject* boxed = BoxNonStrictThis(cx, receiver);
+          if (!boxed) return false;
+          receiver.setObject(*boxed);
+        }
+      }
+      return true;
+    }
+    if (invocation && invocation->is<NativePromiseInvocationData>()) {
+      receiver.set(invocation->as<NativePromiseInvocationData>()
+                       .getReservedSlot(NativePromiseInvocationData::Receiver));
+      return true;
+    }
+  }
   if (!callee->hasLexicalThis()) {
     return GetThisValueForDebuggerFrameMaybeOptimizedOut(
         cx, iter.abstractFramePtr(), iter.pc(), receiver);
@@ -97,11 +130,97 @@ static void CaptureGeneratorName(NativeStackFrameData* record,
   if (!receiver.isObject() || !receiver.toObject().is<GeneratorObject>()) return;
   auto& generator = receiver.toObject().as<GeneratorObject>();
   if (generator.isClosed() || !generator.isRunning()) return;
-  JSAtom* name = generator.callee().fullExplicitOrInferredName();
+  JSFunction& callee = generator.callee();
+  // V8 names what created an object as it names the function in a frame.
+  JSAtom* name = !callee.realm()->creationOptions().chromiumProfile()
+                     ? callee.fullExplicitOrInferredName()
+                 : HasNativeIntrinsicFunctionName(&callee)
+                     ? nullptr
+                     : callee.fullDisplayAtom();
   if (name && !name->empty()) {
     record->initReservedSlot(NativeStackFrameData::BuiltinMetadata,
                              StringValue(name));
   }
+}
+
+// Some functions of this engine are part of another in V8, where only that one
+// has a frame.
+static bool IsHiddenBuiltin(JSContext* cx, const FrameIter& iter,
+                            HandleFunction callee, HandleValue receiver) {
+  PropertyName* name = GetClonedSelfHostedFunctionName(callee);
+  if (!name) {
+    return false;
+  }
+  if (StringEqualsLiteral(name, "Reflect_construct")) {
+    return true;
+  }
+  if (StringEqualsLiteral(name, "GeneratorNext")) {
+    // The helpers of iterators.
+    return receiver.isObject() && receiver.toObject().is<GeneratorObject>() &&
+           receiver.toObject().as<GeneratorObject>().isRunning() &&
+           receiver.toObject()
+               .as<GeneratorObject>()
+               .callee()
+               .isSelfHostedBuiltin();
+  }
+  const bool isRegExpMethod = StringEqualsLiteral(name, "RegExpReplace") ||
+                              StringEqualsLiteral(name, "RegExpSplit") ||
+                              StringEqualsLiteral(name, "RegExpMatch") ||
+                              StringEqualsLiteral(name, "RegExpMatchAll") ||
+                              StringEqualsLiteral(name, "RegExpSearch");
+  if (!isRegExpMethod &&
+      !StringEqualsLiteral(name, "ObjectGetOwnPropertyDescriptor")) {
+    return false;
+  }
+  // They are called by another builtin, for a regular expression that is like
+  // any other.
+  if (isRegExpMethod && (!receiver.isObject() ||
+                         !IsOptimizableRegExpObject(&receiver.toObject(), cx))) {
+    return false;
+  }
+  FrameIter caller(cx);
+  while (!caller.done() &&
+         (caller.rawFramePtr() != iter.rawFramePtr() ||
+          caller.logicalInlineFrameNo() != iter.logicalInlineFrameNo())) {
+    ++caller;
+  }
+  if (!caller.done()) {
+    ++caller;
+  }
+  return !caller.done() && caller.isFunctionFrame() &&
+         caller.callee(cx)->isSelfHostedBuiltin();
+}
+
+bool NativeStackFrameData::captureInnerHasOwn(JSContext* cx, FrameIter& iter,
+                                              HandleObject record,
+                                              MutableHandleObject result) {
+  if (!iter.isFunctionFrame() || !iter.callee(cx)->isSelfHostedBuiltin() ||
+      !iter.numActualArgs()) {
+    return true;
+  }
+  PropertyName* name = GetClonedSelfHostedFunctionName(iter.callee(cx));
+  if (!name || !StringEqualsLiteral(name, "ObjectHasOwn")) {
+    return true;
+  }
+  RootedValue object(cx, UndefinedValue());
+  if (iter.hasUsableAbstractFramePtr()) {
+    object = iter.abstractFramePtr().unaliasedActual(0, DONT_CHECK_ALIASING);
+  }
+  if (object.isNullOrUndefined() || object.isMagic()) {
+    return true;
+  }
+  Rooted<NativeStackFrameData*> from(cx, &record->as<NativeStackFrameData>());
+  Rooted<NativeStackFrameData*> inner(
+      cx, NewObjectWithGivenProto<NativeStackFrameData>(cx, nullptr));
+  if (!inner || !cx->compartment()->wrap(cx, &object)) {
+    return false;
+  }
+  for (uint32_t slot = 0; slot < SlotCount; slot++) {
+    inner->initReservedSlot(
+        slot, slot == Receiver ? object.get() : from->getReservedSlot(slot));
+  }
+  result.set(inner);
+  return true;
 }
 
 bool NativeStackFrameData::capture(JSContext* cx, FrameIter& iter,
@@ -178,6 +297,11 @@ bool NativeStackFrameData::capture(JSContext* cx, FrameIter& iter,
           flags |= Constructing;
         }
         if (!CaptureNativeFrameReceiver(cx, iter, &receiver)) return false;
+        if ((flags & PublicBuiltin) &&
+            iter.realm()->creationOptions().chromiumProfile() &&
+            IsHiddenBuiltin(cx, iter, callee, receiver)) {
+          flags &= ~PublicBuiltin;
+        }
       } else if (!iter.isModuleFrame()) {
         MOZ_ASSERT(iter.hasUsableAbstractFramePtr());
         RootedObject environment(cx, iter.abstractFramePtr().environmentChain());

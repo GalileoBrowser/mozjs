@@ -6321,12 +6321,18 @@ typename ParseHandler::UnaryNodeResult
 GeneralParser<ParseHandler, Unit>::expressionStatement(
     YieldHandling yieldHandling, InvokedPrediction invoked) {
   anyChars.ungetToken();
+  const uint32_t begin = anyChars.nextToken().pos.begin;
   Node pnexpr = MOZ_TRY(expr(InAllowed, yieldHandling, TripledotProhibited,
                              /* possibleError = */ nullptr, invoked));
   if (!matchOrInsertSemicolon()) {
     return errorResult();
   }
-  return handler_.newExprStatement(pnexpr, pos().end);
+  auto statement = MOZ_TRY(handler_.newExprStatement(pnexpr, pos().end));
+  if (options().chromiumProfile()) {
+    // V8's position of it is that of a parenthesis, if there is one.
+    handler_.setBeginPosition(statement, begin);
+  }
+  return statement;
 }
 
 template <class ParseHandler, typename Unit>
@@ -10366,6 +10372,11 @@ typename ParseHandler::NodeResult GeneralParser<ParseHandler, Unit>::assignExpr(
     FunctionSyntaxKind syntaxKind = FunctionSyntaxKind::Arrow;
     FunctionNodeType funNode =
         MOZ_TRY(handler_.newFunction(syntaxKind, startPos));
+
+    if (invoked && options().chromiumProfile()) {
+      // It is likely to be called at once.
+      funNode = handler_.setLikelyIIFE(funNode);
+    }
 
     return functionDefinition(funNode, toStringStart, inHandling, yieldHandling,
                               TaggedParserAtomIndex::null(), syntaxKind,

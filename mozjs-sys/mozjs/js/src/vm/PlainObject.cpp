@@ -17,6 +17,7 @@
 #include "vm/JSContext.h"    // JSContext
 #include "vm/JSFunction.h"   // JSFunction
 #include "vm/JSObject.h"     // JSObject, js::GetPrototypeFromConstructor
+#include "vm/Realm.h"
 #include "vm/TaggedProto.h"  // js::TaggedProto
 
 #include "vm/JSFunction-inl.h"
@@ -36,6 +37,28 @@ static MOZ_ALWAYS_INLINE SharedShape* GetPlainObjectShapeWithProto(
                                       TaggedProto(proto), nfixed);
 }
 
+// V8 names an object in a stack trace after the function that made it, while
+// this engine's objects only know their prototype. Usually that says which one.
+static bool NotePrototypeUser(JSContext* cx, HandleObject proto,
+                              HandleFunction callee) {
+  if (!proto->is<NativeObject>() ||
+      proto->nonCCWRealm() != callee->nonCCWRealm()) {
+    return true;
+  }
+  NativeObject& native = proto->as<NativeObject>();
+  mozilla::Maybe<PropertyInfo> property =
+      native.lookupPure(cx->names().constructor);
+  if (property.isSome() && property->isDataProperty()) {
+    const Value& constructor = native.getSlot(property->slot());
+    if (constructor.isObject() && &constructor.toObject() == callee) {
+      return true;
+    }
+  }
+  ObjectRealm& realm = ObjectRealm::get(proto);
+  return realm.getPrototypeUser(proto) == callee ||
+         realm.putPrototypeUser(cx, proto, callee);
+}
+
 SharedShape* js::ThisShapeForFunction(JSContext* cx, Handle<JSFunction*> callee,
                                       Handle<JSObject*> newTarget) {
   MOZ_ASSERT(cx->realm() == callee->realm());
@@ -43,6 +66,11 @@ SharedShape* js::ThisShapeForFunction(JSContext* cx, Handle<JSFunction*> callee,
 
   Rooted<JSObject*> proto(cx);
   if (!GetPrototypeFromConstructor(cx, newTarget, JSProto_Object, &proto)) {
+    return nullptr;
+  }
+
+  if (cx->realm()->creationOptions().chromiumProfile() && callee == newTarget &&
+      proto && !NotePrototypeUser(cx, proto, callee)) {
     return nullptr;
   }
 

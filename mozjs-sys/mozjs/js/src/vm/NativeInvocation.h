@@ -133,6 +133,9 @@ class MOZ_RAII AutoNativeTrampolineInvocation {
   Activation* activation() const { return activation_; }
 };
 
+// The native function that the youngest script has called, if it runs now.
+JSFunction* CurrentNativeCallee(JSContext* cx);
+
 struct NativeInvocationSnapshot {
   JSObject* callee;
   JS::Value receiver;

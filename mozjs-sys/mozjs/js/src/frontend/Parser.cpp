@@ -5278,7 +5278,8 @@ GeneralParser<ParseHandler, Unit>::importDeclaration() {
       // specifier to the list, with 'default' as the import name and
       // 'a' as the binding name. This is equivalent to
       // |import { default as a } from 'b'|.
-      if (options().sourcePhaseImports() && tt == TokenKind::Source) {
+      if (options().sourcePhaseImports() && !options().chromiumProfile() &&
+          tt == TokenKind::Source) {
         isSourcePhaseImport = true;
         // Handle the form |import source a from 'b'|
         if (!tokenStream.peekToken(&tt)) {

@@ -14,6 +14,7 @@ use mozjs::rust::wrappers2::{
 };
 use mozjs::rust::{
     CompileOptionsWrapper, JSEngine, RealmOptions, Runtime, SIMPLE_GLOBAL_CLASS, evaluate_script,
+    transform_str_to_source_text,
 };
 
 // These callbacks deliberately collect while native sorting has suspended
@@ -167,6 +168,41 @@ fn compact_realm_small_array_sort_is_stable_and_preserves_native_exception_seman
         check(calls.join(',') === '1:4,3:4,3:1,2:3,2:1',
             'native tiny-array binary-insertion comparison order');
         check(values.join(',') === '1,2,3,4', 'binary insertion result');
+
+        // Sizes >= 64 and TypedArrays must keep this engine's native merge
+        // sort unless the realm is an explicit Chromium profile. These are
+        // the fingerprints before the full V8 PowerSort/TypedArrayMergeSort.
+        const fnv = text => {
+            let h = 2166136261;
+            for (let i = 0; i < text.length; i++) {
+                h ^= text.charCodeAt(i);
+                h = (h + (h << 1) + (h << 4) + (h << 7) + (h << 8) + (h << 24)) >>> 0;
+            }
+            return ('00000000' + h.toString(16)).slice(-8);
+        };
+        const gateInput = (n, seed, shape) => {
+            const a = []; let s = seed;
+            for (let i = 0; i < n; i++) {
+                s = (s * 1103515245 + 12345) & 0x7fffffff;
+                a.push(shape === 'few' ? s % 4 : shape === 'runs' ? (i % 9) + (i > n / 2 ? 100 : 0) : s % 1000);
+            }
+            return a;
+        };
+        const gateTrace = (list, run) => {
+            const calls = [];
+            const r = run(list, (a, b) => { calls.push(a + '<' + b); return a - b; });
+            return calls.length + ' ' + fnv(calls.join(',')) + ' ' + fnv(Array.prototype.join.call(r || list, ','));
+        };
+        check(gateTrace(gateInput(64, 64 * 7 + 1), (a, c) => a.sort(c)) === '314 d0dbe3ac 814d8e94',
+              'compact-only realm keeps native merge sort at size 64');
+        check(gateTrace(gateInput(130, 5, 'few'), (a, c) => a.sort(c)) === '503 4cd71241 fd2a3351',
+              'compact-only realm keeps native merge sort for few runs');
+        check(gateTrace(gateInput(130, 5, 'runs'), (a, c) => a.sort(c)) === '751 66842fea e4da6533',
+              'compact-only realm keeps native merge sort for run shapes');
+        check(gateTrace(new Float64Array(gateInput(40, 3)), (a, c) => a.sort(c)) === '186 3bc42912 2b294d2b',
+              'compact-only realm keeps native TypedArray merge sort at 40');
+        check(gateTrace(new Int32Array(gateInput(300, 9)), (a, c) => a.sort(c)) === '2325 82d51c2a 97dc5cdb',
+              'compact-only realm keeps native TypedArray merge sort at 300');
     }
     function strictlyNamed(a,b) { 'use strict'; }
     check(foreignTools.names(strictlyNamed).join(',') ===
@@ -262,6 +298,21 @@ fn compact_realm_small_array_sort_is_stable_and_preserves_native_exception_seman
                 .is_ok()
             );
             assert!(result.is_boolean() && result.to_boolean());
+
+            // Only Chromium-profile realms reject static source-phase import
+            // syntax. Non-Chromium compact realms keep the parser support.
+            let module_options =
+                CompileOptionsWrapper::new(context, c"source-phase.mjs".to_owned(), 1);
+            let mut source = transform_str_to_source_text("import source x from \"m\";");
+            let module = mozjs::rust::wrappers2::CompileModule1(
+                context,
+                module_options.ptr,
+                &mut source,
+            );
+            assert!(
+                !module.is_null(),
+                "non-Chromium realm rejected static source-phase import"
+            );
         }
     }
 }

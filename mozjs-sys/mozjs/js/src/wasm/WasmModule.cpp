@@ -43,6 +43,7 @@
 #include "vm/ArrayBufferObject-inl.h"
 #include "vm/JSAtomUtils-inl.h"  // AtomToId
 #include "wasm/WasmInstance-inl.h"
+#include "vm/ChromiumErrors.h"
 
 using namespace js;
 using namespace js::jit;
@@ -421,6 +422,11 @@ bool Module::instantiateFunctions(JSContext* cx,
     const TypeDef& importFuncType = code().codeMeta().getFuncTypeDef(i);
 
     if (!TypeDef::isSubTypeOf(&exportFuncType, &importFuncType)) {
+      if (UsesChromiumErrors(cx)) {
+        return ReportChromiumImportError(
+            cx, *this, DefinitionKind::Function, i,
+            "imported function does not match the expected type");
+      }
       const Import& import = FindImportFunction(moduleMeta().imports, i);
       UniqueChars importModuleName = import.module.toQuotedString(cx);
       UniqueChars importFieldName = import.field.toQuotedString(cx);
@@ -534,6 +540,37 @@ bool Module::instantiateMemories(
         return false;
       }
 #endif
+
+      if (UsesChromiumErrors(cx) && !codeMeta().isAsmJS()) {
+        const uint64_t pages = memory->volatilePages().pageCount();
+        const mozilla::Maybe<Pages> declared = desc.maximumPages();
+        const mozilla::Maybe<Pages> actual = memory->sourceMaxPages();
+        UniqueChars text;
+        if (pages < desc.initialPages().pageCount()) {
+          text = JS_smprintf(
+              "memory import has %" PRIu64
+              " pages which is smaller than the declared initial of %" PRIu64,
+              pages, uint64_t(desc.initialPages().pageCount()));
+        } else if (declared && !actual) {
+          text = JS_smprintf(
+              "memory import has no maximum limit, expected at most %u",
+              UINT32_MAX);
+        } else if (declared && actual->pageCount() > declared->pageCount()) {
+          text = JS_smprintf("memory import has a larger maximum size %" PRIu64
+                             " than the module's declared maximum %" PRIu64,
+                             uint64_t(actual->pageCount()),
+                             uint64_t(declared->pageCount()));
+        } else if (desc.isShared() != memory->isShared()) {
+          text = JS_smprintf(
+              "mismatch in shared state of memory, declared = %d, imported = "
+              "%d",
+              desc.isShared(), memory->isShared());
+        }
+        if (text) {
+          return ReportChromiumImportError(cx, *this, DefinitionKind::Memory,
+                                           memoryIndex, text.get());
+        }
+      }
 
       if (!CheckLimits(cx, desc.initialPages(), desc.maximumPages(),
                        /* defaultMax */

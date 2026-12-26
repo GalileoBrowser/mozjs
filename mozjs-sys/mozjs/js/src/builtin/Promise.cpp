@@ -4727,6 +4727,16 @@ PromiseReactionRecord* SingleNativeAsyncReaction(JSObject* object) {
 }
 }  // namespace
 
+// The function that is called if the promise is fulfilled, if that resolves
+// another promise.
+static JSFunction* MaybeResolvingFunction(PromiseReactionRecord* reaction) {
+  const Value& handler =
+      reaction->getFixedSlot(PromiseReactionRecord::OnFulfilled);
+  return handler.isObject() && IsNativeFunction(handler, ResolvePromiseFunction)
+             ? &handler.toObject().as<JSFunction>()
+             : nullptr;
+}
+
 bool js::CaptureNativePromiseStackSnapshots(JSContext* cx,
     JS::MutableHandle<NativePromiseStackSnapshots> snapshots, uint32_t limit) {
   if (!cx->nativePromiseTaskPromise || !*cx->nativePromiseTaskPromise || !limit) return true;
@@ -4753,6 +4763,9 @@ bool js::CaptureNativePromiseStackSnapshots(JSContext* cx,
     if (reaction->isAsyncFunction()) {
       Rooted<AsyncFunctionGeneratorObject*> generator(cx, reaction->asyncFunctionGenerator());
       if (!generator->isSuspended()) break;
+      // V8's Array.fromAsync() is not an asynchronous function.
+      if (generator->callee().isSelfHostedBuiltin() &&
+          cx->realm()->creationOptions().chromiumProfile()) break;
       if (!append(generator, nullptr, nullptr, 0, NativePromiseCombinatorKind::None)) return false;
       current = generator->promise();
       continue;
@@ -4792,6 +4805,13 @@ bool js::CaptureNativePromiseStackSnapshots(JSContext* cx,
       current = capability;
     } else if (reaction->isDefaultResolvingHandler()) {
       current = reaction->defaultResolvingPromise();
+    } else if (JSFunction* resolve = MaybeResolvingFunction(reaction);
+               resolve && cx->realm()->creationOptions().chromiumProfile()) {
+      // The first argument of a promise's executor.
+      const Value& resolved =
+          resolve->getExtendedSlot(ResolveFunctionSlot_Promise);
+      if (!resolved.isObject()) break;
+      current = &resolved.toObject();
     } else {
       current = reaction->promise();
     }

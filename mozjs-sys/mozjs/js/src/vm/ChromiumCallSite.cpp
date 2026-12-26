@@ -999,8 +999,10 @@ class CallSitePrinter : public ParseNodeVisitor<CallSitePrinter> {
   const bool spreadArgument_;
   const bool isGlobalCode_;
   bool isAsync_;
-  // How many blocks of the program are around what is visited.
+  // How many blocks of the program are around what is visited, and how many
+  // parentheses in the same function.
   size_t blockDepth_ = 0;
+  size_t parenthesisDepth_ = 0;
 
   OutputBuffer output_;
   size_t prints_ = 0;
@@ -1483,12 +1485,22 @@ class CallSitePrinter : public ParseNodeVisitor<CallSitePrinter> {
     const bool isArrow = node->syntaxKind() == FunctionSyntaxKind::Arrow;
     // V8 skips the body of a function that is not about to be called.
     const bool eager = positions_.isPrecededBy(node, '(') ||
-                       (isArrow ? !isGlobalCode_ || blockDepth_ > 0
+                       (isArrow ? !isGlobalCode_ || blockDepth_ > 0 ||
+                                      parenthesisDepth_ > 0
                                 : positions_.isPrecededBy(node, '!'));
     if (!eager || !node->body()) {
       return true;
     }
+    // The first one binds parameters that aren't names.
     size_t statements = 0;
+    for (ParseNode* parameter : node->body()->parameters()) {
+      if (!parameter->isKind(Kind::Name)) {
+        statements = 1;
+      }
+    }
+    if (node->funbox()->hasRest()) {
+      statements = 1;
+    }
     ParseNode* body = node->body()->body()->scopeBody();
     if (body->isKind(Kind::StatementList)) {
       for (ParseNode* statement : body->as<ListNode>().contents()) {
@@ -1498,7 +1510,7 @@ class CallSitePrinter : public ParseNodeVisitor<CallSitePrinter> {
         }
       }
     } else {
-      statements = 1;
+      statements++;
     }
     for (size_t i = 0; i < statements; i++) {
       if (!print("(intermediate value)")) {
@@ -1603,10 +1615,28 @@ class CallSitePrinter : public ParseNodeVisitor<CallSitePrinter> {
     return visit(node->body()->body());
   }
 
-  bool visit(ParseNode* node) { return done_ || Base::visit(node); }
+  bool visit(ParseNode* node) {
+    if (done_) {
+      return true;
+    }
+    if (!node->isInParens()) {
+      return Base::visit(node);
+    }
+    parenthesisDepth_++;
+    const bool ok = Base::visit(node);
+    parenthesisDepth_--;
+    return ok;
+  }
 
   bool visitFunction(FunctionNode* node) {
-    return found_ ? printFunction(node) : searchFunction(node);
+    if (found_) {
+      return printFunction(node);
+    }
+    mozilla::Maybe<size_t> depth = mozilla::Some(parenthesisDepth_);
+    parenthesisDepth_ = 0;
+    const bool ok = searchFunction(node);
+    parenthesisDepth_ = *depth;
+    return ok;
   }
 
   bool visitClassDecl(ClassNode* node) {
@@ -3000,8 +3030,10 @@ void js::ReportChromiumNotCoercible(JSContext* cx, HandleValue v) {
             ReportIsNullOrUndefinedForPropertyAccess(cx, v, JSDVG_SEARCH_STACK,
                                                      id);
           }
-          return;
+        } else {
+          ReportChromiumNullishElement(cx, v, key);
         }
+        return;
       }
     }
     RootedScript script(cx);

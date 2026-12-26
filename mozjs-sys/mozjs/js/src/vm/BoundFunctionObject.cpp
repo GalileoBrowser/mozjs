@@ -3,6 +3,7 @@
  * file, You can obtain one at http://mozilla.org/MPL/2.0/. */
 
 #include "vm/BoundFunctionObject.h"
+#include "vm/ChromiumErrors.h"
 
 #include <string_view>
 
@@ -287,6 +288,13 @@ bool BoundFunctionObject::functionBind(JSContext* cx, unsigned argc,
     return false;
   }
 
+  if (MOZ_UNLIKELY(args.length() > 65526) && UsesChromiumErrors(cx)) {
+    // This and the arguments are what V8 can have.
+    ReportChromiumError(
+        cx, JSEXN_RANGEERR,
+        "Too many arguments in function call (only 65525 allowed)", {});
+    return false;
+  }
   if (MOZ_UNLIKELY(args.length() > ARGS_LENGTH_MAX)) {
     JS_ReportErrorNumberASCII(cx, GetErrorMessage, nullptr,
                               JSMSG_TOO_MANY_ARGUMENTS);

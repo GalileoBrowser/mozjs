@@ -25,8 +25,11 @@
 #include "jstypes.h"
 
 #include "builtin/AtomicsObject.h"
+#include "builtin/BigInt.h"
+#include "builtin/DataViewObject.h"
 #include "builtin/Eval.h"
 #include "builtin/JSON.h"
+#include "builtin/MapObject.h"
 #include "builtin/Math.h"
 #include "builtin/Promise.h"
 #include "builtin/Symbol.h"
@@ -82,6 +85,8 @@
 #include "vm/ChromiumErrors.h"
 #include "vm/EnvironmentObject.h"
 #include "builtin/Object.h"  // js::obj_toString
+#include "builtin/WeakMapObject.h"
+#include "builtin/WeakSetObject.h"
 #include "js/friend/WindowProxy.h"  // js::ToWindowIfWindowProxy
 #include "vm/BytecodeUtil.h"  // JSOp
 #include "vm/GlobalObject.h"
@@ -128,6 +133,10 @@
 #include "vm/NativeObject-inl.h"
 #include "vm/SavedStacks-inl.h"
 #include "vm/StringType-inl.h"
+#include "vm/ArgumentsObject.h"
+#include "vm/ArrayBufferObject.h"
+#include "vm/BigIntType.h"
+#include "wasm/WasmGcObject.h"
 
 using namespace js;
 
@@ -243,7 +252,11 @@ static bool LookupResolvedDataProperty(JSObject* start, jsid id, Value* vp) {
 }
 
 JS::UniqueChars js::ChromiumReceiverDescription(JSContext* cx,
-                                               HandleValue value) {
+                                               HandleValue value,
+                                               bool* isCertain) {
+  bool ignored;
+  bool& certain = isCertain ? *isCertain : ignored;
+  certain = true;
   RootedString text(cx);
   if (value.isSymbol() && value.toSymbol()->isPrivateName()) {
     text = value.toSymbol()->description();
@@ -345,13 +358,18 @@ JS::UniqueChars js::ChromiumReceiverDescription(JSContext* cx,
         }
       } else if (isProxy) {
         // The class of the proxy itself.
+        certain = false;
         return DuplicateString(cx, "[object Object]");
       } else {
+        certain = false;
         found.setUndefined();
         jsid tagId = PropertyKey::Symbol(cx->wellKnownSymbols().toStringTag);
         bool hasTag =
             LookupResolvedDataProperty(object, tagId, &found) &&
             found.isString();
+        if (object->is<WasmGcObject>()) {
+          return DuplicateString(cx, "[object Object]");
+        }
         if (!description.append("[object ")) {
           return nullptr;
         }
@@ -403,6 +421,24 @@ JS::UniqueChars js::ChromiumReceiverDescription(JSContext* cx,
                          ? description.append("Number")
                      : object->is<BooleanObject>()
                          ? description.append("Boolean")
+                     : object->is<MapObject>()
+                         ? description.append("Map")
+                     : object->is<SetObject>()
+                         ? description.append("Set")
+                     : object->is<WeakMapObject>()
+                         ? description.append("WeakMap")
+                     : object->is<WeakSetObject>()
+                         ? description.append("WeakSet")
+                     : object->is<ArrayBufferObject>()
+                         ? description.append("ArrayBuffer")
+                     : object->is<DataViewObject>()
+                         ? description.append("DataView")
+                     : object->is<ArgumentsObject>()
+                         ? description.append("Arguments")
+                     : object->is<SymbolObject>()
+                         ? description.append("Symbol")
+                     : object->is<BigIntObject>()
+                         ? description.append("BigInt")
                          : description.append("Object"))) {
           return nullptr;
         }

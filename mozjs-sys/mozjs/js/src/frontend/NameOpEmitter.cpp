@@ -229,6 +229,23 @@ bool NameOpEmitter::emitGet() {
 bool NameOpEmitter::prepareForRhs() {
   MOZ_ASSERT(state_ == State::Start);
 
+  if (loc_.kind() == NameLocation::Kind::Dynamic && !isInitialize() &&
+      bce_->needsImplicitThis() &&
+      bce_->compilationState.input.options.chromiumProfile()) {
+    bindsLate_ = true;
+    if (!bce_->makeAtomIndex(name_, ParserAtom::Atomize::Yes, &atomIndex_)) {
+      return false;
+    }
+    if ((isCompoundAssignment() || isIncDec()) && !emitGet()) {
+      //            [stack] V
+      return false;
+    }
+#ifdef DEBUG
+    state_ = State::Rhs;
+#endif
+    return true;
+  }
+
   switch (loc_.kind()) {
     case NameLocation::Kind::Dynamic:
     case NameLocation::Kind::Import:
@@ -348,10 +365,21 @@ bool NameOpEmitter::emitAssignment() {
   //                [stack] # else
   //                [stack] V
 
+  if (bindsLate_) {
+    if (!bce_->emitAtomOp(JSOp::BindUnqualifiedName, atomIndex_)) {
+      //            [stack] V ENV
+      return false;
+    }
+    if (!bce_->emit1(JSOp::Swap)) {
+      //            [stack] ENV V
+      return false;
+    }
+  }
+
   switch (loc_.kind()) {
     case NameLocation::Kind::Dynamic:
     case NameLocation::Kind::Import:
-      MOZ_ASSERT(emittedBindOp_);
+      MOZ_ASSERT(emittedBindOp_ || bindsLate_);
       if (!bce_->emitAtomOp(strictifySetNameOp(JSOp::SetName), atomIndex_)) {
         return false;
       }

@@ -46,6 +46,7 @@
 #include "wasm/WasmTypeDecls.h"
 #include "wasm/WasmValType.h"
 #include "wasm/WasmValue.h"
+#include "vm/ChromiumErrors.h"
 
 class JSObject;
 class JSTracer;
@@ -100,6 +101,27 @@ struct ImportValues;
                                      MutableHandleObject module);
 
 bool IsSharedWasmMemoryObject(JSObject* obj);
+
+// The function of the API that runs, as V8 prints it in errors, for example
+// "WebAssembly.Memory()".
+class MOZ_RAII AutoChromiumApi {
+  const char* previous_;
+
+ public:
+  explicit AutoChromiumApi(const char* name);
+  ~AutoChromiumApi();
+
+  static const char* current();
+};
+
+// Report |text| as an error of that function. Always returns false.
+bool ReportChromiumApiError(JSContext* cx, const char* text,
+                            JSExnType type = JSEXN_TYPEERR);
+
+// Report |text| as an error of the import that is the |index|th one of |kind|.
+bool ReportChromiumImportError(JSContext* cx, const Module& module,
+                               DefinitionKind kind, uint32_t index,
+                               const char* text);
 
 [[nodiscard]] bool CompileForESM(JSContext* cx,
                                  const JS::ReadOnlyCompileOptions& options,
@@ -183,6 +205,7 @@ class WasmGlobalObject : public NativeObject {
 
   static bool valueGetterImpl(JSContext* cx, const CallArgs& args);
   static bool valueGetter(JSContext* cx, unsigned argc, Value* vp);
+  static bool valueOf(JSContext* cx, unsigned argc, Value* vp);
   static bool valueSetterImpl(JSContext* cx, const CallArgs& args);
   static bool valueSetter(JSContext* cx, unsigned argc, Value* vp);
 

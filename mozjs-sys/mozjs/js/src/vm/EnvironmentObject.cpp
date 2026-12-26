@@ -18,9 +18,12 @@
 #include "vm/ArgumentsObject.h"
 #include "vm/BytecodeIterator.h"
 #include "vm/BytecodeLocation.h"
+#include "vm/ChromiumErrors.h"
+#include "vm/ChromiumReport.h"
 #include "vm/GeneratorObject.h"  // js::GetGeneratorObjectForEnvironment
 #include "vm/GlobalObject.h"
 #include "vm/JSObject.h"
+#include "vm/NativeStackFrameData.h"
 #include "vm/ProxyObject.h"
 #include "vm/Realm.h"
 #include "vm/Scope.h"
@@ -3865,9 +3868,28 @@ static void ReportRuntimeRedeclaration(JSContext* cx,
                                        Handle<PropertyName*> name,
                                        const char* redeclKind) {
   if (UniqueChars printable = AtomToPrintableString(cx, name)) {
+    // For V8 the script doesn't run yet, and the error is at its beginning.
+    const bool isChromium = UsesChromiumErrors(cx);
+    FrameIter iter(cx);
+    const bool isScript = isChromium && !iter.done() && iter.hasScript() &&
+                          !iter.isFunctionFrame() && !iter.isModuleFrame();
+    cx->nativeStackCaptureSkipsFrame = isScript;
     JS_ReportErrorNumberASCII(cx, GetErrorMessage, nullptr,
                               JSMSG_REDECLARED_VAR, redeclKind,
                               printable.get());
+    cx->nativeStackCaptureSkipsFrame = false;
+    if (isScript) {
+      ScriptSource* source = iter.script()->scriptSource();
+      JS::UniqueChars name;
+      if (source->hasDisplayURL()) {
+        name = EncodeChromiumMessage(mozilla::Range<const char16_t>(
+            source->displayURL(), js_strlen(source->displayURL())));
+      } else if (!NativeStackFrameData::isEvalSource(source) &&
+                 source->filename()) {
+        name = DuplicateString(source->filename());
+      }
+      SetPendingErrorLocation(cx, name.get(), 1, 1);
+    }
   }
 }
 

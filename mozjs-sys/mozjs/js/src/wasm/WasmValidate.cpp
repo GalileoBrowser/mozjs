@@ -30,6 +30,7 @@
 #include "wasm/WasmInitExpr.h"
 #include "wasm/WasmOpIter.h"
 #include "wasm/WasmTypeDecls.h"
+#include "wasm/WasmChromium.h"
 
 using namespace js;
 using namespace js::jit;
@@ -2992,6 +2993,10 @@ static bool DecodeLimits(Decoder& d, const CodeMetadata* codeMeta,
     return d.fail("expected initial length");
   }
   limits->initial = initial;
+  if (kind == LimitsKind::Table && initial > MaxTableElemsRuntime &&
+      codeMeta && codeMeta->compileArgs && codeMeta->compileArgs->isChromium) {
+    return d.fail("too many table elements");
+  }
 
   if (flags & uint8_t(LimitsFlags::HasMaximum)) {
     uint64_t maximum;
@@ -3117,6 +3122,10 @@ static bool DecodeMemoryType(Decoder& d, const CodeMetadata* codeMeta,
 
   uint64_t maxField =
       MaxMemoryPagesValidation(limits->addressType, limits->pageSize);
+  if (codeMeta->compileArgs && codeMeta->compileArgs->isChromium &&
+      limits->addressType == AddressType::I64) {
+    maxField = ChromiumMaxMemory64Pages;
+  }
 
   if (limits->initial > maxField) {
     return d.fail("initial memory size too big");
@@ -3297,6 +3306,12 @@ static bool DecodeImportType(Decoder& d, DefinitionKind importKind,
   return true;
 }
 
+static uint32_t MaxMemoriesOf(const CodeMetadata& codeMeta) {
+  return codeMeta.compileArgs && codeMeta.compileArgs->isChromium
+             ? ChromiumMaxMemories
+             : MaxMemories;
+}
+
 [[nodiscard]]
 static bool AddImport(Decoder& d, CacheableName& moduleName,
                       CacheableName& itemName, ExternType importType,
@@ -3329,7 +3344,7 @@ static bool AddImport(Decoder& d, CacheableName& moduleName,
       break;
     }
     case DefinitionKind::Memory: {
-      if (codeMeta->numMemories() >= MaxMemories) {
+      if (codeMeta->numMemories() >= MaxMemoriesOf(*codeMeta)) {
         return d.fail("too many memories");
       }
       if (!codeMeta->memories.emplaceBack(MemoryDesc(importType.asMemory()))) {
@@ -3487,9 +3502,28 @@ static bool DecodeImportGroup(Decoder& d, CodeMetadata* codeMeta,
   return AddImport(d, moduleName, itemName, importType, codeMeta, moduleMeta);
 }
 
+// V8's text for an import of a builtin that has another type, which begins at
+// |offset|.
+static bool FailLikeChromium(Decoder& d, const Import& import, size_t index,
+                             size_t offset, bool isConstant) {
+  auto field = import.field.utf8Bytes();
+  auto module = import.module.utf8Bytes();
+  UniqueChars text(
+      isConstant
+          ? JS_smprintf("String constant import #%zu \"%.*s\" must be an "
+                        "immutable global subtyping externref",
+                        index, int(field.size()), field.data())
+          : JS_smprintf("Imported builtin function \"%.*s\" \"%.*s\" has "
+                        "incorrect signature",
+                        int(module.size()), module.data(), int(field.size()),
+                        field.data()));
+  return text && d.fail(offset, text.get());
+}
+
 static bool CheckImportsAgainstBuiltinModules(Decoder& d,
                                               CodeMetadata* codeMeta,
-                                              ModuleMetadata* moduleMeta) {
+                                              ModuleMetadata* moduleMeta,
+                                              const Uint32Vector& offsets) {
   const BuiltinModuleIds& builtinModules = codeMeta->features().builtinModules;
 
   // Skip this pass if there are no builtin modules enabled
@@ -3499,9 +3533,20 @@ static bool CheckImportsAgainstBuiltinModules(Decoder& d,
 
   uint32_t importFuncIndex = 0;
   uint32_t importGlobalIndex = 0;
+  size_t importIndex = 0;
   for (auto& import : moduleMeta->imports) {
+    const size_t index = importIndex++;
     Maybe<BuiltinModuleId> builtinModule =
         ImportMatchesBuiltinModule(import.module.utf8Bytes(), builtinModules);
+    if (index < offsets.length() && builtinModules.jsStringConstants &&
+        mozilla::Span<const char>(import.module.utf8Bytes()) ==
+            mozilla::MakeStringSpan(
+                builtinModules.jsStringConstantsNamespace->chars.get())) {
+      builtinModule = Some(BuiltinModuleId::JSStringConstants);
+      if (import.kind != DefinitionKind::Global) {
+        return FailLikeChromium(d, import, index, offsets[index], true);
+      }
+    }
 
     switch (import.kind) {
       case DefinitionKind::Function: {
@@ -3529,6 +3574,10 @@ static bool CheckImportsAgainstBuiltinModules(Decoder& d,
         }
 
         const TypeDef& importTypeDef = (*codeMeta->types)[func.typeIndex];
+        if (!TypeDef::isSubTypeOf(builtinFunc->typeDef(), &importTypeDef) &&
+            index < offsets.length()) {
+          return FailLikeChromium(d, import, index, offsets[index], false);
+        }
         if (!TypeDef::isSubTypeOf(builtinFunc->typeDef(), &importTypeDef)) {
           return d.failf("type mismatch in %s", builtinFunc->exportName());
         }
@@ -3556,6 +3605,9 @@ static bool CheckImportsAgainstBuiltinModules(Decoder& d,
         if (global.isMutable() ||
             !ValType::isSubTypeOf(ValType(RefType::extern_().asNonNullable()),
                                   global.type())) {
+          if (index < offsets.length()) {
+            return FailLikeChromium(d, import, index, offsets[index], true);
+          }
           return d.failf("type mismatch");
         }
 
@@ -3621,7 +3673,8 @@ static bool CheckBuiltinImportsHaveMemory(Decoder& d, CodeMetadata* codeMeta) {
 }
 
 static bool DecodeImportSection(Decoder& d, CodeMetadata* codeMeta,
-                                ModuleMetadata* moduleMeta) {
+                                ModuleMetadata* moduleMeta,
+                                Uint32Vector* offsets) {
   MaybeBytecodeRange range;
   if (!d.startSection(SectionId::Import, codeMeta, &range, "import")) {
     return false;
@@ -3634,7 +3687,12 @@ static bool DecodeImportSection(Decoder& d, CodeMetadata* codeMeta,
   if (!d.readVarU32(&numImportGroups)) {
     return d.fail("failed to read number of imports");
   }
+  const bool isChromium =
+      codeMeta->compileArgs && codeMeta->compileArgs->isChromium;
   for (uint32_t i = 0; i < numImportGroups; i++) {
+    if (isChromium && !offsets->append(uint32_t(d.currentOffset()))) {
+      return false;
+    }
     if (!DecodeImportGroup(d, codeMeta, moduleMeta)) {
       return false;
     }
@@ -3752,7 +3810,8 @@ static bool DecodeMemorySection(Decoder& d, CodeMetadata* codeMeta) {
 
   CheckedInt<uint32_t> numMemories = codeMeta->memories.length();
   numMemories += numDefs;
-  if (!numMemories.isValid() || numMemories.value() > MaxMemories) {
+  if (!numMemories.isValid() ||
+      numMemories.value() > MaxMemoriesOf(*codeMeta)) {
     return d.fail("too many memories");
   }
 
@@ -4395,13 +4454,16 @@ bool wasm::DecodeModuleEnvironment(Decoder& d, CodeMetadata* codeMeta,
     return false;
   }
 
-  if (!DecodeImportSection(d, codeMeta, moduleMeta)) {
+  // Where each import begins, for V8's errors.
+  Uint32Vector importOffsets;
+  if (!DecodeImportSection(d, codeMeta, moduleMeta, &importOffsets)) {
     return false;
   }
 
   // Eagerly check imports for future link errors against any known builtin
   // module.
-  if (!CheckImportsAgainstBuiltinModules(d, codeMeta, moduleMeta)) {
+  if (!CheckImportsAgainstBuiltinModules(d, codeMeta, moduleMeta,
+                                         importOffsets)) {
     return false;
   }
 
@@ -6354,7 +6416,8 @@ bool wasm::DecodeComponent(Decoder& d, MutableComponent c,
                                          const FeatureArgs& features,
                                          const FeatureOptions& options,
                                          UniqueChars* error) {
-  SharedCompileArgs compileArgs = CompileArgs::buildForValidation(features);
+  SharedCompileArgs compileArgs = CompileArgs::buildForValidation(
+      features, cx->realm() && cx->realm()->creationOptions().chromiumProfile());
   if (!compileArgs) {
     return false;
   }

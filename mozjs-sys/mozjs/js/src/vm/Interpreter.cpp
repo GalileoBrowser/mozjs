@@ -46,6 +46,7 @@
 #include "vm/BigIntType.h"
 #include "vm/BytecodeUtil.h"
 #include "vm/ChromiumCallSite.h"  // JSDVG_SEARCH_STACK
+#include "vm/ChromiumStack.h"
 #include "vm/ConstantCompareOperand.h"
 #ifdef ENABLE_EXPLICIT_RESOURCE_MANAGEMENT
 #  include "vm/ErrorObject.h"
@@ -4821,7 +4822,16 @@ bool js::GetAndClearExceptionAndStack(JSContext* cx, MutableHandleValue res,
 
 bool js::GetAndClearException(JSContext* cx, MutableHandleValue res) {
   Rooted<SavedFrame*> stack(cx);
-  return GetAndClearExceptionAndStack(cx, res, &stack);
+  if (!GetAndClearExceptionAndStack(cx, res, &stack)) {
+    return false;
+  }
+  if (stack && cx->realm()->creationOptions().chromiumProfile()) {
+    JSScript* script = cx->currentScript();
+    if (script && script->selfHosted()) {
+      cx->keepChromiumThrowSite(res, stack);
+    }
+  }
+  return true;
 }
 
 template <bool strict>
@@ -5099,6 +5109,10 @@ bool js::SpreadCallOperation(JSContext* cx, HandleScript script, jsbytecode* pc,
 
   // {Construct,Invoke}Args::init does this too, but this gives us a better
   // error message.
+  if (length > MaxUncheckedArguments && UsesChromiumErrors(cx) &&
+      !CheckArgumentCount(cx, length, constructing)) {
+    return false;
+  }
   if (length > ARGS_LENGTH_MAX) {
     JS_ReportErrorNumberASCII(cx, GetErrorMessage, nullptr,
                               constructing ? JSMSG_TOO_MANY_CON_SPREADARGS

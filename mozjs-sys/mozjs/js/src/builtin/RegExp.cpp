@@ -2441,7 +2441,10 @@ bool js::RegExpExec(JSContext* cx, Handle<JSObject*> regexp,
                     MutableHandle<Value> rval) {
   // Fast path for the case where `regexp` is a regular expression object with
   // the builtin `RegExp.prototype.exec` function.
-  if (MOZ_LIKELY(IsOptimizableRegExpObject(regexp, cx))) {
+  const bool isChromium = cx->realm()->creationOptions().chromiumProfile();
+  if (MOZ_LIKELY(IsOptimizableRegExpObject(regexp, cx)) &&
+      (!isChromium || (regexp->as<RegExpObject>().getLastIndex().isInt32() &&
+                       regexp->as<RegExpObject>().getLastIndex().toInt32() >= 0))) {
     return RegExpBuiltinExec(cx, regexp.as<RegExpObject>(), string, forTest,
                              rval);
   }
@@ -2456,8 +2459,10 @@ bool js::RegExpExec(JSContext* cx, Handle<JSObject*> regexp,
   // Step 2.
   // If exec is the original RegExp.prototype.exec, use the same, faster,
   // path as for the case where exec isn't callable.
+  // V8 calls it then, which shows in stack traces.
   PropertyName* execName = cx->names().RegExp_prototype_Exec;
-  if (IsSelfHostedFunctionWithName(exec, execName) || !IsCallable(exec)) {
+  if ((IsSelfHostedFunctionWithName(exec, execName) && !isChromium) ||
+      !IsCallable(exec)) {
     // Steps 3-4.
     if (MOZ_LIKELY(regexp->is<RegExpObject>())) {
       return RegExpBuiltinExec(cx, regexp.as<RegExpObject>(), string, forTest,

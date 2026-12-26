@@ -133,6 +133,12 @@ class ErrorObject : public NativeObject {
     return val.isString() ? val.toString() : nullptr;
   }
 
+  // The error has a message.
+  void setMessageText(JSString* message) {
+    MOZ_ASSERT(getReservedSlot(MESSAGE_SLOT).isString());
+    setReservedSlot(MESSAGE_SLOT, StringValue(message));
+  }
+
   /*
    * Return Nothing if the error was created without an initial cause or if the
    * initial cause data property has been redefined to an accessor property.
@@ -191,7 +197,8 @@ static const size_t MAX_REPORTED_STACK_DEPTH = 1u << 7;
 mozilla::Maybe<uint32_t> GetStackTraceLimit(JSContext* cx);
 
 bool CaptureStack(JSContext* cx, MutableHandleObject stack, uint32_t limit,
-                  const JS::Value* skipNativeInvocation = nullptr);
+                  const JS::Value* skipNativeInvocation = nullptr,
+                  HandleObject startAt = nullptr);
 
 JSString* ComputeStackString(JSContext* cx);
 

@@ -20,6 +20,7 @@ UNIFIED_SOURCES += [
     "WasmBinary.cpp",
     "WasmBuiltinModule.cpp",
     "WasmBuiltins.cpp",
+    "WasmChromium.cpp",
     "WasmCode.cpp",
     "WasmCodegenTypes.cpp",
     "WasmCompile.cpp",

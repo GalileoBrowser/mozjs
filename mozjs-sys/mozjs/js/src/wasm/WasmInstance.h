@@ -698,7 +698,10 @@ bool ResultsToJSValue(JSContext* cx, ResultType type, void* registerResultLoc,
 
 // Report an error to `cx` and mark it as a 'trap' so that it cannot be caught
 // by wasm exception handlers.
-void ReportTrapError(JSContext* cx, unsigned errorNumber);
+// Realms that present themselves as Chromium have |chromiumText| or, without
+// it, V8's text for the instruction.
+void ReportTrapError(JSContext* cx, unsigned errorNumber,
+                     const char* chromiumText = nullptr);
 
 // Mark an already reported error as a 'trap' so that it cannot be caught by
 // wasm exception handlers.

@@ -60,17 +60,22 @@ class NativeStackFrameData : public NativeObject {
   static bool capture(JSContext* cx, FrameIter& iter,
                       Handle<JSAtom*> locationSource, MutableHandleObject result);
   static bool isEvalSource(ScriptSource* source);
+  // Whether |kind|, which can be null, is what introduces such a source.
+  static bool isEvalIntroduction(const char* kind);
   // V8's Object.hasOwn() has another frame, whose receiver is the object. Sets
   // |result| to its record if |iter| is a frame of that function.
   static bool captureInnerHasOwn(JSContext* cx, FrameIter& iter,
                                  HandleObject record,
                                  MutableHandleObject result);
+  // V8 goes from a derived class's constructor directly to the next one that a
+  // program has written, or that has members to initialize. Whether the frame of
+  // |iter| is that of one in between.
+  static bool isSkippedConstructor(JSContext* cx, const FrameIter& iter);
+  static bool captureBuiltin(JSContext* cx, MutableHandleObject result);
   static bool captureNative(JSContext* cx, const NativeInvocationSnapshot& invocation,
                             MutableHandleObject result);
   static bool capturePromise(JSContext* cx, const NativePromiseStackSnapshot& snapshot,
                             MutableHandleObject result);
-  static bool capturePromiseInvocation(JSContext* cx, FrameIter& iter,
-                                       MutableHandleObject result);
 
   bool hasFlag(Flag flag) const {
     return getReservedSlot(Flags).toInt32() & flag;

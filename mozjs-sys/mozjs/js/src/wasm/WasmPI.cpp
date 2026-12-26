@@ -41,11 +41,14 @@
 #include "wasm/WasmJS.h"
 #include "wasm/WasmStacks.h"
 #include "wasm/WasmValidate.h"
+#include "wasm/WasmValue.h"
 
 #include "vm/Compartment-inl.h"
 #include "vm/JSObject-inl.h"
 #include "wasm/WasmGcObject-inl.h"
 #include "wasm/WasmInstance-inl.h"
+#include "vm/ChromiumErrors.h"
+#include "vm/JSAtomUtils.h"
 
 using namespace js;
 using namespace js::jit;
@@ -1159,7 +1162,24 @@ static bool WasmPromisingFunction(JSContext* cx, unsigned argc, Value* vp) {
       cx,
       &callee->getExtendedSlot(WRAPPED_FN_SLOT).toObject().as<JSFunction>());
 
-  if (Call(cx, UndefinedHandleValue, fn, args, args.rval())) {
+  if (UsesChromiumErrors(cx)) {
+    // V8 converts the arguments before there is a promise.
+    const wasm::ValTypeVector& types = fn->wasmTypeDef()->funcType().args();
+    JS::RootedVector<Value> converted(cx);
+    if (!converted.resize(types.length())) {
+      return false;
+    }
+    RootedVal value(cx);
+    for (size_t i = 0; i < types.length(); i++) {
+      if (!Val::fromJSValue(cx, types[i], args.get(i), &value) ||
+          !value.get().toJSValue(cx, converted[i])) {
+        return false;
+      }
+    }
+    if (Call(cx, UndefinedHandleValue, fn, converted, args.rval())) {
+      return true;
+    }
+  } else if (Call(cx, UndefinedHandleValue, fn, args, args.rval())) {
     return true;
   }
 
@@ -1222,8 +1242,17 @@ JSFunction* WasmPromisingFunctionCreate(JSContext* cx, HandleObject func) {
     return nullptr;
   }
 
+  // V8 names it like the function that is wrapped.
+  const bool isNamed = UsesChromiumErrors(cx);
+  Rooted<JSAtom*> name(
+      cx, isNamed ? NumberToAtom(cx, wrappedWasmFunc->wasmFuncIndex())
+                  : nullptr);
+  if (isNamed && !name) {
+    return nullptr;
+  }
   RootedFunction wasmFuncWrapper(
-      cx, NewNativeFunction(cx, WasmPromisingFunction, 0, nullptr,
+      cx, NewNativeFunction(cx, WasmPromisingFunction,
+                            isNamed ? wrappedWasmFunc->nargs() : 0, name,
                             gc::AllocKind::FUNCTION_EXTENDED, GenericObject));
   if (!wasmFuncWrapper) {
     return nullptr;

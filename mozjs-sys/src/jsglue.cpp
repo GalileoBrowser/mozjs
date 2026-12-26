@@ -16,6 +16,7 @@
 #endif
 
 #include "assert.h"
+#include "js/friend/StackLimits.h"
 #include "js/BigInt.h"
 #include "js/BuildId.h"
 #include "js/Class.h"
@@ -63,6 +64,7 @@
 #  include "vm/HelperThreads.h"
 #  include "vm/JSFunction.h"
 #  include "vm/JSScript.h"
+#  include "vm/ChromiumReport.h"
 #  include "vm/NativeErrorStack.h"
 #  include "vm/NativeInvocation.h"
 #  include "js/CallAndConstruct.h"
@@ -1696,6 +1698,126 @@ bool Servo_UsesChromiumProfile(JSObject* object) {
   }
   JS::Realm* realm = JS::GetObjectRealmOrNull(object);
   return realm && JS::RealmCreationOptionsRef(realm).chromiumProfile();
+}
+#endif
+
+// What Chrome tells a page's error handlers about the pending exception, which
+// is no longer pending then. |url| is null for the page's own.
+bool Servo_TakeChromiumException(JSContext* cx,
+                                 JS::MutableHandleValue exception,
+                                 JS::MutableHandleString message,
+                                 JS::MutableHandleString url, uint32_t* line,
+                                 uint32_t* column);
+
+#ifndef RUST_BINDGEN
+bool Servo_TakeChromiumException(JSContext* cx,
+                                 JS::MutableHandleValue exception,
+                                 JS::MutableHandleString message,
+                                 JS::MutableHandleString url, uint32_t* line,
+                                 uint32_t* column) {
+  JS::ExceptionStack thrown(cx);
+  if (!JS::StealPendingExceptionStack(cx, &thrown)) {
+    return false;
+  }
+  exception.set(thrown.exception());
+  JS::RootedObject stack(cx, thrown.stack());
+  return js::DescribeChromiumException(cx, exception, stack, true, message, url,
+                                       line, column);
+}
+#endif
+
+// The same for an exception that isn't thrown.
+bool Servo_DescribeChromiumException(JSContext* cx, JS::HandleValue exception,
+                                     JS::MutableHandleString message,
+                                     JS::MutableHandleString url,
+                                     uint32_t* line, uint32_t* column);
+
+#ifndef RUST_BINDGEN
+bool Servo_DescribeChromiumException(JSContext* cx, JS::HandleValue exception,
+                                     JS::MutableHandleString message,
+                                     JS::MutableHandleString url,
+                                     uint32_t* line, uint32_t* column) {
+  JS::RootedObject stack(cx);
+  return JS::CaptureCurrentStack(
+             cx, &stack, JS::StackCapture(JS::FirstSubsumedFrame(cx, true))) &&
+         js::DescribeChromiumException(cx, exception, stack, false, message,
+                                       url, line, column);
+}
+#endif
+
+// Take the pending exception and where it was thrown, which can be null, and
+// make both pending again.
+bool Servo_StealPendingException(JSContext* cx,
+                                 JS::MutableHandleValue exception,
+                                 JS::MutableHandleObject stack);
+void Servo_RestorePendingException(JSContext* cx, JS::HandleValue exception,
+                                   JS::HandleObject stack);
+
+#ifndef RUST_BINDGEN
+bool Servo_StealPendingException(JSContext* cx,
+                                 JS::MutableHandleValue exception,
+                                 JS::MutableHandleObject stack) {
+  JS::ExceptionStack thrown(cx);
+  if (!JS::StealPendingExceptionStack(cx, &thrown)) {
+    return false;
+  }
+  exception.set(thrown.exception());
+  stack.set(thrown.stack());
+  return true;
+}
+
+void Servo_RestorePendingException(JSContext* cx, JS::HandleValue exception,
+                                   JS::HandleObject stack) {
+  JS::ExceptionStack thrown(cx, exception, stack);
+  JS::SetPendingExceptionStack(cx, thrown);
+}
+#endif
+
+// The address of the youngest activation of a script, or null.
+const void* Servo_YoungestActivation(JSContext* cx);
+
+#ifndef RUST_BINDGEN
+const void* Servo_YoungestActivation(JSContext* cx) {
+  return js::YoungestActivation(cx);
+}
+#endif
+
+// What a DOM operation adds to the messages of errors. See
+// js::ChromiumErrorContextCallback.
+typedef bool (*Servo_ErrorContextCallback)(JSContext* cx,
+                                           const void* activation,
+                                           JS::MutableHandleString context);
+void Servo_SetErrorContextCallback(JSContext* cx,
+                                   Servo_ErrorContextCallback callback);
+
+#ifndef RUST_BINDGEN
+void Servo_SetErrorContextCallback(JSContext* cx,
+                                   Servo_ErrorContextCallback callback) {
+  js::SetChromiumErrorContextCallback(cx, callback);
+}
+#endif
+
+// Throw a TypeError or a RangeError with |message|. If there is a |detail|, that
+// is what its stack begins with, and |message| is complete.
+void Servo_ThrowErrorInContext(JSContext* cx, bool isRangeError,
+                               JS::HandleString detail,
+                               JS::HandleString message);
+
+#ifndef RUST_BINDGEN
+void Servo_ThrowErrorInContext(JSContext* cx, bool isRangeError,
+                               JS::HandleString detail,
+                               JS::HandleString message) {
+  js::ThrowChromiumErrorInContext(
+      cx, isRangeError ? JSEXN_RANGEERR : JSEXN_TYPEERR, detail, message);
+}
+#endif
+
+// The size of V8's stack, for realms that present themselves as Chromium.
+void Servo_SetChromiumStackSize(JSContext* cx, size_t size);
+
+#ifndef RUST_BINDGEN
+void Servo_SetChromiumStackSize(JSContext* cx, size_t size) {
+  JS::SetChromiumStackSize(cx, size);
 }
 #endif
 

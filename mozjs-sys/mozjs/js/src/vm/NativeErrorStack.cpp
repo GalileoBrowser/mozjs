@@ -39,16 +39,15 @@
 #include "vm/Realm-inl.h"
 #include "vm/FrameIter-inl.h"
 #include "builtin/RegExp.h"
+#include "vm/AsyncIteration.h"
+#include "vm/NativeBuiltinMetadata.h"
+#include "wasm/WasmInstance.h"
 
 using namespace js;
 
 const JSClass NativeStackFrameData::class_ = {
     "NativeStackFrameData",
     JSCLASS_HAS_RESERVED_SLOTS(NativeStackFrameData::SlotCount)};
-
-const JSClass NativePromiseInvocationData::class_ = {
-    "NativePromiseInvocationData",
-    JSCLASS_HAS_RESERVED_SLOTS(NativePromiseInvocationData::SlotCount)};
 
 // Shared by ordinary frame capture and async suspension: retain the actual
 // invocation binding, including its already-initialized boxed sloppy receiver.
@@ -66,12 +65,8 @@ static bool CaptureNativeFrameReceiver(JSContext* cx, FrameIter& iter,
     // A frame that was resumed doesn't have it, but the generator does.
     AbstractGeneratorObject* generator =
         GetGeneratorObjectForFrame(cx, iter.abstractFramePtr());
-    JSObject* invocation =
-        generator && !generator->is<GeneratorObject>()
-            ? ObjectRealm::get(generator).getNativeBuiltinData(generator)
-            : nullptr;
-    if (generator && generator->is<GeneratorObject>()) {
-      receiver.set(generator->as<GeneratorObject>().receiver());
+    if (generator && !generator->receiver().isMagic()) {
+      receiver.set(generator->receiver());
       if (!iter.script()->strict() && !receiver.isObject()) {
         if (receiver.isNullOrUndefined()) {
           RootedObject environment(
@@ -85,15 +80,23 @@ static bool CaptureNativeFrameReceiver(JSContext* cx, FrameIter& iter,
       }
       return true;
     }
-    if (invocation && invocation->is<NativePromiseInvocationData>()) {
-      receiver.set(invocation->as<NativePromiseInvocationData>()
-                       .getReservedSlot(NativePromiseInvocationData::Receiver));
-      return true;
-    }
   }
   if (!callee->hasLexicalThis()) {
-    return GetThisValueForDebuggerFrameMaybeOptimizedOut(
-        cx, iter.abstractFramePtr(), iter.pc(), receiver);
+    if (!GetThisValueForDebuggerFrameMaybeOptimizedOut(
+            cx, iter.abstractFramePtr(), iter.pc(), receiver)) {
+      return false;
+    }
+    // The variable for |this| may be gone from optimized code, but not the
+    // argument.
+    if (receiver.isMagic() && receiver.whyMagic() == JS_OPTIMIZED_OUT &&
+        iter.realm()->creationOptions().chromiumProfile() &&
+        !callee->isDerivedClassConstructor()) {
+      const Value& argument = iter.abstractFramePtr().thisArgument();
+      if (argument.isObject() || iter.script()->strict()) {
+        receiver.set(argument);
+      }
+    }
+    return true;
   }
   // CallSite's arrow receiver is invocation state, not an evaluation of the
   // arrow's lexical this expression. Initialize the real slot once, preserving
@@ -115,18 +118,35 @@ static bool CaptureNativeFrameReceiver(JSContext* cx, FrameIter& iter,
 }
 
 bool NativeStackFrameData::isEvalSource(ScriptSource* source) {
-  if (!source || !source->hasIntroductionType()) return false;
-  const char* kind = source->introductionType();
-  return strcmp(kind, "eval") == 0 || strcmp(kind, "Function") == 0 ||
-         strcmp(kind, "AsyncFunction") == 0 ||
-         strcmp(kind, "GeneratorFunction") == 0 ||
-         strcmp(kind, "AsyncGenerator") == 0;
+  return source && source->hasIntroductionType() &&
+         isEvalIntroduction(source->introductionType());
+}
+
+bool NativeStackFrameData::isEvalIntroduction(const char* kind) {
+  return kind && (strcmp(kind, "eval") == 0 || strcmp(kind, "Function") == 0 ||
+                  strcmp(kind, "AsyncFunction") == 0 ||
+                  strcmp(kind, "GeneratorFunction") == 0 ||
+                  strcmp(kind, "AsyncGenerator") == 0);
 }
 
 // A generator clears its callee when it closes. Save its actual function
 // name while the stack is live, without inspecting public properties.
 static void CaptureGeneratorName(NativeStackFrameData* record,
                                  const Value& receiver) {
+  if (receiver.isObject() &&
+      receiver.toObject().is<AsyncGeneratorObject>() &&
+      receiver.toObject().nonCCWRealm()->creationOptions().chromiumProfile()) {
+    JSFunction* callee =
+        receiver.toObject().as<AsyncGeneratorObject>().maybeCallee();
+    JSAtom* name = callee && !HasNativeIntrinsicFunctionName(callee)
+                       ? callee->fullDisplayAtom()
+                       : nullptr;
+    if (name && !name->empty()) {
+      record->initReservedSlot(NativeStackFrameData::BuiltinMetadata,
+                               StringValue(name));
+    }
+    return;
+  }
   if (!receiver.isObject() || !receiver.toObject().is<GeneratorObject>()) return;
   auto& generator = receiver.toObject().as<GeneratorObject>();
   if (generator.isClosed() || !generator.isRunning()) return;
@@ -191,6 +211,40 @@ static bool IsHiddenBuiltin(JSContext* cx, const FrameIter& iter,
          caller.callee(cx)->isSelfHostedBuiltin();
 }
 
+bool NativeStackFrameData::isSkippedConstructor(JSContext* cx,
+                                                const FrameIter& iter) {
+  if (!iter.isFunctionFrame() || !iter.hasScript() || !iter.isConstructing()) {
+    return false;
+  }
+  JSScript* script = iter.script();
+  if (!script->isDerivedClassConstructor() ||
+      !script->immutableFlags().hasFlag(
+          JSScript::ImmutableFlags::IsSyntheticFunction)) {
+    return false;
+  }
+  if (script->useMemberInitializers()) {
+    const MemberInitializers& members = script->getMemberInitializers();
+    if (members.hasPrivateBrand || members.numMemberInitializers) {
+      return false;
+    }
+  }
+  FrameIter caller(cx);
+  while (!caller.done() &&
+         (caller.rawFramePtr() != iter.rawFramePtr() ||
+          caller.logicalInlineFrameNo() != iter.logicalInlineFrameNo())) {
+    ++caller;
+  }
+  if (!caller.done()) {
+    ++caller;
+  }
+  if (caller.done() || !caller.isFunctionFrame() || !caller.hasScript() ||
+      !caller.script()->isDerivedClassConstructor()) {
+    return false;
+  }
+  const JSOp op = JSOp(*caller.pc());
+  return op == JSOp::SuperCall || op == JSOp::SpreadSuperCall;
+}
+
 bool NativeStackFrameData::captureInnerHasOwn(JSContext* cx, FrameIter& iter,
                                               HandleObject record,
                                               MutableHandleObject result) {
@@ -237,6 +291,16 @@ bool NativeStackFrameData::capture(JSContext* cx, FrameIter& iter,
     AutoRealmUnchecked ar(cx, iter.realm());
     if (iter.isWasm()) {
       flags |= Wasm;
+      wasm::Instance* instance = iter.wasmInstance();
+      if (iter.realm()->creationOptions().chromiumProfile() &&
+          !instance->isAsmJS()) {
+        // An imported function that is exported again has no frame.
+        if (instance->codeMeta().isSelfHostedModule() ||
+            iter.wasmFuncIndex() < instance->codeMeta().numFuncImports) {
+          flags |= StackTransparent;
+        }
+        receiver.setObject(*instance->object());
+      }
     } else {
       if (iter.isIon() && !iter.ensureHasRematerializedFrame(cx)) {
         return false;
@@ -245,7 +309,9 @@ bool NativeStackFrameData::capture(JSContext* cx, FrameIter& iter,
       if (iter.script()->strict()) {
         flags |= Strict;
       }
-      if (iter.script()->isStackTransparent()) {
+      if (iter.script()->isStackTransparent() ||
+          (iter.realm()->creationOptions().chromiumProfile() &&
+           isSkippedConstructor(cx, iter))) {
         flags |= StackTransparent;
       }
       ScriptSource* scriptSource = iter.script()->scriptSource();
@@ -291,6 +357,9 @@ bool NativeStackFrameData::capture(JSContext* cx, FrameIter& iter,
             if (registered.isBoolean() && registered.toBoolean()) {
               flags |= PublicBuiltin;
             }
+          } else if (iter.realm()->creationOptions().chromiumProfile() &&
+                     (NativeBuiltinFunctionRole(callee) & PublicNativeBuiltin)) {
+            flags |= PublicBuiltin;
           }
         }
         if (iter.isConstructing()) {
@@ -335,6 +404,23 @@ bool NativeStackFrameData::capture(JSContext* cx, FrameIter& iter,
   return true;
 }
 
+bool NativeStackFrameData::captureBuiltin(JSContext* cx,
+                                          MutableHandleObject result) {
+  SavedStacks::AutoReentrancyGuard guard(cx->realm()->savedStacks());
+  auto* record = NewObjectWithGivenProto<NativeStackFrameData>(cx, nullptr);
+  if (!record) {
+    return false;
+  }
+  record->initReservedSlot(Function, NullValue());
+  record->initReservedSlot(Receiver, UndefinedValue());
+  record->initReservedSlot(SourceObject, NullValue());
+  record->initReservedSlot(Flags, Int32Value(PublicBuiltin | CppBuiltin));
+  record->initReservedSlot(ScriptName, NullValue());
+  record->initReservedSlot(SourceURL, NullValue());
+  result.set(record);
+  return true;
+}
+
 bool NativeStackFrameData::captureNative(JSContext* cx, const NativeInvocationSnapshot& invocation,
                                         MutableHandleObject result) {
   SavedStacks::AutoReentrancyGuard guard(cx->realm()->savedStacks());
@@ -360,35 +446,23 @@ bool NativeStackFrameData::captureNative(JSContext* cx, const NativeInvocationSn
   return true;
 }
 
-bool NativeStackFrameData::capturePromiseInvocation(JSContext* cx, FrameIter& iter,
-                                                    MutableHandleObject result) {
-  SavedStacks::AutoReentrancyGuard guard(cx->realm()->savedStacks());
-  RootedValue receiver(cx, UndefinedValue());
-  if (!CaptureNativeFrameReceiver(cx, iter, &receiver) ||
-      (!receiver.isMagic() && !cx->compartment()->wrap(cx, &receiver))) return false;
-  Rooted<NativePromiseInvocationData*> invocation(
-      cx, NewObjectWithGivenProto<NativePromiseInvocationData>(cx, nullptr));
-  if (!invocation) return false;
-  invocation->initReservedSlot(NativePromiseInvocationData::Receiver, receiver);
-  result.set(invocation);
-  return true;
-}
-
 bool js::RecordNativePromiseGeneratorInvocation(JSContext* cx, HandleObject object) {
   if (!cx->realm()->creationOptions().v8ErrorStackLimits()) return true;
-  MOZ_ASSERT(object->is<AbstractGeneratorObject>());
+  Rooted<AbstractGeneratorObject*> generator(cx, &object->as<AbstractGeneratorObject>());
+  generator->setReceiver(MagicValue(JS_GENERIC_MAGIC));
   // Synchronous generators never participate in the Promise continuation
   // graph. Their live frames still use ordinary capture when requested.
-  RootedFunction expectedFunction(cx, &object->as<AbstractGeneratorObject>().callee());
+  RootedFunction expectedFunction(cx, &generator->callee());
   if (!expectedFunction->isAsync()) return true;
   FrameIter iter(cx);
   if (iter.done() || !iter.isFunctionFrame() || !iter.matchCallee(cx, expectedFunction)) return true;
-  RootedObject invocation(cx);
-  if (!NativeStackFrameData::capturePromiseInvocation(cx, iter, &invocation)) return false;
-  // This private ephemeron retains the actual function invocation's receiver,
-  // including an initialized boxed this. It does not create a generator-layout
-  // slot or infer a receiver from names/globals after suspension.
-  return ObjectRealm::get(object).putNativeBuiltinData(cx, object, invocation);
+  // The actual receiver of the invocation, including an initialized boxed this.
+  // It isn't inferred from names or globals after suspension.
+  RootedValue receiver(cx, UndefinedValue());
+  if (!CaptureNativeFrameReceiver(cx, iter, &receiver) ||
+      (!receiver.isMagic() && !cx->compartment()->wrap(cx, &receiver))) return false;
+  generator->setReceiver(receiver);
+  return true;
 }
 
 bool NativeStackFrameData::capturePromise(JSContext* cx,
@@ -423,10 +497,9 @@ bool NativeStackFrameData::capturePromise(JSContext* cx,
         if (!value) return false;
         sourceURL.setString(value);
       }
-      RootedObject invocation(cx, ObjectRealm::get(generator).getNativeBuiltinData(generator));
-      if (invocation && invocation->is<NativePromiseInvocationData>()) {
-        receiver = invocation->as<NativePromiseInvocationData>().getReservedSlot(
-            NativePromiseInvocationData::Receiver);
+      if (!generator->receiver().isMagic() ||
+          generator->receiver().whyMagic() != JS_GENERIC_MAGIC) {
+        receiver = generator->receiver();
       } else if (!GetThisValueForDebuggerSuspendedGeneratorMaybeOptimizedOut(cx, *generator, script, &receiver)) {
         return false;
       }
@@ -477,6 +550,10 @@ class ErrorStackData : public NativeObject {
     Cached,
     OriginalMessage,
     PreferOriginalMessage,
+    // The place in a text that the error is about, for SetNativeErrorLocation.
+    OwnName,
+    OwnLine,
+    OwnColumn,
     SlotCount
   };
 };
@@ -717,6 +794,37 @@ bool js::ReadNativeErrorStackFrameValue(JSContext* cx, HandleObject receiver,
     return !result.isMagic() && cx->compartment()->wrap(cx, result);
   }
   return false;
+}
+
+JSObject* js::NativeErrorFrames(JSObject* object) {
+  ErrorStackData* data = LookupStackData(object);
+  JSObject* frames =
+      data ? data->getReservedSlot(ErrorStackData::Frames).toObjectOrNull()
+           : nullptr;
+  return frames ? CheckedUnwrapStatic(frames) : nullptr;
+}
+
+void js::SetNativeErrorLocation(JSObject* error, JSString* name, uint32_t line,
+                                uint32_t column) {
+  if (ErrorStackData* data = LookupStackData(error)) {
+    data->setReservedSlot(ErrorStackData::OwnName,
+                          name ? StringValue(name) : NullValue());
+    data->setReservedSlot(ErrorStackData::OwnLine, NumberValue(line));
+    data->setReservedSlot(ErrorStackData::OwnColumn, NumberValue(column));
+  }
+}
+
+bool js::GetNativeErrorLocation(JSObject* error, MutableHandleString name,
+                                uint32_t* line, uint32_t* column) {
+  ErrorStackData* data = LookupStackData(error);
+  if (!data || !data->getReservedSlot(ErrorStackData::OwnLine).isNumber()) {
+    return false;
+  }
+  const Value& text = data->getReservedSlot(ErrorStackData::OwnName);
+  name.set(text.isString() ? text.toString() : nullptr);
+  *line = data->getReservedSlot(ErrorStackData::OwnLine).toNumber();
+  *column = data->getReservedSlot(ErrorStackData::OwnColumn).toNumber();
+  return true;
 }
 
 bool js::InstallNativeErrorStack(JSContext* cx, HandleObject receiver,

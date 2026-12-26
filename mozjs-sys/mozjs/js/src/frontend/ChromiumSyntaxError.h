@@ -44,6 +44,9 @@ struct ChromiumSyntaxError {
 
   uint32_t begin = 0;
   uint32_t end = 0;
+
+  // What a `//# sourceURL=` comment says that V8 has seen by then, or null.
+  JS::UniqueChars sourceURL;
 };
 
 // Finds the error that V8 reports for |source|, which the engine's parser has

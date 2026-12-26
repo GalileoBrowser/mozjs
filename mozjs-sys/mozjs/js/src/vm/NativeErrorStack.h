@@ -24,6 +24,16 @@ bool ReadNativeErrorStackFrameValue(JSContext* cx, JS::HandleObject receiver,
                                     uint32_t index, uint32_t field,
                                     JS::MutableHandleValue result);
 
+// The frames that were saved for |object|, or null.
+JSObject* NativeErrorFrames(JSObject* object);
+
+// An error can be about a place in a text that isn't running code. |name| is what
+// the text is called, or null.
+void SetNativeErrorLocation(JSObject* error, JSString* name, uint32_t line,
+                            uint32_t column);
+bool GetNativeErrorLocation(JSObject* error, JS::MutableHandleString name,
+                            uint32_t* line, uint32_t* column);
+
 }  // namespace js
 
 #endif

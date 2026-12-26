@@ -437,6 +437,9 @@ bool IsLineTerminator(int32_t ch) {
 bool IsSpaceOrLineTerminator(int32_t ch) {
   return ch >= 0 && ch <= 0xFFFF && unicode::IsSpace(char16_t(ch));
 }
+bool IsWhiteSpace(int32_t ch) {
+  return IsSpaceOrLineTerminator(ch) && !IsLineTerminator(ch);
+}
 bool IsIdentifierStart(int32_t ch) {
   return ch >= 0 && unicode::IsIdentifierStart(char32_t(ch));
 }
@@ -524,6 +527,8 @@ class Scanner {
   bool hasParserError_ = false;
   bool ranOutOfMemory_ = false;
 
+  Vector<char16_t, 0, SystemAllocPolicy> sourceURL_;
+
   Message error_ = Message::None;
   Location errorLocation_;
   Message octalMessage_ = Message::None;
@@ -543,6 +548,10 @@ class Scanner {
   }
 
   bool ranOutOfMemory() const { return ranOutOfMemory_; }
+
+  mozilla::Range<const char16_t> sourceURL() const {
+    return {sourceURL_.begin(), sourceURL_.length()};
+  }
 
   Token next() {
     TokenInfo* previous = current_;
@@ -736,6 +745,43 @@ class Scanner {
   }
   void reportErrorHere(Message message) {
     reportError(Location(sourcePosition(), sourcePosition() + 1), message);
+  }
+
+  // What follows `//#` or `//@`.
+  void scanMagicComment() {
+    if (!IsWhiteSpace(peekChar())) {
+      return;
+    }
+    advance();
+    static constexpr char Name[] = "sourceURL";
+    constexpr size_t NameLength = sizeof(Name) - 1;
+    size_t length = 0;
+    bool matches = true;
+    for (; peekChar() != EndOfInput && !IsWhiteSpace(peekChar()) &&
+           !IsLineTerminator(peekChar()) && peekChar() != '=';
+         advance()) {
+      matches = matches && length < NameLength && peekChar() == Name[length];
+      length++;
+    }
+    if (!matches || length != NameLength || peekChar() != '=') {
+      return;
+    }
+    sourceURL_.clear();
+    advance();
+    while (IsWhiteSpace(peekChar())) {
+      advance();
+    }
+    for (; peekChar() != EndOfInput && !IsLineTerminator(peekChar()) &&
+           !IsWhiteSpace(peekChar());
+         advance()) {
+      ranOutOfMemory_ |= !sourceURL_.append(char16_t(peekChar()));
+    }
+    while (IsWhiteSpace(peekChar())) {
+      advance();
+    }
+    if (peekChar() != EndOfInput && !IsLineTerminator(peekChar())) {
+      sourceURL_.clear();
+    }
   }
 
   void skipLine() {
@@ -1257,6 +1303,11 @@ class Scanner {
       case '/':
         advance();
         if (peekChar() == '/') {
+          advance();
+          if (peekChar() == '#' || peekChar() == '@') {
+            advance();
+            scanMagicComment();
+          }
           skipLine();
           return Token::Whitespace;
         }
@@ -5581,6 +5632,9 @@ bool Parser::parse(ChromiumSyntaxError* error) {
   }
   error->begin = std::max(location_.begin, 0);
   error->end = std::max(location_.end, 0);
+  if (scanner_.sourceURL().length()) {
+    error->sourceURL = EncodeChromiumMessage(scanner_.sourceURL());
+  }
 
   // The operand, in UTF-8.
   Vector<char, 128, SystemAllocPolicy> text;

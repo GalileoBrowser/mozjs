@@ -76,6 +76,7 @@
 #include "vm/JSFunction.h"
 #include "vm/JSObject.h"
 #include "vm/Logging.h"
+#include "vm/NativeBuiltinMetadata.h"
 #include "vm/PlainObject.h"  // js::PlainObject
 #include "vm/Realm.h"
 #include "vm/RegExpObject.h"
@@ -118,6 +119,21 @@ static bool intrinsic_ToObject(JSContext* cx, unsigned argc, Value* vp) {
   }
   args.rval().setObject(*obj);
   return true;
+}
+
+static bool intrinsic_ThrowOverRecursed(JSContext* cx, unsigned argc,
+                                        Value* vp) {
+  ReportOverRecursed(cx);
+  return false;
+}
+
+static bool intrinsic_ShowFunctionInStacks(JSContext* cx, unsigned argc,
+                                           Value* vp) {
+  CallArgs args = CallArgsFromVp(argc, vp);
+  MOZ_ASSERT(args.length() == 1);
+  RootedFunction function(cx, &args[0].toObject().as<JSFunction>());
+  args.rval().setUndefined();
+  return ShowSelfHostedFunction(cx, function);
 }
 
 // Whether the realm presents itself as Chromium, for the few places where that
@@ -442,6 +458,21 @@ static bool intrinsic_ThrowChromiumApplyNonFunction(JSContext* cx,
   }
   args.rval().setUndefined();
   return true;
+}
+
+// The method |args[1]| of |args[2]|, a new collection, is |args[0]|.
+static bool intrinsic_ThrowChromiumPropertyNotFunction(JSContext* cx,
+                                                       unsigned argc,
+                                                       Value* vp) {
+  CallArgs args = CallArgsFromVp(argc, vp);
+  MOZ_ASSERT(args.length() == 3);
+  UniqueChars value = ChromiumReceiverDescription(cx, args[0]);
+  UniqueChars name = value ? ChromiumReceiverDescription(cx, args[1]) : nullptr;
+  UniqueChars object = name ? ChromiumReceiverDescription(cx, args[2]) : nullptr;
+  return ReportChromiumError(
+      cx, JSEXN_TYPEERR,
+      "'%' returned for property '%' of object '%' is not a function",
+      {value.get(), name.get(), object.get()});
 }
 
 // ThrowChromiumIteratorMethod(object, method): the Symbol.iterator property of
@@ -1673,12 +1704,26 @@ static bool intrinsic_NoPrivateGetter(JSContext* cx, unsigned argc, Value* vp) {
 
   if (UsesChromiumErrors(cx)) {
     FrameIter iter(cx);
-    if (!iter.done() && iter.hasScript() && !iter.isIon() &&
-        iter.numFrameSlots()) {
-      RootedValue name(cx, iter.frameSlotValue(iter.numFrameSlots() - 1));
-      if (name.isSymbol()) {
-        return ReportChromiumValueError(
-            cx, JSEXN_TYPEERR, "'%' was defined without a getter", name);
+    if (!iter.done() && iter.hasScript()) {
+      // It is below what this call has pushed.
+      const size_t slots = iter.numFrameSlots();
+      for (size_t n = 1; n <= std::min(slots, size_t(4)); n++) {
+        RootedValue name(cx, iter.frameSlotValue(slots - n));
+        if (name.isSymbol() && name.toSymbol()->isPrivateName()) {
+          return ReportChromiumValueError(
+              cx, JSEXN_TYPEERR, "'%' was defined without a getter", name);
+        }
+      }
+      // Compiled code doesn't keep it there, but it is the last operand.
+      UniqueChars text =
+          DecompileValueGenerator(cx, -1, UndefinedHandleValue, nullptr);
+      if (!text) {
+        return false;
+      }
+      if (text[0] == '#') {
+        return ReportChromiumError(cx, JSEXN_TYPEERR,
+                                   "'%' was defined without a getter",
+                                   {text.get()});
       }
     }
   }
@@ -1933,6 +1978,7 @@ static const JSFunctionSpec intrinsic_functions[] = {
                     RegExpSearcherLastLimit),
     JS_INLINABLE_FN("SameValue", js::obj_is, 2, 0, ObjectIs),
     JS_FN("SetCopy", SetObject::copy, 1, 0),
+    JS_FN("ShowFunctionInStacks", intrinsic_ShowFunctionInStacks, 1, 0),
     JS_FN("StringReplaceAllString", intrinsic_StringReplaceAllString, 3, 0),
     JS_INLINABLE_FN("StringReplaceString", intrinsic_StringReplaceString, 3, 0,
                     IntrinsicStringReplaceString),
@@ -1948,11 +1994,14 @@ static const JSFunctionSpec intrinsic_functions[] = {
           intrinsic_ThrowChromiumApplyNonFunction, 1, 0),
     JS_FN("ThrowChromiumIteratorMethod", intrinsic_ThrowChromiumIteratorMethod,
           2, 0),
+    JS_FN("ThrowChromiumPropertyNotFunction",
+          intrinsic_ThrowChromiumPropertyNotFunction, 3, 0),
     JS_FN("ThrowInternalError", intrinsic_ThrowInternalError, 4, 0),
     JS_FN("ThrowInvalidDefinePropertyTarget",
           intrinsic_ThrowInvalidDefinePropertyTarget, 2, 0),
     JS_FN("ThrowInvalidStringRepeatCount",
           intrinsic_ThrowInvalidStringRepeatCount, 2, 0),
+    JS_FN("ThrowOverRecursed", intrinsic_ThrowOverRecursed, 0, 0),
     JS_FN("ThrowRangeError", intrinsic_ThrowRangeError, 4, 0),
     JS_FN("ThrowTypeError", intrinsic_ThrowTypeError, 4, 0),
     JS_INLINABLE_FN("ToInteger", intrinsic_ToInteger, 1, 0, IntrinsicToInteger),

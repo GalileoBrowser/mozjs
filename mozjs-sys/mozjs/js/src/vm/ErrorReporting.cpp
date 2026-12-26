@@ -31,6 +31,8 @@
 #include "vm/JSContext.h"
 #include "frontend/ChromiumSyntaxError.h"
 #include "util/Unicode.h"
+#include "vm/ChromiumReport.h"
+#include "vm/ChromiumErrors.h"
 
 using namespace js;
 
@@ -55,7 +57,14 @@ bool js::CompileError::throwError(JSContext* cx) {
   // If there's a runtime exception type associated with this error
   // number, set that as the pending exception.  For errors occurring at
   // compile time, this is very likely to be a JSEXN_SYNTAXERR.
-  return ErrorToException(cx, this, nullptr, nullptr);
+  if (!ErrorToException(cx, this, nullptr, nullptr)) {
+    return false;
+  }
+  if (isChromium && UsesChromiumErrors(cx)) {
+    SetPendingErrorLocation(cx, chromiumName.get(), lineno,
+                            column.oneOriginValue());
+  }
+  return true;
 }
 
 bool js::ReportExceptionClosure::operator()(JSContext* cx) {
@@ -207,6 +216,11 @@ static bool FindChromiumCompileError(FrontendContext* fc,
     return false;
   }
   *message = std::move(error.message);
+  if (error.sourceURL) {
+    err->chromiumName = std::move(error.sourceURL);
+  } else if (!metadata.isUnnamed && metadata.filename.c_str()) {
+    err->chromiumName = DuplicateString(metadata.filename.c_str());
+  }
 
   uint32_t line = metadata.programLine;
   uint32_t column = metadata.programColumn;
@@ -239,6 +253,7 @@ static void ReportCompileErrorImpl(FrontendContext* fc,
   err.lineno = metadata.lineNumber;
   err.column = metadata.columnNumber;
   err.isMuted = metadata.isMuted;
+  err.isChromium = metadata.isChromium;
 
   if (UniqueTwoByteChars lineOfContext = std::move(metadata.lineOfContext)) {
     err.initOwnedLinebuf(lineOfContext.release(), metadata.lineLength,
@@ -267,6 +282,12 @@ static void ReportCompileErrorImpl(FrontendContext* fc,
   if (!js::ExpandErrorArgumentsVA(fc, callback, nullptr, errorNumber,
                                   argumentsType, &err, *args)) {
     return;
+  }
+
+  // Not an error of a text without a name, such as an argument of RegExp().
+  err.isChromium = metadata.isChromium && metadata.filename.c_str();
+  if (err.isChromium && !metadata.isUnnamed) {
+    err.chromiumName = DuplicateString(metadata.filename.c_str());
   }
 
   fc->reportError(std::move(err));

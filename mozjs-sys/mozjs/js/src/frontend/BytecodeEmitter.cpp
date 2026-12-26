@@ -383,6 +383,7 @@ static ChromiumPositions::Role RoleOfOperation(JSOp op) {
       return Role::Coerce;
     case JSOp::Yield:
     case JSOp::Await:
+    case JSOp::AsyncAwait:
       return Role::Suspend;
     case JSOp::CheckClassHeritage:
       return Role::Define;

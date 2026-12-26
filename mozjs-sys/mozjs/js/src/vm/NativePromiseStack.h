@@ -9,16 +9,6 @@
 #include "vm/NativeObject.h"
 
 namespace js {
-// Suspension only needs the real invocation receiver. Function/source/location
-// already remain available from the generator's actual callee and script.
-// Keep this private record small, rather than allocating a full stack capture
-// and copying source-name strings for every async invocation.
-class NativePromiseInvocationData : public NativeObject {
- public:
-  static const JSClass class_;
-  enum Slots { Receiver, SlotCount };
-};
-
 // Actual suspended generator or actual element-factory/capability state.
 // This is not a public CallSite object or a reconstructed stack-name string.
 struct NativePromiseStackSnapshot {
@@ -42,6 +32,8 @@ bool CaptureNativePromiseStackSnapshots(JSContext* cx,
     JS::MutableHandle<NativePromiseStackSnapshots> snapshots, uint32_t limit);
 // Preserve actual invocation state before an unused this-binding is discarded
 // by suspension. The same common generator factory serves all compiler tiers.
+// Only the receiver is needed: function, source and location remain available from
+// the generator's actual callee and script.
 bool RecordNativePromiseGeneratorInvocation(JSContext* cx, JS::HandleObject generator);
 }  // namespace js
 #endif

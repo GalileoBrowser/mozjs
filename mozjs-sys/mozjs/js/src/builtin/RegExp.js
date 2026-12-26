@@ -46,13 +46,17 @@ function $RegExpFlagsGetter() {
     result += "u";
   }
 
+  // V8 reads this one first.
+  var isChromium = IsChromiumRealm();
+  var sticky = isChromium && R.sticky;
+
   // Steps 16-17.
   if (R.unicodeSets) {
     result += "v";
   }
 
   // Steps 18-19
-  if (R.sticky) {
+  if (isChromium ? sticky : R.sticky) {
     result += "y";
   }
 

@@ -12,6 +12,9 @@ function WeakSetConstructorInit(iterable) {
 
   // Step 6.b.
   if (!IsCallable(adder)) {
+    if (IsChromiumRealm()) {
+      ThrowChromiumPropertyNotFunction(adder, "add", set);
+    }
     ThrowTypeError(JSMSG_NOT_FUNCTION, typeof adder);
   }
 

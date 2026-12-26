@@ -41,6 +41,10 @@ class AbstractGeneratorObject : public NativeObject {
     ARGS_OBJ_SLOT,
     STACK_STORAGE_SLOT,
     RESUME_INDEX_SLOT,
+    // What |this| was when the generator was made, for the frames of stack
+    // traces. Only in realms with v8ErrorStackLimits, and undefined in others.
+    // JS_GENERIC_MAGIC stands for one that nothing has recorded.
+    RECEIVER_SLOT,
     RESERVED_SLOTS
   };
 
@@ -75,8 +79,15 @@ class AbstractGeneratorObject : public NativeObject {
   JSFunction& callee() const {
     return getFixedSlot(CALLEE_SLOT).toObject().as<JSFunction>();
   }
+  // The same if the generator is closed, or null if that isn't known any more.
+  JSFunction* maybeCallee() const;
   void setCallee(JSFunction& callee) {
     setFixedSlot(CALLEE_SLOT, ObjectValue(callee));
+  }
+
+  const Value& receiver() const { return getFixedSlot(RECEIVER_SLOT); }
+  void setReceiver(const Value& receiver) {
+    setFixedSlot(RECEIVER_SLOT, receiver);
   }
 
   JSObject& environmentChain() const {
@@ -200,22 +211,12 @@ class AbstractGeneratorObject : public NativeObject {
 
 class GeneratorObject : public AbstractGeneratorObject {
  public:
-  enum {
-    // What |this| was when the generator was made, for the frames of stack
-    // traces. Only in realms that present themselves as Chromium.
-    RECEIVER_SLOT = AbstractGeneratorObject::RESERVED_SLOTS,
-    RESERVED_SLOTS
-  };
+  enum { RESERVED_SLOTS = AbstractGeneratorObject::RESERVED_SLOTS };
 
   static const JSClass class_;
   static const JSClassOps classOps_;
 
   static GeneratorObject* create(JSContext* cx, HandleFunction fun);
-
-  const Value& receiver() const { return getFixedSlot(RECEIVER_SLOT); }
-  void setReceiver(const Value& receiver) {
-    setFixedSlot(RECEIVER_SLOT, receiver);
-  }
 };
 
 bool GeneratorThrowOrReturn(JSContext* cx, AbstractFramePtr frame,

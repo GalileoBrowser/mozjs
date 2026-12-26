@@ -8,6 +8,7 @@
 
 #include "vm/JSContext-inl.h"
 
+#include "mozilla/ScopeExit.h"
 #include "mozilla/CheckedInt.h"
 #include "mozilla/DebugOnly.h"
 #include "mozilla/MemoryReporting.h"
@@ -58,17 +59,20 @@
 #include "vm/BytecodeUtil.h"
 #include "vm/ChromiumCallSite.h"          // JSDVG_IGNORE_STACK
 #include "vm/ChromiumErrors.h"
+#include "vm/ChromiumStack.h"
 #include "vm/ErrorObject.h"
 #include "vm/ErrorReporting.h"
 #include "vm/FrameIter.h"
 #include "vm/JSFunction.h"
 #include "vm/JSObject.h"
+#include "vm/NativeStackFrameData.h"
 #include "vm/PlainObject.h"  // js::PlainObject
 #include "vm/Realm.h"
 #include "vm/StringType.h"  // StringToNewUTF8CharsZ
 #include "vm/ToSource.h"    // js::ValueToSource
 
 #include "vm/Compartment-inl.h"
+#include "vm/ErrorObject-inl.h"
 #include "vm/JSObject-inl.h"
 #include "vm/Stack-inl.h"
 #include "vm/SymbolType.h"  // SymbolDescriptiveString
@@ -333,6 +337,28 @@ static void MaybeReportOverRecursedForDifferentialTesting() {
 }
 
 void JSContext::onOverRecursed() {
+  if (chromiumStackCheck) {
+    ResetChromiumStack(this);
+  }
+
+  // The first error of a realm makes its constructor and what records the
+  // stack, which needs more than is left when the recursion was native. The
+  // quota doesn't cover the stack of the thread.
+  const bool needsStack = chromiumStackCheck != 0;
+  constexpr size_t ErrorStack = 256 * 1024;
+  if (needsStack) {
+    for (JS::NativeStackLimit& limit : nativeStackLimit) {
+      limit -= ErrorStack;
+    }
+  }
+  auto restoreLimits = mozilla::MakeScopeExit([&] {
+    if (needsStack) {
+      for (JS::NativeStackLimit& limit : nativeStackLimit) {
+        limit += ErrorStack;
+      }
+    }
+  });
+
   AutoSuppressAllocationMetadataBuilder suppressMetadata(this);
 
   // Try to construct an over-recursed error and then update the exception
@@ -627,6 +653,39 @@ void js::ReportIsNullOrUndefinedForPropertyAccess(JSContext* cx, HandleValue v,
   }
 }
 
+void js::ReportChromiumNullishElement(JSContext* cx, HandleValue object,
+                                      HandleValue key) {
+  MOZ_ASSERT(object.isNullOrUndefined());
+  jsbytecode* pc = nullptr;
+  JSScript* script = cx->currentScript(&pc);
+  if (script && pc &&
+      (JSOp(*pc) == JSOp::DelElem || JSOp(*pc) == JSOp::StrictDelElem)) {
+    JS_ReportErrorNumberASCII(cx, GetErrorMessage, nullptr,
+                              JSMSG_CHROMIUM_NULL_TO_OBJECT);
+    return;
+  }
+  // The key isn't converted, and only printed if that needs no conversion.
+  bool isCertain;
+  UniqueChars name = ChromiumReceiverDescription(cx, key, &isCertain);
+  if (!name) {
+    return;
+  }
+  const char* value = NullOrUndefinedToCharZ(object);
+  const bool isAssignment = CurrentOpIsPropertyAssignment(cx);
+  if (isCertain) {
+    JS_ReportErrorNumberUTF8(cx, GetErrorMessage, nullptr,
+                             isAssignment ? JSMSG_CHROMIUM_NULL_PROPERTY_SET
+                                          : JSMSG_CHROMIUM_NULL_PROPERTY,
+                             value, name.get());
+  } else if (isAssignment) {
+    ReportChromiumError(cx, JSEXN_TYPEERR, "Cannot set properties of %",
+                        {value});
+  } else {
+    JS_ReportErrorNumberASCII(cx, GetErrorMessage, nullptr,
+                              JSMSG_CHROMIUM_NULL_PROPERTIES, value);
+  }
+}
+
 void js::ReportIsNullOrUndefinedForPropertyAccess(JSContext* cx, HandleValue v,
                                                   int vIndex, HandleId key) {
   MOZ_ASSERT(v.isNullOrUndefined());
@@ -773,6 +832,17 @@ bool js::ReportValueError(JSContext* cx, const unsigned errorNumber,
       UniqueChars valueBytes = EncodeErrorArgument(cx, valueString);
       if (!valueBytes) {
         return false;
+      }
+      if (UsesChromiumErrors(cx)) {
+        // The next class that has a constructor of its own.
+        FrameIter iter(cx);
+        while (!iter.done() &&
+               NativeStackFrameData::isSkippedConstructor(cx, iter)) {
+          ++iter;
+        }
+        if (!iter.done() && iter.hasScript() && iter.script()->function()) {
+          script = iter.script();
+        }
       }
       Rooted<JSAtom*> name(cx,
                            script->function()->fullExplicitOrInferredName());
@@ -1490,13 +1560,61 @@ void JSContext::setPendingException(HandleValue v, Handle<SavedFrame*> stack) {
   this->unwrappedExceptionStack() = stack;
 }
 
+// Whether |value| is no error that the running script has made.
+static bool IsThrownByOtherScript(JSContext* cx, const Value& value) {
+  if (!value.isObject() || !value.toObject().is<ErrorObject>()) {
+    return true;
+  }
+  NonBuiltinFrameIter iter(cx);
+  return !iter.done() && iter.hasScript() &&
+         iter.script()->scriptSource()->id() !=
+             value.toObject().as<ErrorObject>().sourceId();
+}
+
+void JSContext::keepChromiumThrowSite(HandleValue exception,
+                                      Handle<SavedFrame*> stack) {
+  if (!chromiumCaughtException_.initialized()) {
+    chromiumCaughtException_.init(this);
+    chromiumCaughtStack_.init(this);
+  }
+  chromiumCaughtException_.get() = exception;
+  chromiumCaughtStack_.get() = stack;
+}
+
 void JSContext::setPendingException(HandleValue value,
                                     ShouldCaptureStack captureStack) {
   Rooted<SavedFrame*> nstack(this);
+  if (chromiumCaughtException_.initialized() &&
+      !chromiumCaughtException_.get().isMagic()) {
+    // This is what a builtin throws next, if it wasn't meant to swallow it.
+    const bool isSame = chromiumCaughtException_.get() == value.get();
+    if (isSame) {
+      nstack = chromiumCaughtStack_.get();
+    }
+    chromiumCaughtException_.get() = MagicValue(JS_GENERIC_MAGIC);
+    chromiumCaughtStack_.get() = nullptr;
+    if (isSame && captureStack != ShouldCaptureStack::Always) {
+      setPendingException(value, nstack);
+      return;
+    }
+    nstack = nullptr;
+  }
   if (captureStack == ShouldCaptureStack::Always ||
       realm()->shouldCaptureStackForThrow()) {
     RootedObject stack(this);
     if (!CaptureStack(this, &stack, js::MAX_REPORTED_STACK_DEPTH)) {
+      clearPendingException();
+    }
+    if (stack) {
+      nstack = &stack->as<SavedFrame>();
+    }
+  } else if (realm()->creationOptions().chromiumProfile() &&
+             IsThrownByOtherScript(this, value)) {
+    // Chrome tells a page where any exception was thrown that nobody catches.
+    RootedObject stack(this);
+    if (!JS::CaptureCurrentStack(
+            this, &stack,
+            JS::StackCapture(JS::FirstSubsumedFrame(this, true)))) {
       clearPendingException();
     }
     if (stack) {
@@ -1663,9 +1781,20 @@ void JSContext::resetJitStackLimit() {
 #endif
   MOZ_ASSERT(limit != JS::NativeStackLimitMin);
 
+  jitStackLimitNoInterrupt = limit;
+#ifndef JS_SIMULATOR
+  if (chromiumStackCheck) {
+    limit = std::max<JS::NativeStackLimit>(
+        limit, uintptr_t(nativeStackBase()) - chromiumStackCheck);
+  }
+#endif
+
   // Note: this can race with requestInterrupt so don't read back jitStackLimit.
   jitStackLimit = limit;
-  jitStackLimitNoInterrupt = limit;
+  if (chromiumStackCheck && hasAnyPendingInterrupt()) {
+    // This isn't only called when interrupts have been handled.
+    jitStackLimit = JS::NativeStackLimitMin;
+  }
 }
 
 void JSContext::initJitStackLimit() {

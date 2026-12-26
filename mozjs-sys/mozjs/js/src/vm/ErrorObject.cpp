@@ -65,6 +65,9 @@
 #include "vm/Realm-inl.h"
 #include "vm/SavedStacks-inl.h"
 #include "vm/Shape-inl.h"
+#include "proxy/ScriptedProxyHandler.h"
+#include "vm/ChromiumErrors.h"
+#include "vm/ChromiumReport.h"
 
 using namespace js;
 
@@ -333,7 +336,16 @@ static ErrorObject* CreateErrorObject(JSContext* cx, const CallArgs& args,
 
   mozilla::Maybe<uint32_t> limit = GetStackTraceLimit(cx);
   RootedObject stack(cx);
-  if (!CaptureStack(cx, &stack, limit.valueOr(0), args.base())) {
+  // V8 leaves out the constructors that called this one, up to the one that was
+  // asked for the error.
+  RootedObject constructor(cx);
+  if (UsesChromiumErrors(cx) && args.isConstructing() &&
+      args.newTarget().isObject() &&
+      args.newTarget().toObject().is<JSFunction>() &&
+      &args.newTarget().toObject() != &args.callee()) {
+    constructor = &args.newTarget().toObject();
+  }
+  if (!CaptureStack(cx, &stack, limit.valueOr(0), args.base(), constructor)) {
     return nullptr;
   }
 
@@ -1145,6 +1157,9 @@ static bool exn_captureStackTrace(JSContext* cx, unsigned argc, Value* vp) {
   if (!obj) {
     return false;
   }
+  if (IsScriptedProxy(obj) && UsesChromiumErrors(cx)) {
+    return ReportChromiumError(cx, JSEXN_TYPEERR, "invalid_argument");
+  }
 
   Rooted<JSObject*> caller(cx, nullptr);
   if (args.length() > 1 && args[1].isObject() &&
@@ -1344,14 +1359,15 @@ struct SuppressErrorsGuard {
 };
 
 bool js::CaptureStack(JSContext* cx, MutableHandleObject stack, uint32_t limit,
-                      const JS::Value* skipNativeInvocation) {
+                      const JS::Value* skipNativeInvocation,
+                      HandleObject startAt) {
   if (limit == 0) {
     stack.set(nullptr);
     return true;
   }
   AutoNativeBuiltinStackCapture capture(cx, skipNativeInvocation);
   return CaptureCurrentStack(
-      cx, stack, JS::StackCapture(JS::MaxFrames(limit)));
+      cx, stack, JS::StackCapture(JS::MaxFrames(limit)), startAt);
 }
 
 JSString* js::ComputeStackString(JSContext* cx) {
@@ -1461,6 +1477,12 @@ bool js::ErrorToException(JSContext* cx, JSErrorReport* reportp,
     return false;
   }
 
+  RootedString fullMessage(cx, messageStr);
+  if (UsesChromiumErrors(cx) && errorNumber != JSMSG_OVER_RECURSED &&
+      !SplitChromiumErrorMessage(cx, messageStr, &messageStr, &fullMessage)) {
+    return false;
+  }
+
   Rooted<JSString*> fileName(cx);
   if (const char* filename = reportp->filename.c_str()) {
     fileName =
@@ -1503,6 +1525,10 @@ bool js::ErrorToException(JSContext* cx, JSErrorReport* reportp,
       !DefineDataProperty(cx, errObject, cx->names().stack,
                           JS::UndefinedHandleValue)) {
     return false;
+  }
+
+  if (fullMessage != messageStr) {
+    errObject->setMessageText(fullMessage);
   }
 
   // Throw it.

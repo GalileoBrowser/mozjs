@@ -36,6 +36,7 @@
 #include "threading/ProtectedData.h"
 #include "util/StructuredSpewer.h"
 #include "vm/Activation.h"  // js::Activation
+#include "vm/ChromiumReport.h"
 #include "vm/MallocProvider.h"
 #include "vm/Runtime.h"
 #include "wasm/WasmContext.h"
@@ -511,6 +512,8 @@ struct JS_PUBLIC_API JSContext : public JS::RootingContext,
   const JS::Value* nativeStackCaptureSkipInvocation = nullptr;
   // Whether stack traces leave out the youngest frame.
   bool nativeStackCaptureSkipsFrame = false;
+  // The name of a builtin of V8 that isn't a function here but has a frame.
+  const char* nativeStackCaptureBuiltin = nullptr;
   // Non-owning links to real, GC-rooted Promise execution scopes. Scopes
   // restore these pointers before their rooted fields leave the stack.
   const JS::RootedObject* nativePromiseTaskPromise = nullptr;
@@ -680,6 +683,10 @@ struct JS_PUBLIC_API JSContext : public JS::RootingContext,
       unwrappedException_; /* most-recently-thrown exception */
   js::ContextData<JS::PersistentRooted<js::SavedFrame*>>
       unwrappedExceptionStack_; /* stack when the exception was thrown */
+
+  // What code of a builtin has caught, which it can throw again.
+  JS::PersistentRooted<JS::Value> chromiumCaughtException_;
+  JS::PersistentRooted<js::SavedFrame*> chromiumCaughtStack_;
 
   JS::Value& unwrappedException() {
     if (!unwrappedException_.ref().initialized()) {
@@ -862,6 +869,11 @@ struct JS_PUBLIC_API JSContext : public JS::RootingContext,
   void setPendingException(JS::HandleValue v,
                            js::ShouldCaptureStack captureStack);
 
+  // Keep where |exception| was thrown for the case that a builtin, which has
+  // caught it, throws it again.
+  void keepChromiumThrowSite(JS::HandleValue exception,
+                             JS::Handle<js::SavedFrame*> stack);
+
   void clearPendingException() {
     status = JS::ExceptionStatus::None;
     unwrappedException().setUndefined();
@@ -991,6 +1003,17 @@ struct JS_PUBLIC_API JSContext : public JS::RootingContext,
   js::FutexThread fx;
 
   mozilla::Atomic<JS::NativeStackLimit, mozilla::Relaxed> jitStackLimit;
+
+  // How much of the stack is used when js::CheckChromiumStack() has something
+  // to do, or zero.
+  size_t chromiumStackCheck = 0;
+  // The size of the stack in V8, which the embedding can change.
+  size_t chromiumStackSize = 984 * 1024;
+  // See js::AutoChromiumNativeUse.
+  size_t chromiumNativeUse = 0;
+
+  // See js::AddChromiumErrorContext.
+  js::ChromiumErrorContextCallback chromiumErrorContext = nullptr;
 
   // Like jitStackLimit, but not reset to trigger interrupts.
   js::ContextData<JS::NativeStackLimit> jitStackLimitNoInterrupt;
@@ -1199,13 +1222,23 @@ class MOZ_RAII AutoIntlServiceName {
  * V8's rendering of a value in the diagnostics of the Chromium-compatible
  * realm policy: primitives as their string, functions as their source, and
  * other objects as "#<Constructor>" or "[object Tag]". Uses no accessor, proxy
- * trap or user toString. Returns null on OOM.
+ * trap or user toString. Returns null on OOM. If |isCertain| isn't null it is
+ * set to whether V8 can tell, which it can't for objects with a toString()
+ * method of their own.
  */
 extern JS::UniqueChars ChromiumReceiverDescription(JSContext* cx,
-                                                   HandleValue value);
+                                                   HandleValue value,
+                                                   bool* isCertain = nullptr);
 
 /* Whether the currently executing bytecode is a property assignment. */
 extern bool CurrentOpIsPropertyAssignment(JSContext* cx);
+
+/*
+ * Report |object[key]|, where |object| is null or undefined and |key| is an
+ * object, in a realm that presents itself as Chromium.
+ */
+extern void ReportChromiumNullishElement(JSContext* cx, HandleValue object,
+                                         HandleValue key);
 
 /*
  * Report an attempt to access the property of a null or undefined value (v).

@@ -79,6 +79,10 @@ class MOZ_STACK_CLASS NameOpEmitter {
 
   bool emittedBindOp_ = false;
 
+  // Whether the variable is looked up again to assign to it, once the value is
+  // there. V8 does that for names that only a running program can resolve.
+  bool bindsLate_ = false;
+
   TaggedParserAtomIndex name_;
 
   GCThingIndex atomIndex_;

@@ -327,8 +327,15 @@ MOZ_ALWAYS_INLINE WasmArrayObject* WasmArrayObject::createArray(
              typeDefData->typeDef->arrayType().elementType().size());
   mozilla::CheckedUint32 arrayDataBytes = calcArrayDataBytesChecked(
       typeDefData->cached.array.elemSize, numElements);
+  // V8's objects have less than 2^30 bytes, with a header of 12.
   if (!arrayDataBytes.isValid() ||
-      arrayDataBytes.value() > uint32_t(wasm::MaxArrayPayloadBytes)) {
+      arrayDataBytes.value() > uint32_t(wasm::MaxArrayPayloadBytes) ||
+      (arrayDataBytes.value() > (1u << 30) - 13 &&
+       cx->realm()->creationOptions().chromiumProfile())) {
+    if (cx->realm()->creationOptions().chromiumProfile()) {
+      wasm::ReportTrapError(cx, JSMSG_WASM_ARRAY_IMP_LIMIT);
+      return nullptr;
+    }
     js::ReportOversizedAllocation(cx, JSMSG_WASM_ARRAY_IMP_LIMIT);
     wasm::MarkPendingExceptionAsTrap(cx);
     return nullptr;

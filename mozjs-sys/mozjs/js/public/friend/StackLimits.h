@@ -30,6 +30,17 @@ struct JS_PUBLIC_API JSContext;
 #  endif
 #endif
 
+namespace JS {
+
+/**
+ * Realms that present themselves as Chromium end the recursion of scripts where
+ * V8 does. This is the size of V8's stack, 984 KiB if this isn't called; its
+ * workers have another.
+ */
+extern JS_PUBLIC_API void SetChromiumStackSize(JSContext* cx, size_t size);
+
+}  // namespace JS
+
 namespace js {
 
 class FrontendContext;

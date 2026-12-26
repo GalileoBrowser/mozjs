@@ -25,6 +25,7 @@
 #include "wasm/WasmProcess.h"   // js::wasm::LookupCode
 
 #include "vm/Realm-inl.h"  // js::~AutoRealm
+#include "vm/ChromiumStack.h"
 
 class JS_PUBLIC_API JSTracer;
 
@@ -42,6 +43,10 @@ js::jit::JitActivation::JitActivation(JSContext* cx)
 }
 
 js::jit::JitActivation::~JitActivation() {
+  if (cx_->chromiumStackCheck && !prevJitActivation_) {
+    ResetChromiumStack(cx_);
+  }
+
   if (isProfiling()) {
     unregisterProfiling();
   }

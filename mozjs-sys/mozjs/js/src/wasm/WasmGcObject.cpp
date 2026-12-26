@@ -28,6 +28,7 @@
 #include "gc/GCContext-inl.h"  // GCContext::removeCellMemory
 #include "gc/ObjectKind-inl.h"
 #include "vm/JSContext-inl.h"
+#include "vm/ChromiumErrors.h"
 
 using namespace js;
 using namespace wasm;
@@ -78,6 +79,10 @@ bool WasmGcObject::obj_defineProperty(JSContext* cx, HandleObject obj,
                                       HandleId id,
                                       Handle<PropertyDescriptor> desc,
                                       ObjectOpResult& result) {
+  if (UsesChromiumErrors(cx)) {
+    return ReportChromiumError(cx, JSEXN_TYPEERR,
+                               "WebAssembly objects are opaque", {});
+  }
   result.failReadOnly();
   return true;
 }
@@ -98,6 +103,14 @@ bool WasmGcObject::obj_getProperty(JSContext* cx, HandleObject obj,
 bool WasmGcObject::obj_setProperty(JSContext* cx, HandleObject obj, HandleId id,
                                    HandleValue v, HandleValue receiver,
                                    ObjectOpResult& result) {
+  if (UsesChromiumErrors(cx) &&
+      !(receiver.isObject() && &receiver.toObject() == obj)) {
+    return SetPropertyByDefining(cx, id, v, receiver, result);
+  }
+  if (UsesChromiumErrors(cx)) {
+    return ReportChromiumError(cx, JSEXN_TYPEERR,
+                               "WebAssembly objects are opaque", {});
+  }
   JS_ReportErrorNumberASCII(cx, GetErrorMessage, nullptr,
                             JSMSG_WASM_MODIFIED_GC_OBJECT);
   return false;
@@ -112,6 +125,10 @@ bool WasmGcObject::obj_getOwnPropertyDescriptor(
 
 bool WasmGcObject::obj_deleteProperty(JSContext* cx, HandleObject obj,
                                       HandleId id, ObjectOpResult& result) {
+  if (UsesChromiumErrors(cx)) {
+    return ReportChromiumError(cx, JSEXN_TYPEERR,
+                               "WebAssembly objects are opaque", {});
+  }
   JS_ReportErrorNumberASCII(cx, GetErrorMessage, nullptr,
                             JSMSG_WASM_MODIFIED_GC_OBJECT);
   return false;

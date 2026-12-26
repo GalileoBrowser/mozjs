@@ -6,6 +6,7 @@
 #include "jsapi.h"
 #include "builtin/Number.h"
 #include "builtin/Array.h"
+#include "builtin/MapObject.h"
 #include "js/CallArgs.h"
 #include "js/experimental/JitInfo.h"
 #include "js/Conversions.h"
@@ -24,6 +25,7 @@
 #include "vm/JSScript.h"
 #include "vm/NativeObject.h"
 #include "vm/Compartment.h"
+#include "vm/GeneratorObject.h"
 #include "vm/Iteration.h"
 #include "vm/JSAtomUtils.h"
 #include "vm/NativeStackFrameData.h"
@@ -40,6 +42,9 @@
 #include "vm/JSScript-inl.h"
 #include "vm/ObjectOperations-inl.h"
 #include "jit/InlinableNatives.h"
+#include "wasm/WasmChromium.h"
+#include "wasm/WasmInstance.h"
+#include "wasm/WasmJS.h"
 using namespace js;
 
 namespace {
@@ -127,9 +132,21 @@ const char* ChromiumBuiltinName(const JSFunction& function) {
       return "String.indexOf";
     case jit::InlinableNative::StringToLowerCase:
       return "String.toLowerCase";
+    case jit::InlinableNative::StringToLocaleLowerCase:
+      return "String.toLocaleLowerCase";
     default:
       return nullptr;
   }
+}
+
+// V8's names of what made the objects that this engine has classes for, where
+// they are different.
+const char* ChromiumClassName(JSObject* object) {
+  if (object->is<MapIteratorObject>()) return "MapIterator";
+  if (object->is<SetIteratorObject>()) return "SetIterator";
+  if (object->is<StringIteratorObject>()) return "StringIterator";
+  if (object->is<RegExpStringIteratorObject>()) return "RegExpStringIterator";
+  return nullptr;
 }
 
 // V8's JSFunction::GetDebugName(). The |name| property counts if it is not the
@@ -144,6 +161,10 @@ bool ChromiumFunctionName(JSContext* cx, HandleFunction function,
   Rooted<JSAtom*> atom(cx);
   if (!function->getDisplayAtom(cx, &atom)) {
     return false;
+  }
+  if (function->isSelfHostedOrIntrinsic() && function->hasGuessedAtom()) {
+    // A closure of this engine's own code.
+    return true;
   }
   if (function->hasResolvedName()) {
     RootedValue name(cx);
@@ -166,10 +187,16 @@ bool ChromiumFunctionName(JSContext* cx, HandleFunction function,
                     HasNativeDynamicFunctionName(function);
       }
     } else {
-      // Deleted: that of Function.prototype is the empty string.
-      RootedObject proto(cx, function->staticPrototype());
-      if (proto && !GetPropertyPure(cx, proto, NameToId(cx->names().name),
-                                    name.address())) {
+      // Deleted: that of Function.prototype is the empty string. V8 doesn't see
+      // that of another function, unless it was changed.
+      JSObject* proto = function->staticPrototype();
+      while (proto && proto->is<JSFunction>() &&
+             proto != cx->global()->maybeGetPrototype(JSProto_Function)) {
+        proto = proto->staticPrototype();
+      }
+      isChanged = proto && proto == function->staticPrototype();
+      if (isChanged && !GetPropertyPure(cx, proto, NameToId(cx->names().name),
+                                        name.address())) {
         name.setUndefined();
       }
     }
@@ -272,6 +299,28 @@ bool ChromiumConstructorName(JSContext* cx, HandleObject object,
     out.setString(cx->names().Iterator);
     return true;
   }
+  const char* className = ChromiumClassName(object);
+  if (!className && object->is<AbstractGeneratorObject>()) {
+    // The function that it is the generator of.
+    JSFunction* callee = object->as<AbstractGeneratorObject>().maybeCallee();
+    if (callee) {
+      RootedFunction function(cx, callee);
+      if (!ChromiumFunctionName(cx, function, out)) {
+        return false;
+      }
+      if (out.isString()) {
+        return true;
+      }
+    }
+  }
+  if (className) {
+    JSString* name = JS_NewStringCopyZ(cx, className);
+    if (!name) {
+      return false;
+    }
+    out.setString(name);
+    return true;
+  }
 
   auto constructorOf = [&](HandleObject holder, MutableHandleValue name) {
     RootedValue constructor(cx);
@@ -355,7 +404,13 @@ bool ChromiumConstructorName(JSContext* cx, HandleObject object,
     }
     current = current->staticPrototype();
   }
-  JSString* name = JS_NewStringCopyZ(cx, object->getClass()->name);
+  // V8 has no classes for prototypes, nor for what a class made that extends
+  // Iterator.
+  const char* fallback = object->getClass()->name;
+  JSString* name = JS_NewStringCopyZ(
+      cx, std::strchr(fallback, '.') || std::strcmp(fallback, "Iterator") == 0
+              ? "Object"
+              : fallback);
   if (!name) {
     return false;
   }
@@ -805,6 +860,95 @@ bool ReadCallSiteSource(JSContext* cx, HandleObject sourceObject,
                                            functionStart, out);
 }
 
+// The frames of WebAssembly functions have fields of their own.
+bool ReadWasmFrame(JSContext* cx, Handle<SavedFrame*> frame,
+                   HandleObject instanceObject, Method field,
+                   MutableHandleValue out, JSStringBuilder* stack) {
+  const wasm::Instance& instance =
+      instanceObject->as<WasmInstanceObject>().instance();
+  const uint32_t index = frame->wasmFuncIndex();
+  const uint32_t offset = frame->wasmBytecodeOffset();
+  RootedString moduleName(cx), functionName(cx);
+  out.setNull();
+  switch (field) {
+    case Method::This:
+      out.setObject(*instanceObject);
+      return cx->compartment()->wrap(cx, out);
+    case Method::Function:
+      out.setNumber(index);
+      return true;
+    case Method::FunctionName:
+      if (!wasm::ChromiumNames(cx, instance.code(), index, &moduleName,
+                               &functionName)) {
+        return false;
+      }
+      if (functionName) out.setString(functionName);
+      return true;
+    case Method::FileName:
+    case Method::ScriptName:
+      out.setString(frame->getSource());
+      return true;
+    case Method::Line:
+    case Method::EnclosingLine:
+      out.setInt32(1);
+      return true;
+    case Method::Column:
+      out.setNumber(offset + 1);
+      return true;
+    case Method::Position:
+      out.setNumber(offset);
+      return true;
+    case Method::EnclosingColumn:
+      out.setNumber(instance.codeTailMeta().funcDefRange(index).start);
+      return true;
+    case Method::ScriptHash:
+      out.setString(cx->emptyString());
+      return true;
+    case Method::EvalOrigin:
+      out.setUndefined();
+      return true;
+    case Method::TypeName:
+    case Method::MethodName:
+    case Method::PromiseIndex:
+      return true;
+    case Method::Toplevel:
+    case Method::Eval:
+    case Method::Native:
+    case Method::Constructor:
+    case Method::Async:
+    case Method::PromiseAll:
+      out.setBoolean(false);
+      return true;
+    case Method::String:
+      break;
+  }
+
+  if (!wasm::ChromiumNames(cx, instance.code(), index, &moduleName,
+                           &functionName)) {
+    return false;
+  }
+  JSStringBuilder local(cx);
+  JSStringBuilder& builder = stack ? *stack : local;
+  const bool hasName = moduleName || functionName;
+  char position[64];
+  SprintfLiteral(position, ":wasm-function[%u]:0x%x%s", index, offset,
+                 hasName ? ")" : "");
+  if ((moduleName && !builder.append(moduleName)) ||
+      (moduleName && functionName && !builder.append('.')) ||
+      (functionName && !builder.append(functionName)) ||
+      (hasName && !builder.append(" (")) ||
+      !builder.append(frame->getSource()) ||
+      !builder.append(position, strlen(position))) {
+    return false;
+  }
+  if (!stack) {
+    JSString* text = builder.finishString();
+    if (!text) return false;
+    out.setString(text);
+  }
+  return true;
+}
+
 // A formatted frame uses the same checked, rooted data as the individual
 // CallSite accessors. A later getter may run in another realm or see a
 // renamed function, so keep the data local to each read.
@@ -844,6 +988,12 @@ bool ReadFrame(JSContext* cx, HandleObject wrappedFrame, bool hide, Method metho
       promiseIndex = data.getReservedSlot(NativeStackFrameData::PromiseIndex);
     } else if (flags & NativeStackFrameData::PublicBuiltin) {
       generatorName = data.getReservedSlot(NativeStackFrameData::BuiltinMetadata);
+    }
+  }
+  if ((flags & NativeStackFrameData::Wasm) && receiver.isObject()) {
+    RootedObject instance(cx, CheckedUnwrapStatic(&receiver.toObject()));
+    if (instance && instance->is<WasmInstanceObject>()) {
+      return ReadWasmFrame(cx, frame, instance, method, out, stack);
     }
   }
   if (!cx->compartment()->wrap(cx, &function) || !cx->compartment()->wrap(cx, &source) ||
@@ -1211,6 +1361,48 @@ bool js::BuildNativeCallSites(JSContext* cx, HandleObject stack, MutableHandleOb
   if (!VisitNativeFrames(cx, stack, addSite)) return false;
   out.set(NewDenseCopiedArray(cx, values.length(), values.begin()));
   return bool(out);
+}
+
+bool js::NativeScriptFrame::isSameScript(const NativeScriptFrame& other) const {
+  // WebAssembly modules have no source.
+  return sourceId == other.sourceId &&
+         (sourceId || EqualStrings(&url->asLinear(), &other.url->asLinear()));
+}
+
+bool js::ReadNativeScriptFrame(JSContext* cx, HandleObject stack,
+                               NativeScriptFrame* result) {
+  auto visit = [&](HandleObject frame, bool hide) {
+    if (result->found) {
+      return true;
+    }
+    RootedObject object(cx, CheckedUnwrapStatic(frame));
+    RootedObject record(cx, object->as<SavedFrame>().getNativeStackFrameData());
+    if (record && (record = CheckedUnwrapStatic(record))) {
+      auto& data = record->as<NativeStackFrameData>();
+      if (data.hasFlag(NativeStackFrameData::PublicBuiltin) ||
+          data.hasFlag(NativeStackFrameData::SelfHosted) ||
+          data.hasFlag(NativeStackFrameData::StackTransparent) ||
+          data.hasFlag(NativeStackFrameData::Async)) {
+        return true;
+      }
+    }
+    RootedValue url(cx), line(cx), column(cx);
+    if (!ReadFrame(cx, frame, true, Method::ScriptName, &url) ||
+        !ReadFrame(cx, frame, true, Method::Line, &line) ||
+        !ReadFrame(cx, frame, true, Method::Column, &column)) {
+      return false;
+    }
+    result->url = url.isString() ? url.toString() : cx->emptyString();
+    if (!result->url->ensureLinear(cx)) {
+      return false;
+    }
+    result->sourceId = object->as<SavedFrame>().getSourceId();
+    result->line = line.isNumber() ? line.toNumber() : 0;
+    result->column = column.isNumber() ? column.toNumber() : 0;
+    result->found = true;
+    return true;
+  };
+  return VisitNativeFrames(cx, stack, visit);
 }
 
 bool js::FormatNativeErrorStack(JSContext* cx, HandleObject stack,

@@ -18,6 +18,7 @@
 
 #include "mozilla/CheckedInt.h"
 #include "mozilla/DebugOnly.h"
+#include "mozilla/Sprintf.h"
 
 #include <algorithm>
 #include <utility>
@@ -41,6 +42,7 @@
 #include "vm/ArrayBufferObject.h"
 #include "vm/BigIntType.h"
 #include "vm/BoundFunctionObject.h"
+#include "vm/ChromiumErrors.h"
 #include "vm/Compartment.h"
 #include "vm/ErrorObject.h"
 #include "vm/Interpreter.h"
@@ -50,6 +52,7 @@
 #include "vm/JSObject.h"
 #include "vm/PlainObject.h"  // js::PlainObject
 #include "wasm/WasmBuiltins.h"
+#include "wasm/WasmChromium.h"
 #include "wasm/WasmCode.h"
 #include "wasm/WasmDebug.h"
 #include "wasm/WasmDebugFrame.h"
@@ -164,6 +167,17 @@ TagInstanceData& Instance::tagInstanceData(uint32_t tagIndex) const {
   return instanceData[tagIndex];
 }
 
+static void ReportUnexposableType(JSContext* cx) {
+  if (UsesChromiumErrors(cx)) {
+    (void)ReportChromiumError(
+        cx, JSEXN_TYPEERR,
+        "type incompatibility when transforming from/to JS", {});
+    return;
+  }
+  JS_ReportErrorNumberUTF8(cx, GetErrorMessage, nullptr,
+                           JSMSG_WASM_BAD_VAL_TYPE);
+}
+
 static bool UnpackResults(JSContext* cx, const ValTypeVector& resultTypes,
                           const Maybe<char*> stackResultsArea, uint64_t* argv,
                           MutableHandleValue rval) {
@@ -183,6 +197,10 @@ static bool UnpackResults(JSContext* cx, const ValTypeVector& resultTypes,
     return false;
   }
 
+  if (resultTypes.length() != array->length() && UsesChromiumErrors(cx)) {
+    return ReportChromiumError(cx, JSEXN_TYPEERR, "multi-return length mismatch",
+                               {});
+  }
   if (resultTypes.length() != array->length()) {
     UniqueChars expected(JS_smprintf("%zu", resultTypes.length()));
     UniqueChars got(JS_smprintf("%u", array->length()));
@@ -260,8 +278,7 @@ bool Instance::callImport(JSContext* cx, uint32_t funcImportIndex,
   const FuncType& funcType = codeMeta().getFuncType(funcImportIndex);
 
   if (funcType.hasUnexposableArgOrRet()) {
-    JS_ReportErrorNumberUTF8(cx, GetErrorMessage, nullptr,
-                             JSMSG_WASM_BAD_VAL_TYPE);
+    ReportUnexposableType(cx);
     return false;
   }
 
@@ -433,7 +450,8 @@ static int32_t PerformWait(Instance* instance, uint32_t memoryIndex,
     return -1;
   }
 
-  if (!instance->memory(memoryIndex)->isShared()) {
+  if (!instance->memory(memoryIndex)->isShared() ||
+      (UsesChromiumErrors(cx) && !cx->fx.canWait())) {
     ReportTrapError(cx, JSMSG_WASM_NONSHARED_WAIT);
     return -1;
   }
@@ -979,6 +997,11 @@ bool Instance::initSegments(JSContext* cx,
                             : offsetVal.get().i64();
 
       uint64_t tableLength = table->length();
+      if ((offset > tableLength || tableLength - offset < seg.numElements()) &&
+          UsesChromiumErrors(cx)) {
+        return ReportChromiumApiError(cx, "table index is out of bounds",
+                                      JSEXN_WASMRUNTIMEERROR);
+      }
       if (offset > tableLength || tableLength - offset < seg.numElements()) {
         JS_ReportErrorNumberUTF8(cx, GetErrorMessage, nullptr,
                                  JSMSG_WASM_OUT_OF_BOUNDS);
@@ -991,7 +1014,9 @@ bool Instance::initSegments(JSContext* cx,
     }
   }
 
+  size_t segmentIndex = 0;
   for (const DataSegment* seg : dataSegments) {
+    segmentIndex++;
     if (!seg->active()) {
       continue;
     }
@@ -1010,6 +1035,18 @@ bool Instance::initSegments(JSContext* cx,
                           : offsetVal.get().i64();
     uint32_t count = seg->bytes.length();
 
+    if ((offset > memoryLength || memoryLength - offset < count) &&
+        UsesChromiumErrors(cx)) {
+      UniqueChars text(JS_smprintf(
+          "data segment %zu is out of bounds (offset %" PRIu64
+          ", length %u, memory size %zu)",
+          segmentIndex - 1,
+          memoryObj->addressType() == AddressType::I32 ? uint64_t(uint32_t(offset))
+                                                       : offset,
+          count, memoryLength));
+      return text && ReportChromiumApiError(cx, text.get(),
+                                            JSEXN_WASMRUNTIMEERROR);
+    }
     if (offset > memoryLength || memoryLength - offset < count) {
       JS_ReportErrorNumberUTF8(cx, GetErrorMessage, nullptr,
                                JSMSG_WASM_OUT_OF_BOUNDS);
@@ -1190,7 +1227,10 @@ bool Instance::iterElemsAnyrefs(JSContext* cx, const ModuleElemSegment& seg,
   uint64_t srcOffsetLimit = uint64_t(srcOffset) + uint64_t(len);
 
   if (dstOffsetLimit > tableLen || srcOffsetLimit > segLen) {
-    ReportTrapError(cx, JSMSG_WASM_OUT_OF_BOUNDS);
+    ReportTrapError(cx, JSMSG_WASM_OUT_OF_BOUNDS,
+                    dstOffsetLimit > tableLen
+                        ? "table index is out of bounds"
+                        : "element segment out of bounds");
     return -1;
   }
 
@@ -1532,6 +1572,16 @@ template void* Instance::arrayNew<false>(Instance* instance,
                                          uint32_t typeDefIndex,
                                          gc::AllocSite* allocSite);
 
+// V8 checks the array before a data segment, but after an element segment.
+static const char* DataSegmentTrapText(WasmArrayObject* arrayObj,
+                                       uint32_t arrayIndex,
+                                       uint32_t numElements) {
+  return uint64_t(arrayIndex) + uint64_t(numElements) >
+                 uint64_t(arrayObj->numElements_)
+             ? "array element access out of bounds"
+             : "data segment out of bounds";
+}
+
 // Copies from a (possibly dropped) data segment into a wasm GC array. Performs
 // the necessary bounds checks, accounting for the array's element size. If this
 // function returns false, it has already reported a trap error. Null arrays
@@ -1547,7 +1597,8 @@ static bool ArrayCopyFromData(JSContext* cx, Handle<WasmArrayObject*> arrayObj,
   if (!numBytesToCopy.isValid()) {
     // If 2^32 or more bytes are to be copied, this is necessarily out of bounds
     // on the data segment.
-    ReportTrapError(cx, JSMSG_WASM_OUT_OF_BOUNDS);
+    ReportTrapError(cx, JSMSG_WASM_OUT_OF_BOUNDS,
+                    DataSegmentTrapText(arrayObj, arrayIndex, numElements));
     return false;
   }
 
@@ -1562,7 +1613,8 @@ static bool ArrayCopyFromData(JSContext* cx, Handle<WasmArrayObject*> arrayObj,
   if (!lastByteOffsetPlus1.isValid() || !numBytesAvailable.isValid() ||
       lastByteOffsetPlus1.value() > numBytesAvailable.value()) {
     // Because the last byte to copy doesn't exist inside `seg->bytes`.
-    ReportTrapError(cx, JSMSG_WASM_OUT_OF_BOUNDS);
+    ReportTrapError(cx, JSMSG_WASM_OUT_OF_BOUNDS,
+                    DataSegmentTrapText(arrayObj, arrayIndex, numElements));
     return false;
   }
 
@@ -1604,7 +1656,8 @@ static bool ArrayCopyFromElem(JSContext* cx, Handle<WasmArrayObject*> arrayObj,
   if (!lastIndexPlus1.isValid() || !numElemsAvailable.isValid() ||
       lastIndexPlus1.value() > numElemsAvailable.value()) {
     // Because the last element to copy doesn't exist inside the segment.
-    ReportTrapError(cx, JSMSG_WASM_OUT_OF_BOUNDS);
+    ReportTrapError(cx, JSMSG_WASM_OUT_OF_BOUNDS,
+                    "element segment out of bounds");
     return false;
   }
 
@@ -1976,6 +2029,30 @@ static bool ArrayCopyFromElem(JSContext* cx, Handle<WasmArrayObject*> arrayObj,
   return 0;
 }
 
+// A trap of the builtin |name|, which has a frame in V8.
+static void ReportStringTrap(JSContext* cx, unsigned errorNumber,
+                             const char* name, uint32_t codePoint = 0) {
+  if (!UsesChromiumErrors(cx)) {
+    ReportTrapError(cx, errorNumber);
+    return;
+  }
+  char text[64];
+  if (errorNumber == JSMSG_WASM_BAD_CODEPOINT) {
+    SprintfLiteral(text, "Invalid code point %u", codePoint);
+  } else if (errorNumber == JSMSG_WASM_BAD_CAST) {
+    SprintfLiteral(text, "illegal cast");
+  } else if (errorNumber == JSMSG_WASM_DEREF_NULL) {
+    SprintfLiteral(text, "dereferencing a null pointer");
+  } else {
+    SprintfLiteral(text, "%s",
+                   strstr(name, "Array") ? "array element access out of bounds"
+                                         : "string offset out of bounds");
+  }
+  cx->nativeStackCaptureBuiltin = name;
+  ReportTrapError(cx, errorNumber, text);
+  cx->nativeStackCaptureBuiltin = nullptr;
+}
+
 template <bool isMutable>
 static WasmArrayObject* UncheckedCastToArrayI16(HandleAnyRef ref) {
   JSObject& object = ref.toJSObject();
@@ -2001,7 +2078,7 @@ void* Instance::stringCast(Instance* instance, void* stringArg) {
   MOZ_ASSERT(SASigStringCast.failureMode == FailureMode::FailOnNullPtr);
   AnyRef string = AnyRef::fromCompiledCode(stringArg);
   if (string.isNull() || !string.isJSString()) {
-    ReportTrapError(instance->cx(), JSMSG_WASM_BAD_CAST);
+    ReportStringTrap(instance->cx(), JSMSG_WASM_BAD_CAST, "cast");
     return nullptr;
   }
   return string.forCompiledCode();
@@ -2016,13 +2093,16 @@ void* Instance::stringFromCharCodeArray(Instance* instance, void* arrayArg,
   JSContext* cx = instance->cx();
   RootedAnyRef arrayRef(cx, AnyRef::fromCompiledCode(arrayArg));
   if (arrayRef.isNull()) {
-    ReportTrapError(instance->cx(), JSMSG_WASM_BAD_CAST);
+    ReportStringTrap(cx,
+                     UsesChromiumErrors(cx) ? JSMSG_WASM_DEREF_NULL
+                                            : JSMSG_WASM_BAD_CAST,
+                     "fromCharCodeArray");
     return nullptr;
   }
   Rooted<WasmArrayObject*> array(cx, UncheckedCastToArrayI16<true>(arrayRef));
 
   if (arrayStart > arrayEnd || arrayEnd > array->numElements_) {
-    ReportTrapError(cx, JSMSG_WASM_OUT_OF_BOUNDS);
+    ReportStringTrap(cx, JSMSG_WASM_OUT_OF_BOUNDS, "fromCharCodeArray");
     return nullptr;
   }
   uint32_t arrayCount = arrayEnd - arrayStart;
@@ -2051,7 +2131,7 @@ int32_t Instance::stringIntoCharCodeArray(Instance* instance, void* stringArg,
   JSContext* cx = instance->cx();
   AnyRef stringRef = AnyRef::fromCompiledCode(stringArg);
   if (!stringRef.isJSString()) {
-    ReportTrapError(cx, JSMSG_WASM_BAD_CAST);
+    ReportStringTrap(cx, JSMSG_WASM_BAD_CAST, "intoCharCodeArray");
     return -1;
   }
   Rooted<JSString*> string(cx, stringRef.toJSString());
@@ -2059,7 +2139,7 @@ int32_t Instance::stringIntoCharCodeArray(Instance* instance, void* stringArg,
 
   RootedAnyRef arrayRef(cx, AnyRef::fromCompiledCode(arrayArg));
   if (arrayRef.isNull()) {
-    ReportTrapError(instance->cx(), JSMSG_WASM_BAD_CAST);
+    ReportStringTrap(instance->cx(), JSMSG_WASM_BAD_CAST, "intoCharCodeArray");
     return -1;
   }
   Rooted<WasmArrayObject*> array(cx, UncheckedCastToArrayI16<true>(arrayRef));
@@ -2067,7 +2147,7 @@ int32_t Instance::stringIntoCharCodeArray(Instance* instance, void* stringArg,
   CheckedUint32 lastIndexPlus1 = CheckedUint32(arrayStart) + stringLength;
   if (!lastIndexPlus1.isValid() ||
       lastIndexPlus1.value() > array->numElements_) {
-    ReportTrapError(cx, JSMSG_WASM_OUT_OF_BOUNDS);
+    ReportStringTrap(cx, JSMSG_WASM_OUT_OF_BOUNDS, "intoCharCodeArray");
     return -1;
   }
 
@@ -2101,7 +2181,7 @@ void* Instance::stringFromCodePoint(Instance* instance, uint32_t codePoint) {
   // Check for any error conditions before calling fromCodePoint so we report
   // the correct error
   if (codePoint > unicode::NonBMPMax) {
-    ReportTrapError(cx, JSMSG_WASM_BAD_CODEPOINT);
+    ReportStringTrap(cx, JSMSG_WASM_BAD_CODEPOINT, "fromCodePoint", codePoint);
     return nullptr;
   }
 
@@ -2120,13 +2200,13 @@ int32_t Instance::stringCharCodeAt(Instance* instance, void* stringArg,
   JSContext* cx = instance->cx();
   AnyRef stringRef = AnyRef::fromCompiledCode(stringArg);
   if (!stringRef.isJSString()) {
-    ReportTrapError(cx, JSMSG_WASM_BAD_CAST);
+    ReportStringTrap(cx, JSMSG_WASM_BAD_CAST, "charCodeAt");
     return -1;
   }
 
   Rooted<JSString*> string(cx, stringRef.toJSString());
   if (index >= string->length()) {
-    ReportTrapError(cx, JSMSG_WASM_OUT_OF_BOUNDS);
+    ReportStringTrap(cx, JSMSG_WASM_OUT_OF_BOUNDS, "charCodeAt");
     return -1;
   }
 
@@ -2144,13 +2224,13 @@ int32_t Instance::stringCodePointAt(Instance* instance, void* stringArg,
   JSContext* cx = instance->cx();
   AnyRef stringRef = AnyRef::fromCompiledCode(stringArg);
   if (!stringRef.isJSString()) {
-    ReportTrapError(cx, JSMSG_WASM_BAD_CAST);
+    ReportStringTrap(cx, JSMSG_WASM_BAD_CAST, "codePointAt");
     return -1;
   }
 
   Rooted<JSString*> string(cx, stringRef.toJSString());
   if (index >= string->length()) {
-    ReportTrapError(cx, JSMSG_WASM_OUT_OF_BOUNDS);
+    ReportStringTrap(cx, JSMSG_WASM_OUT_OF_BOUNDS, "codePointAt");
     return -1;
   }
 
@@ -2167,7 +2247,7 @@ int32_t Instance::stringLength(Instance* instance, void* stringArg) {
   JSContext* cx = instance->cx();
   AnyRef stringRef = AnyRef::fromCompiledCode(stringArg);
   if (!stringRef.isJSString()) {
-    ReportTrapError(cx, JSMSG_WASM_BAD_CAST);
+    ReportStringTrap(cx, JSMSG_WASM_BAD_CAST, "length");
     return -1;
   }
 
@@ -2183,7 +2263,7 @@ void* Instance::stringConcat(Instance* instance, void* firstStringArg,
   AnyRef firstStringRef = AnyRef::fromCompiledCode(firstStringArg);
   AnyRef secondStringRef = AnyRef::fromCompiledCode(secondStringArg);
   if (!firstStringRef.isJSString() || !secondStringRef.isJSString()) {
-    ReportTrapError(cx, JSMSG_WASM_BAD_CAST);
+    ReportStringTrap(cx, JSMSG_WASM_BAD_CAST, "concat");
     return nullptr;
   }
 
@@ -2204,7 +2284,7 @@ void* Instance::stringSubstring(Instance* instance, void* stringArg,
 
   AnyRef stringRef = AnyRef::fromCompiledCode(stringArg);
   if (!stringRef.isJSString()) {
-    ReportTrapError(cx, JSMSG_WASM_BAD_CAST);
+    ReportStringTrap(cx, JSMSG_WASM_BAD_CAST, "substring");
     return nullptr;
   }
 
@@ -2238,7 +2318,7 @@ int32_t Instance::stringEquals(Instance* instance, void* firstStringArg,
 
   if ((!firstStringRef.isNull() && !firstStringRef.isJSString()) ||
       (!secondStringRef.isNull() && !secondStringRef.isJSString())) {
-    ReportTrapError(cx, JSMSG_WASM_BAD_CAST);
+    ReportStringTrap(cx, JSMSG_WASM_BAD_CAST, "equals");
     return -1;
   }
 
@@ -2263,7 +2343,7 @@ int32_t Instance::stringCompare(Instance* instance, void* firstStringArg,
   AnyRef firstStringRef = AnyRef::fromCompiledCode(firstStringArg);
   AnyRef secondStringRef = AnyRef::fromCompiledCode(secondStringArg);
   if (!firstStringRef.isJSString() || !secondStringRef.isJSString()) {
-    ReportTrapError(cx, JSMSG_WASM_BAD_CAST);
+    ReportStringTrap(cx, JSMSG_WASM_BAD_CAST, "compare");
     return INT32_MAX;
   }
 
@@ -3955,7 +4035,9 @@ bool Instance::getExportedFunction(JSContext* cx, uint32_t funcIndex,
     FuncImportInstanceData& import = funcImportInstanceData(funcIndex);
     if (import.callable->is<JSFunction>()) {
       JSFunction* fun = &import.callable->as<JSFunction>();
-      if (!codeMeta().funcImportsAreJS && fun->isWasm()) {
+      if (!codeMeta().funcImportsAreJS && fun->isWasm() &&
+          !(fun->wasmInstance().codeMeta().isSelfHostedModule() &&
+            UsesChromiumErrors(cx))) {
         // Unwrapped Function.prototype.call.bind imports should not be used
         // when the unwrapped function is a wasm function.
         MOZ_ASSERT(!import.isFunctionCallBind);
@@ -4063,8 +4145,7 @@ bool Instance::callExport(JSContext* cx, uint32_t funcIndex,
   // Lossless coercions can handle unexposable arguments or returns. This is
   // only available in testing code.
   if (level != CoercionLevel::Lossless && funcType->hasUnexposableArgOrRet()) {
-    JS_ReportErrorNumberUTF8(cx, GetErrorMessage, nullptr,
-                             JSMSG_WASM_BAD_VAL_TYPE);
+    ReportUnexposableType(cx);
     return false;
   }
 
@@ -4435,8 +4516,16 @@ void wasm::MarkPendingExceptionAsTrap(JSContext* cx) {
   exn.toObject().as<ErrorObject>().setFromWasmTrap();
 }
 
-void wasm::ReportTrapError(JSContext* cx, unsigned errorNumber) {
-  JS_ReportErrorNumberUTF8(cx, GetErrorMessage, nullptr, errorNumber);
+void wasm::ReportTrapError(JSContext* cx, unsigned errorNumber,
+                           const char* chromiumText) {
+  if (UsesChromiumErrors(cx) && !chromiumText) {
+    chromiumText = ChromiumTrapText(cx, errorNumber);
+  }
+  if (UsesChromiumErrors(cx) && chromiumText) {
+    (void)ReportChromiumError(cx, JSEXN_WASMRUNTIMEERROR, "%", {chromiumText});
+  } else {
+    JS_ReportErrorNumberUTF8(cx, GetErrorMessage, nullptr, errorNumber);
+  }
 
   if (cx->isThrowingOutOfMemory()) {
     return;

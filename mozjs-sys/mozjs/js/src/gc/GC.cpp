@@ -255,6 +255,7 @@
 #include "util/Denormals.h"
 #include "util/DifferentialTesting.h"
 #include "vm/BigIntType.h"
+#include "vm/ChromiumStack.h"
 #include "vm/EnvironmentObject.h"
 #include "vm/GetterSetter.h"
 #include "vm/HelperThreadState.h"
@@ -5663,6 +5664,10 @@ Realm* js::NewRealm(JSContext* cx, JSPrincipals* principals,
                     const JS::RealmOptions& options) {
   JSRuntime* rt = cx->runtime();
   JS_AbortIfWrongThread(cx);
+
+  if (options.creationOptions().chromiumProfile()) {
+    UseChromiumStack(cx);
+  }
 
   UniquePtr<Zone> zoneHolder;
   UniquePtr<Compartment> compHolder;

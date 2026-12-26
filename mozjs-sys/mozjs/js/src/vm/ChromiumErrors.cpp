@@ -78,6 +78,18 @@ bool js::ReportChromiumError(JSContext* cx, JSExnType type, const char* text,
     case JSEXN_SYNTAXERR:
       number = JSMSG_CHROMIUM_SYNTAX_ERROR;
       break;
+    case JSEXN_WASMCOMPILEERROR:
+      number = JSMSG_WASM_COMPILE_ERROR;
+      break;
+    case JSEXN_WASMLINKERROR:
+      number = JSMSG_CHROMIUM_LINK_ERROR;
+      break;
+    case JSEXN_WASMRUNTIMEERROR:
+      number = JSMSG_CHROMIUM_RUNTIME_ERROR;
+      break;
+    case JSEXN_WASMSUSPENDERROR:
+      number = JSMSG_CHROMIUM_SUSPEND_ERROR;
+      break;
     default:
       MOZ_ASSERT(type == JSEXN_TYPEERR);
       number = JSMSG_CHROMIUM_TYPE_ERROR;
@@ -494,9 +506,22 @@ void js::ReportChromiumApplyNonFunction(JSContext* cx, HandleValue target) {
 }
 
 bool js::ReportChromiumIncompatibleReceiver(JSContext* cx,
-                                            HandleFunction callee,
+                                            HandleFunction function,
                                             HandleValue receiver,
                                             const char* fallbackOwner) {
+  RootedFunction callee(cx, function);
+  if (callee->isIntrinsic()) {
+    // Self-hosted code called it to look at a wrapper.
+    for (ScriptFrameIter iter(cx);
+         !iter.done() && iter.isFunctionFrame() &&
+         iter.callee(cx)->isSelfHostedOrIntrinsic();
+         ++iter) {
+      if (IsChromiumBuiltin(cx, iter.callee(cx))) {
+        callee = iter.callee(cx);
+        break;
+      }
+    }
+  }
   UniqueChars nameBytes;
   const char* name = GetFunctionNameBytes(cx, callee, &nameBytes);
   if (!name) {

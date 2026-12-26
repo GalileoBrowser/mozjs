@@ -9314,6 +9314,11 @@ AttachDecision InlinableNativeIRGenerator::tryAttachSpreadMathMinMax(
   MOZ_ASSERT(flags_.getArgFormat() == CallFlags::Spread ||
              flags_.getArgFormat() == CallFlags::FunApplyArray);
 
+  if (cx_->realm()->creationOptions().chromiumProfile()) {
+    // The number of arguments has a limit.
+    return AttachDecision::NoAction;
+  }
+
   // The result will be an int32 if there is at least one argument,
   // and all the arguments are int32.
   bool int32Result = argsLength() > 0;
@@ -9604,6 +9609,12 @@ AttachDecision InlinableNativeIRGenerator::tryAttachReflectGetPrototypeOf() {
     return AttachDecision::NoAction;
   }
 
+  // The trap of a proxy would have no frame of this function below its own.
+  const bool isChromium = cx_->realm()->creationOptions().chromiumProfile();
+  if (isChromium && arg(0).toObject().is<ProxyObject>()) {
+    return AttachDecision::NoAction;
+  }
+
   // Initialize the input operand.
   Int32OperandId argcId = initializeInputOperand();
 
@@ -9612,6 +9623,9 @@ AttachDecision InlinableNativeIRGenerator::tryAttachReflectGetPrototypeOf() {
 
   ValOperandId argumentId = loadArgument(calleeId, ArgumentKind::Arg0);
   ObjOperandId objId = writer.guardToObject(argumentId);
+  if (isChromium) {
+    writer.guardIsNotProxy(objId);
+  }
 
   writer.reflectGetPrototypeOfResult(objId);
 
@@ -12240,6 +12254,10 @@ InlinableNativeIRGenerator::tryAttachTypedArrayConstructorFromLength() {
   if (argsLength() > 0) {
     ValOperandId arg0Id = loadArgument(calleeId, ArgumentKind::Arg0);
     lengthId = writer.guardToInt32(arg0Id);
+    if (cx_->realm()->creationOptions().chromiumProfile()) {
+      // The constructor itself has V8's error.
+      writer.guardInt32IsNonNegative(lengthId);
+    }
   } else {
     lengthId = writer.loadInt32Constant(0);
   }
@@ -12367,6 +12385,14 @@ AttachDecision InlinableNativeIRGenerator::tryAttachTypedArrayConstructor() {
 
   if (!isFirstStub()) {
     // Attach only once to prevent slowdowns for polymorphic calls.
+    return AttachDecision::NoAction;
+  }
+
+  // The stub would leave no frame for a stack trace that is taken while an
+  // element is converted.
+  if (argsLength() > 0 && arg(0).isObject() &&
+      !arg(0).toObject().is<ArrayBufferObjectMaybeShared>() &&
+      cx_->realm()->creationOptions().chromiumProfile()) {
     return AttachDecision::NoAction;
   }
 

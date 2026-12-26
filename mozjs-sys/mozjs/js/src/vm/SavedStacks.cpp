@@ -44,6 +44,7 @@
 #include "gc/StableCellHasher-inl.h"
 #include "vm/GeckoProfiler-inl.h"
 #include "vm/JSContext-inl.h"
+#include "wasm/WasmChromium.h"
 
 using mozilla::AddToHash;
 using mozilla::DebugOnly;
@@ -1586,7 +1587,27 @@ bool SavedStacks::insertFrames(JSContext* cx, MutableHandle<SavedFrame*> frame,
     return true;
   };
 
+  if (captureNative && cx->nativeStackCaptureBuiltin && seenStartAt) {
+    // A builtin that WebAssembly code calls, which is no function object here.
+    const char* name = cx->nativeStackCaptureBuiltin;
+    Rooted<JSAtom*> displayName(cx, Atomize(cx, name, strlen(name)));
+    RootedObject data(cx);
+    if (!displayName || !NativeStackFrameData::captureBuiltin(cx, &data) ||
+        !stackChain.emplaceBack(
+            cx->names().empty_, 0, 0,
+            JS::TaggedColumnNumberOneOrigin(JS::LimitedColumnNumberOneOrigin(1)),
+            displayName, nullptr, nullptr, cx->realm()->principals(), false,
+            Nothing(), nullptr, nullptr, data)) {
+      return false;
+    }
+    if (capture.is<JS::MaxFrames>() &&
+        !--capture.as<JS::MaxFrames>().maxFrames) {
+      nativeCaptureSatisfied = true;
+    }
+  }
+
   while (!iter.done()) {
+    if (nativeCaptureSatisfied) break;
     if (captureNative && !pushNativeForCaller(iter.activation(), iter.rawFramePtr(),
                                               iter.logicalInlineFrameNo())) return false;
     if (nativeCaptureSatisfied) break;
@@ -1759,7 +1780,10 @@ bool SavedStacks::insertFrames(JSContext* cx, MutableHandle<SavedFrame*> frame,
     // stack.
     //
     // Captures using FirstSubsumedFrame expect us to ignore async parents.
+    //
+    // V8 has no frames but those of the promises that wait.
     bool hasAsyncStackToAdopt = !hasPromiseFrames &&
+        !(captureNative && cx->realm()->creationOptions().chromiumProfile()) &&
         iter.activation() != &activation && activation.asyncStack() &&
         (activation.asyncCallIsExplicit() || iter.done()) &&
         !capture.is<JS::FirstSubsumedFrame>();
@@ -2102,6 +2126,10 @@ bool SavedStacks::getLocation(JSContext* cx, const FrameIter& iter,
     // Only asm.js has a displayURL.
     if (const char16_t* displayURL = iter.displayURL()) {
       locationp.setSource(AtomizeChars(cx, displayURL, js_strlen(displayURL)));
+    } else if (cx->realm()->creationOptions().chromiumProfile() &&
+               !iter.wasmInstance()->isAsmJS()) {
+      locationp.setSource(
+          wasm::ChromiumScriptName(cx, iter.wasmInstance()->code()));
     } else {
       const char* filename = iter.filename() ? iter.filename() : "";
       locationp.setSource(AtomizeUTF8Chars(cx, filename, strlen(filename)));

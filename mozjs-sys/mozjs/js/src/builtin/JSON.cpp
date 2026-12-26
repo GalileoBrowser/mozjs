@@ -30,6 +30,7 @@
 #include "util/StringBuilder.h"
 #include "vm/BooleanObject.h"       // js::BooleanObject
 #include "vm/ChromiumErrors.h"
+#include "vm/ChromiumStack.h"
 #include "vm/EqualityOperations.h"  // js::SameValue
 #include "vm/Interpreter.h"
 #include "vm/Iteration.h"
@@ -517,6 +518,11 @@ static inline JSString* MaybeGetRawJSON(JSContext* cx, JSObject* obj) {
 /* https://262.ecma-international.org/14.0/#sec-serializejsonobject */
 static bool SerializeJSONObject(JSContext* cx, HandleObject obj,
                                 StringifyContext* scx) {
+  AutoChromiumNativeUse stackUse(cx, scx->replacer ? 464 : 272);
+  if (!stackUse.check()) {
+    return false;
+  }
+
   /*
    * This method implements the SerializeJSONObject algorithm, but:
    *
@@ -668,6 +674,11 @@ static MOZ_ALWAYS_INLINE bool GetLengthPropertyForArrayLike(JSContext* cx,
 /* https://262.ecma-international.org/14.0/#sec-serializejsonarray */
 static bool SerializeJSONArray(JSContext* cx, HandleObject obj,
                                StringifyContext* scx) {
+  AutoChromiumNativeUse stackUse(cx, scx->replacer ? 464 : 272);
+  if (!stackUse.check()) {
+    return false;
+  }
+
   /*
    * This method implements the SerializeJSONArray algorithm, but:
    *
@@ -1347,6 +1358,33 @@ static bool FastSerializeJSONProperty(JSContext* cx, Handle<Value> v,
   FastStackEntry top(&v.toObject().as<NativeObject>());
   bool wroteMember = false;
 
+  // V8 has no limit for the depth. When the stack is as deep as this engine's,
+  // its objects are kept in a set, to find those that contain themselves.
+  const bool isChromium = cx->realm()->creationOptions().chromiumProfile();
+  HashSet<NativeObject*, DefaultHasher<NativeObject*>, TempAllocPolicy> seen(
+      cx);
+  auto isTooDeep = [&](const Value& child, bool* result) {
+    *result = !isChromium;
+    if (stack.length() < MAX_STACK_DEPTH - 1) {
+      *result = false;
+      return true;
+    }
+    if (!isChromium) {
+      return true;
+    }
+    if (seen.empty()) {
+      for (const FastStackEntry& entry : stack) {
+        if (!seen.put(entry.nobj)) {
+          return false;
+        }
+      }
+    }
+    *result = seen.put(top.nobj)
+                  ? seen.has(&child.toObject().as<NativeObject>())
+                  : false;
+    return !cx->isThrowingOutOfMemory();
+  };
+
   if (!CanFastStringifyObject(top.nobj)) {
     *whySlow = BailReason::INELIGIBLE_OBJECT;
     return true;
@@ -1406,13 +1444,19 @@ static bool FastSerializeJSONProperty(JSContext* cx, Handle<Value> v,
               return false;
             }
           } else {
-            if (stack.length() >= MAX_STACK_DEPTH - 1) {
+            bool stops;
+            if (!isTooDeep(val, &stops)) {
+              return false;
+            }
+            if (stops) {
               *whySlow = BailReason::DEEP_RECURSION;
               return true;
             }
             // Save the current iterator position on the stack and
             // switch to processing the nested value.
-            stack.infallibleAppend(std::move(top));
+            if (!stack.append(std::move(top))) {
+              return false;
+            }
             top = FastStackEntry(&val.toObject().as<NativeObject>());
             wroteMember = false;
             nestedObject = true;  // Break out to the outer loop.
@@ -1488,13 +1532,19 @@ static bool FastSerializeJSONProperty(JSContext* cx, Handle<Value> v,
               return false;
             }
           } else {
-            if (stack.length() >= MAX_STACK_DEPTH - 1) {
+            bool stops;
+            if (!isTooDeep(val, &stops)) {
+              return false;
+            }
+            if (stops) {
               *whySlow = BailReason::DEEP_RECURSION;
               return true;
             }
             // Save the current iterator position on the stack and
             // switch to processing the nested value.
-            stack.infallibleAppend(std::move(top));
+            if (!stack.append(std::move(top))) {
+              return false;
+            }
             top = FastStackEntry(&val.toObject().as<NativeObject>());
             wroteMember = false;
             nesting = true;  // Break out to the outer loop.
@@ -1523,6 +1573,13 @@ static bool FastSerializeJSONProperty(JSContext* cx, Handle<Value> v,
     top = std::move(stack.back());
 
     stack.popBack();
+    if (!seen.empty()) {
+      if (stack.length() < MAX_STACK_DEPTH - 1) {
+        seen.clear();
+      } else {
+        seen.remove(top.nobj);
+      }
+    }
     wroteMember = true;
   }
 }
@@ -1531,6 +1588,11 @@ static bool FastSerializeJSONProperty(JSContext* cx, Handle<Value> v,
 bool js::Stringify(JSContext* cx, MutableHandleValue vp, JSObject* replacer_,
                    const Value& space_, StringBuilder& sb,
                    StringifyBehavior stringifyBehavior) {
+  AutoChromiumNativeUse stackUse(cx, 5900);
+  if (!stackUse.check()) {
+    return false;
+  }
+
   RootedObject replacer(cx, replacer_);
   RootedValue space(cx, space_);
 
@@ -1779,7 +1841,8 @@ static bool InternalizeJSONProperty(JSContext* cx, HandleObject holder,
                                     Handle<ParseRecordObject*> parseRecord,
                                     MutableHandleValue vp) {
   AutoCheckRecursionLimit recursion(cx);
-  if (!recursion.check(cx)) {
+  AutoChromiumNativeUse stackUse(cx, 352);
+  if (!recursion.check(cx) || !stackUse.check()) {
     return false;
   }
 
@@ -1958,6 +2021,11 @@ static bool InternalizeJSONProperty(JSContext* cx, HandleObject holder,
 
 static bool Revive(JSContext* cx, HandleValue reviver,
                    Handle<ParseRecordObject*> pro, MutableHandleValue vp) {
+  AutoChromiumNativeUse stackUse(cx, 3600);
+  if (!stackUse.check()) {
+    return false;
+  }
+
   Rooted<PlainObject*> obj(cx, NewPlainObject(cx));
   if (!obj) {
     return false;

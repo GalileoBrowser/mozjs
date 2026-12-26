@@ -41,6 +41,7 @@
 #include "util/Unicode.h"
 #include "vm/FrameIter.h"  // js::{,NonBuiltin}FrameIter
 #include "vm/JSContext.h"
+#include "vm/NativeStackFrameData.h"
 #include "vm/Realm.h"
 
 using mozilla::AsciiAlphanumericToNumber;
@@ -1471,6 +1472,8 @@ bool TokenStreamAnyChars::fillExceptingContext(ErrorMetadata* err,
                                                uint32_t offset) const {
   err->isMuted = mutedErrors;
   err->isChromium = options().chromiumProfile();
+  err->isUnnamed =
+      NativeStackFrameData::isEvalIntroduction(options().introductionType);
 
   // If this TokenStreamAnyChars doesn't have location information, try to
   // get it from the caller.
@@ -1482,6 +1485,8 @@ bool TokenStreamAnyChars::fillExceptingContext(ErrorMetadata* err,
                                maybeCx->realm()->principals());
       if (!iter.done() && iter.filename()) {
         err->filename = JS::ConstUTF8CharsZ(iter.filename());
+        // The error is about an operation of that script, not about its text.
+        err->isChromium = false;
         JS::TaggedColumnNumberOneOrigin columnNumber;
         err->lineNumber = iter.computeLine(&columnNumber);
         err->columnNumber =

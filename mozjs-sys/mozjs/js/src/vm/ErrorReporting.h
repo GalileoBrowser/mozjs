@@ -77,6 +77,9 @@ struct ErrorMetadata {
   // helper threads have none.
   bool isChromium = false;
 
+  // Whether the program is dynamic code, which has no name in Chromium.
+  bool isUnnamed = false;
+
   // The program that the error is in, in one of these. An embedder's wording can
   // depend on all of it. This is not kept with the error.
   mozilla::Span<const char16_t> program;
@@ -119,6 +122,10 @@ class MOZ_RAII AutoCompilingDynamicCode {
 
 class CompileError : public JSErrorReport {
  public:
+  // What V8 calls the program, or null if it has no name.
+  bool isChromium = false;
+  JS::UniqueChars chromiumName;
+
   bool throwError(JSContext* cx);
 };
 

@@ -43,7 +43,9 @@
 #include "vm/NativeObject-inl.h"
 #include "vm/PlainObject-inl.h"  // js::PlainObject::createWithTemplate
 #include "vm/Shape-inl.h"        // js::GetPropertyAttributes
+#include "vm/ChromiumCallSite.h"
 #include "vm/ChromiumErrors.h"
+#include "proxy/ScriptedProxyHandler.h"
 
 using namespace js;
 
@@ -164,6 +166,15 @@ class PropertyEnumerator {
 
   template <bool CheckForDuplicates>
   bool enumerateProxyProperties(JSContext* cx);
+
+  // Whether a loop goes over the keys of a page's proxy in V8's order: it gets
+  // the keys of all objects first, and then looks for each of them whether it
+  // is still there and enumerable.
+  bool isChromiumLoop(JSContext* cx) const {
+    return !flags_ && !forObjectKeys_ &&
+           cx->realm()->creationOptions().chromiumProfile();
+  }
+  bool removeMissingProperties(JSContext* cx, HandleObject receiver);
 
   void reversePropsAndIndicesAfter(size_t initialLength) {
     // We iterate through prop maps in descending order of property creation,
@@ -442,6 +453,18 @@ bool PropertyEnumerator::enumerateProxyProperties(JSContext* cx) {
 
   RootedIdVector proxyProps(cx);
 
+  if (IsScriptedProxy(obj_) && isChromiumLoop(cx)) {
+    if (!Proxy::ownPropertyKeys(cx, obj_, &proxyProps)) {
+      return false;
+    }
+    for (size_t n = 0; n < proxyProps.length(); n++) {
+      if (!enumerate<CheckForDuplicates>(cx, proxyProps[n], true)) {
+        return false;
+      }
+    }
+    return true;
+  }
+
   if (flags_ & JSITER_HIDDEN || flags_ & JSITER_SYMBOLS) {
     // This gets all property keys, both strings and symbols. The call to
     // enumerate in the loop below will filter out unwanted keys, per the
@@ -615,7 +638,42 @@ static bool ProtoMayHaveEnumerableProperties(JSObject* obj) {
   return false;
 }
 
+bool PropertyEnumerator::removeMissingProperties(JSContext* cx,
+                                                 HandleObject receiver) {
+  size_t length = 0;
+  uint32_t ownCount = 0;
+  RootedObject current(cx);
+  RootedId id(cx);
+  Rooted<mozilla::Maybe<PropertyDescriptor>> desc(cx);
+  for (size_t n = 0; n < props_.length(); n++) {
+    id = props_[n];
+    current = receiver;
+    bool isEnumerable = false;
+    while (current) {
+      if (!GetOwnPropertyDescriptor(cx, current, id, &desc)) {
+        return false;
+      }
+      if (desc.isSome()) {
+        isEnumerable = desc->enumerable();
+        break;
+      }
+      if (!GetPrototype(cx, current, &current) || !CheckForInterrupt(cx)) {
+        return false;
+      }
+    }
+    if (isEnumerable) {
+      ownCount += n < ownPropertyCount_;
+      props_[length++].set(id);
+    }
+  }
+  ownPropertyCount_ = ownCount;
+  return props_.resize(length);
+}
+
 bool PropertyEnumerator::snapshot(JSContext* cx) {
+  RootedObject receiver(cx, obj_);
+  bool hasProxy = false;
+  uint32_t prototypes = 0;
   if (forObjectKeys_) {
     flags_ |= JSITER_OWNONLY;
   }
@@ -666,6 +724,7 @@ bool PropertyEnumerator::snapshot(JSContext* cx) {
       }
     } else if (obj_->is<ProxyObject>()) {
       markIndicesUnsupported();
+      hasProxy |= IsScriptedProxy(obj_);
       if (checkForDuplicates) {
         if (!enumerateProxyProperties<true>(cx)) {
           return false;
@@ -696,7 +755,16 @@ bool PropertyEnumerator::snapshot(JSContext* cx) {
     if (!CheckForInterrupt(cx)) {
       return false;
     }
+    if (hasProxy && ++prototypes > ChromiumMaxProxyPrototypes &&
+        isChromiumLoop(cx)) {
+      ReportOverRecursed(cx);
+      return false;
+    }
   } while (obj_ != nullptr);
+
+  if (hasProxy && isChromiumLoop(cx) && !removeMissingProperties(cx, receiver)) {
+    return false;
+  }
 
 #ifdef DEBUG
   if (js::SupportDifferentialTesting() && !supportsIndices() &&
@@ -2339,7 +2407,20 @@ IteratorHelperObject* js::NewIteratorHelper(JSContext* cx) {
 
 ArrayObject* js::IterableToArray(JSContext* cx, HandleValue iterable) {
   JS::ForOfIterator iterator(cx);
-  if (!iterator.init(iterable, JS::ForOfIterator::ThrowOnNonIterable)) {
+  const bool isWasm = UsesChromiumErrors(cx) && cx->activation() &&
+                      cx->activation()->isJit() &&
+                      cx->activation()->asJit()->hasWasmExitFP();
+  if (!iterator.init(iterable, isWasm ? JS::ForOfIterator::AllowNonIterable
+                                      : JS::ForOfIterator::ThrowOnNonIterable)) {
+    return nullptr;
+  }
+  if (isWasm && !iterator.valueIsIterable()) {
+    // The results of a function that WebAssembly code called.
+    UniqueChars value = ChromiumValueDescription(cx, iterable);
+    (void)ReportChromiumError(
+        cx, JSEXN_TYPEERR,
+        "% is not iterable (cannot read property Symbol(Symbol.iterator))",
+        {value.get()});
     return nullptr;
   }
 

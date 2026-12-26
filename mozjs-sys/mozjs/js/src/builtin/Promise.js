@@ -71,6 +71,12 @@ function Promise_finally(onFinally) {
         throw reason;
       });
     };
+
+    if (IsChromiumRealm()) {
+      // V8's stack traces have frames for these.
+      ShowFunctionInStacks(thenFinally);
+      ShowFunctionInStacks(catchFinally);
+    }
   }
 
   // Step 7.

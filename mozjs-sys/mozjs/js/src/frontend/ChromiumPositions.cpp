@@ -1324,8 +1324,10 @@ class MOZ_STACK_CLASS ChromiumPositionGenerator {
     ListNode* arguments = &node->right()->as<ListNode>();
     switch (callee->getKind()) {
       case Kind::Name:
-        record(callee, Role::LoadGlobal,
-               pending_ != Pending::None ? pendingPosition_ : current_);
+        if (!node->isKind(Kind::NewExpr)) {
+          record(callee, Role::LoadGlobal,
+                 pending_ != Pending::None ? pendingPosition_ : current_);
+        }
         visit(callee);
         break;
       case Kind::SuperBase:

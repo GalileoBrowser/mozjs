@@ -27,6 +27,7 @@
 #include "vm/HelperThreads.h"
 #include "vm/Time.h"
 #include "wasm/WasmBaselineCompile.h"
+#include "wasm/WasmChromium.h"
 #include "wasm/WasmCompile.h"
 #include "wasm/WasmGC.h"
 #include "wasm/WasmIonCompile.h"
@@ -1355,6 +1356,16 @@ SharedModule ModuleGenerator::finishModule(
     memcpy(codeTailMeta->debugHash, hash, sizeof(ModuleHash));
   }
 
+  if (codeMeta_->compileArgs && codeMeta_->compileArgs->isChromium) {
+    codeMeta_->compileArgs->chromiumHash = ChromiumModuleHash(bytecodeSource);
+    if (!codeTailMeta->codeSectionBytecode && bytecodeSource.hasCodeSection()) {
+      codeTailMeta->codeSectionBytecode = bytecode.getOrCreateCodeSection();
+      if (!codeTailMeta->codeSectionBytecode) {
+        return nullptr;
+      }
+    }
+  }
+
   // Initialize lazy tiering module state
   if (mode() == CompileMode::LazyTiering) {
     // We cannot debug and use lazy tiering
@@ -1383,6 +1394,17 @@ SharedModule ModuleGenerator::finishModule(
             .payload;
   } else {
     MOZ_ASSERT(codeTailMeta->nameSectionPayload == nullptr);
+    if (codeMeta_->compileArgs && codeMeta_->compileArgs->isChromium) {
+      // V8 reads the names in a section that isn't entirely right.
+      for (const CustomSection& section : moduleMeta.customSections) {
+        if (section.name.length() == strlen(NameSectionName) &&
+            memcmp(section.name.begin(), NameSectionName,
+                   section.name.length()) == 0) {
+          codeTailMeta->nameSectionPayload = section.payload;
+          break;
+        }
+      }
+    }
   }
 
   // Now that we have the name section we can send our blocks to the profiler.

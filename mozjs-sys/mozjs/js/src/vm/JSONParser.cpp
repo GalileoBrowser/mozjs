@@ -39,6 +39,7 @@
 #include "util/Text.h"           // EqualChars
 #include "vm/ArrayObject.h"      // ArrayObject
 #include "vm/ChromiumErrors.h"
+#include "vm/ChromiumReport.h"
 #include "vm/ErrorReporting.h"   // ReportCompileErrorLatin1, ErrorMetadata
 #include "vm/JSAtomUtils.h"      // AtomizeChars
 #include "vm/JSContext.h"        // JSContext
@@ -1127,6 +1128,25 @@ static bool ReportChromiumJSONError(JSContext* cx, JSONErrorKind kind,
     kind = JSONErrorKind::UnexpectedNumber;
   }
 
+  // The error is about that place, not about the script that runs.
+  auto setLocation = mozilla::MakeScopeExit([&] {
+    if (!UsesChromiumErrors(cx)) {
+      return;
+    }
+    uint32_t errorLine = 1;
+    uint32_t errorColumn = 1;
+    for (size_t i = 0; i < offset; i++) {
+      const char16_t ch = input[i];
+      const bool endsLine =
+          ch == '\n' || ch == unicode::LINE_SEPARATOR ||
+          ch == unicode::PARA_SEPARATOR ||
+          (ch == '\r' && !(i + 1 < input.size() && input[i + 1] == '\n'));
+      errorLine += endsLine;
+      errorColumn = endsLine ? 1 : errorColumn + 1;
+    }
+    SetPendingErrorLocation(cx, nullptr, errorLine, errorColumn);
+  });
+
   if (kind == JSONErrorKind::UnexpectedEnd) {
     JS_ReportErrorNumberASCII(cx, GetErrorMessage, nullptr,
                               JSMSG_CHROMIUM_JSON_END);
@@ -1235,6 +1255,7 @@ static bool ReportChromiumJSONError(JSContext* cx, JSONErrorKind kind,
       return true;
     }
     default:
+      setLocation.release();
       return false;
   }
   JS_ReportErrorNumberASCII(cx, GetErrorMessage, nullptr, errorNumber,

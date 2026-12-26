@@ -960,6 +960,10 @@ extern bool FromPropertyDescriptorToObject(JSContext* cx,
 
 // obj is a JSObject*, but we root it immediately up front. We do it
 // that way because we need a Rooted temporary in this method anyway.
+// How many proxies V8 follows to go along prototypes before it gives up. Then it
+// reports that the stack is full.
+constexpr uint32_t ChromiumMaxProxyPrototypes = 100 * 1024;
+
 extern bool IsPrototypeOf(JSContext* cx, HandleObject protoObj, JSObject* obj,
                           bool* result);
 

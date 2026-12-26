@@ -25,6 +25,8 @@ class MOZ_RAII AutoNativeBuiltinDefinition {
 };
 bool RegisterNativeBuiltinFunction(JSContext* cx, JS::HandleFunction function,
                                    bool publicDefinition);
+// Let stack traces show |function|, a closure of self-hosted code.
+bool ShowSelfHostedFunction(JSContext* cx, JS::HandleFunction function);
 uint32_t NativeBuiltinFunctionRole(JSObject* function);
 // Immutable native factory provenance. The element closure remains private;
 // these records do not add public properties or classify authored names.

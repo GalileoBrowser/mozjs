@@ -141,6 +141,7 @@ function ObjectLookupSetter(name) {
   // Step 2.
   var key = TO_PROPERTY_KEY(name);
 
+  var prototypes = 0;
   do {
     // Step 3.a.
     var desc = GetOwnPropertyDescriptorToArray(object, key);
@@ -158,6 +159,11 @@ function ObjectLookupSetter(name) {
 
     // Step 3.c.
     object = std_Reflect_getPrototypeOf(object);
+
+    // V8 gives up if the prototypes are in a loop.
+    if (++prototypes > 102400 && IsChromiumRealm()) {
+      ThrowOverRecursed();
+    }
   } while (object !== null);
 
   // Step 3.d. (implicit)
@@ -171,6 +177,7 @@ function ObjectLookupGetter(name) {
   // Step 2.
   var key = TO_PROPERTY_KEY(name);
 
+  var prototypes = 0;
   do {
     // Step 3.a.
     var desc = GetOwnPropertyDescriptorToArray(object, key);
@@ -188,6 +195,11 @@ function ObjectLookupGetter(name) {
 
     // Step 3.c.
     object = std_Reflect_getPrototypeOf(object);
+
+    // V8 gives up if the prototypes are in a loop.
+    if (++prototypes > 102400 && IsChromiumRealm()) {
+      ThrowOverRecursed();
+    }
   } while (object !== null);
 
   // Step 3.d. (implicit)

@@ -17,6 +17,7 @@
 #include "js/TypeDecls.h"
 #include "js/ValueArray.h"
 #include "vm/ArgumentsObject.h"
+#include "vm/ChromiumStack.h"
 #include "vm/JSFunction.h"
 #include "vm/JSScript.h"
 #include "wasm/WasmDebugFrame.h"  // js::wasm::DebugFrame
@@ -873,9 +874,8 @@ class GenericArgsBase
 
  public:
   bool init(JSContext* cx, uint64_t argc) {
-    if (argc > ARGS_LENGTH_MAX) {
-      JS_ReportErrorNumberASCII(cx, GetErrorMessage, nullptr,
-                                JSMSG_TOO_MANY_ARGUMENTS);
+    if (MOZ_UNLIKELY(argc > MaxUncheckedArguments) &&
+        !CheckArgumentCount(cx, argc, Construct)) {
       return false;
     }
 

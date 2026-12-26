@@ -25,6 +25,7 @@
 #include "js/Printf.h"
 #include "wasm/WasmBinary.h"
 #include "wasm/WasmBuiltinModule.h"
+#include "wasm/WasmChromium.h"
 #include "wasm/WasmMetadata.h"
 #include "wasm/WasmUtility.h"
 
@@ -574,6 +575,24 @@ class MOZ_STACK_CLASS OpIter : private Policy {
         op_(OpBytes(Op::Limit)),
 #endif
         offsetOfLastReadOp_(0) {
+  }
+
+  // V8 rejects modules that have both kinds of exception handling.
+  [[nodiscard]] bool checkExceptionKind(uint32_t kind) {
+    const CompileArgs* args = codeMeta_.compileArgs;
+    if (kind_ != OpIter::Func || !args || !args->isChromium) {
+      return true;
+    }
+    args->exceptionKinds |= kind;
+    return args->exceptionKinds != 3 ||
+           fail("module uses a mix of legacy and new exception handling "
+                "instructions");
+  }
+  [[nodiscard]] bool checkExceptionKind(ValType type) {
+    return !type.isRefType() ||
+           (type.refTypeKind() != RefType::Exn &&
+            type.refTypeKind() != RefType::NoExn) ||
+           checkExceptionKind(2);
   }
 
   FeatureUsage featureUsage() const { return featureUsage_; }
@@ -1321,6 +1340,11 @@ inline bool OpIter<Policy>::startFunction(uint32_t funcIndex) {
   if (!unsetLocals_.init(locals_, numArgs)) {
     return false;
   }
+  for (size_t i = numArgs; i < locals_.length(); i++) {
+    if (!checkExceptionKind(locals_[i])) {
+      return false;
+    }
+  }
 
   return pushControl(LabelKind::Body, type);
 }
@@ -1372,13 +1396,15 @@ inline bool OpIter<Policy>::endInitExpr() {
 
 template <typename Policy>
 inline bool OpIter<Policy>::readValType(ValType* type) {
-  return d_.readValType(*codeMeta_.types, codeMeta_.features(), type);
+  return d_.readValType(*codeMeta_.types, codeMeta_.features(), type) &&
+         checkExceptionKind(*type);
 }
 
 template <typename Policy>
 inline bool OpIter<Policy>::readHeapType(bool nullable, RefType* type) {
   return d_.readHeapType(*codeMeta_.types, codeMeta_.features(), nullable,
-                         type);
+                         type) &&
+         checkExceptionKind(ValType(*type));
 }
 
 template <typename Policy>
@@ -1647,7 +1673,7 @@ inline bool OpIter<Policy>::readTry(BlockType* type) {
   MOZ_ASSERT(Classify(op_) == OpKind::Try);
   featureUsage_ |= FeatureUsage::LegacyExceptions;
 
-  if (!readBlockType(type)) {
+  if (!checkExceptionKind(1) || !readBlockType(type)) {
     return false;
   }
 
@@ -1665,7 +1691,7 @@ inline bool OpIter<Policy>::readTryTable(BlockType* type,
                                          TryTableCatchVector* catches) {
   MOZ_ASSERT(Classify(op_) == OpKind::TryTable);
 
-  if (!readBlockType(type)) {
+  if (!checkExceptionKind(2) || !readBlockType(type)) {
     return false;
   }
 
@@ -1678,7 +1704,9 @@ inline bool OpIter<Policy>::readTryTable(BlockType* type,
     return fail("failed to read catches length");
   }
 
-  if (catchesLength > MaxTryTableCatches) {
+  if (catchesLength > (codeMeta_.compileArgs && codeMeta_.compileArgs->isChromium
+                           ? ChromiumMaxTryTableCatches
+                           : MaxTryTableCatches)) {
     return fail("too many catches");
   }
 
@@ -1901,7 +1929,7 @@ template <typename Policy>
 inline bool OpIter<Policy>::readThrowRef(Value* exnRef) {
   MOZ_ASSERT(Classify(op_) == OpKind::ThrowRef);
 
-  if (!popWithType(ValType(RefType::exn()), exnRef)) {
+  if (!checkExceptionKind(2) || !popWithType(ValType(RefType::exn()), exnRef)) {
     return false;
   }
 
@@ -2490,7 +2518,8 @@ template <typename Policy>
 inline bool OpIter<Policy>::readRefNull(RefType* type) {
   MOZ_ASSERT(Classify(op_) == OpKind::RefNull);
 
-  if (!d_.readRefNull(*codeMeta_.types, codeMeta_.features(), type)) {
+  if (!d_.readRefNull(*codeMeta_.types, codeMeta_.features(), type) ||
+      !checkExceptionKind(ValType(*type))) {
     return false;
   }
   return push(*type);

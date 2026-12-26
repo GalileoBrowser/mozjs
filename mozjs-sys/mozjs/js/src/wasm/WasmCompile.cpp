@@ -43,6 +43,7 @@
 #include "wasm/WasmProcess.h"
 #include "wasm/WasmSignalHandlers.h"
 #include "wasm/WasmValidate.h"
+#include "vm/ChromiumErrors.h"
 
 using namespace js;
 using namespace js::jit;
@@ -110,9 +111,81 @@ uint32_t wasm::ObservedCPUFeatures() {
 #endif
 }
 
+// V8 ignores what isn't of the right type and doesn't iterate.
+bool FeatureOptions::initLikeChromium(JSContext* cx, HandleValue val) {
+  if (!val.isObject()) {
+    return true;
+  }
+  RootedObject obj(cx, &val.toObject());
+
+  RootedValue builtins(cx);
+  if (!JS_GetProperty(cx, obj, "builtins", &builtins)) {
+    return false;
+  }
+  if (builtins.isObject()) {
+    RootedObject list(cx, &builtins.toObject());
+    RootedValue lengthValue(cx);
+    uint64_t length;
+    if (!GetProperty(cx, list, list, cx->names().length, &lengthValue) ||
+        !ToLength(cx, lengthValue, &length)) {
+      return false;
+    }
+    length = std::min<uint64_t>(length, UINT32_MAX);
+    RootedId id(cx);
+    RootedValue name(cx);
+    for (uint32_t i = 0; i < length; i++) {
+      bool found;
+      if (!IndexToId(cx, i, &id) || !HasProperty(cx, list, id, &found)) {
+        return false;
+      }
+      if (!found) {
+        continue;
+      }
+      if (!GetProperty(cx, list, list, id, &name)) {
+        return false;
+      }
+      if (name.isString()) {
+        JSLinearString* linear = name.toString()->ensureLinear(cx);
+        if (!linear) {
+          return false;
+        }
+        if (StringEqualsLiteral(linear, "js-string")) {
+          this->jsStringBuiltins = true;
+        }
+      }
+    }
+  }
+
+  bool found;
+  RootedValue constants(cx);
+  if (!JS_HasProperty(cx, obj, "importedStringConstants", &found) ||
+      (found &&
+       !JS_GetProperty(cx, obj, "importedStringConstants", &constants))) {
+    return false;
+  }
+  if (constants.isString()) {
+    RootedString string(cx, constants.toString());
+    UniqueChars chars = StringToNewUTF8CharsZ(cx, *string);
+    if (!chars) {
+      return false;
+    }
+    this->jsStringConstantsNamespace =
+        cx->new_<ShareableChars>(std::move(chars));
+    if (!this->jsStringConstantsNamespace) {
+      return false;
+    }
+    this->jsStringConstants = true;
+  }
+  return true;
+}
+
 bool FeatureOptions::init(JSContext* cx, HandleValue val) {
   if (val.isNullOrUndefined()) {
     return true;
+  }
+
+  if (UsesChromiumErrors(cx)) {
+    return initLikeChromium(cx, val);
   }
 
   if (!val.isObject()) {
@@ -311,6 +384,8 @@ SharedCompileArgs CompileArgs::build(JSContext* cx,
   target->debugEnabled = debug;
   target->forceTiering = forceTiering;
   target->features = FeatureArgs::build(cx, options);
+  target->isChromium =
+      cx->realm() && cx->realm()->creationOptions().chromiumProfile();
 
   return target;
 }
@@ -339,7 +414,8 @@ SharedCompileArgs CompileArgs::buildForAsmJS(ScriptedCaller&& scriptedCaller) {
   return target;
 }
 
-SharedCompileArgs CompileArgs::buildForValidation(const FeatureArgs& args) {
+SharedCompileArgs CompileArgs::buildForValidation(const FeatureArgs& args,
+                                                  bool isChromium) {
   CompileArgs* target = js_new<CompileArgs>();
   if (!target) {
     return nullptr;
@@ -353,6 +429,7 @@ SharedCompileArgs CompileArgs::buildForValidation(const FeatureArgs& args) {
 
   // Set the features
   target->features = args;
+  target->isChromium = isChromium;
 
   return target;
 }

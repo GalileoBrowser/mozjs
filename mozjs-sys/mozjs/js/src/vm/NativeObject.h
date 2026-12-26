@@ -1850,6 +1850,12 @@ inline void NativeObject::privatePreWriteBarrier(HeapSlot* pprivate) {
  * and so on.
  */
 
+// Set the property |id| of |receiver| where nothing that it inherits from has a
+// say: 10.1.9.2 OrdinarySetWithOwnDescriptor, step 2.b and following.
+extern bool SetPropertyByDefining(JSContext* cx, HandleId id, HandleValue v,
+                                  HandleValue receiver,
+                                  ObjectOpResult& result);
+
 extern bool NativeDefineProperty(JSContext* cx, Handle<NativeObject*> obj,
                                  HandleId id,
                                  Handle<JS::PropertyDescriptor> desc,

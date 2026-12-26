@@ -2430,6 +2430,10 @@ bool js::GetNameBoundInEnvironment(JSContext* cx, HandleObject envArg,
   // check again.
   RootedObject env(cx, MaybeUnwrapWithEnvironment(envArg));
   RootedValue receiver(cx, ObjectValue(*env));
+  if (env != envArg && cx->realm()->creationOptions().chromiumProfile()) {
+    // V8 doesn't look whether it still has the property.
+    return GetProperty(cx, env, receiver, id, vp);
+  }
   if (env->getOpsGetProperty()) {
     return GeneralizedGetProperty<CanGC>(cx, env, id, receiver, NameLookup, vp);
   }
@@ -2516,9 +2520,9 @@ static bool NativeSetExistingDataProperty(JSContext* cx,
  * This implements steps 2.b-e, but it is really old code and there are a few
  * barnacles.
  */
-static bool SetPropertyByDefining(JSContext* cx, HandleId id, HandleValue v,
-                                  HandleValue receiverValue,
-                                  ObjectOpResult& result) {
+bool js::SetPropertyByDefining(JSContext* cx, HandleId id, HandleValue v,
+                               HandleValue receiverValue,
+                               ObjectOpResult& result) {
   // Step 2.b.
   if (!receiverValue.isObject()) {
     return result.fail(JSMSG_SET_NON_OBJECT_RECEIVER);

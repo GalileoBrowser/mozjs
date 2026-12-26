@@ -207,6 +207,25 @@ static const char* NativeRegExpErrorString(RegExpError error) {
 
 // This function is varargs purely so it can call ReportCompileErrorLatin1.
 // We never call it with additional arguments.
+namespace {
+// The letters of |flags|.
+struct FlagString {
+  char chars[9];
+  explicit FlagString(JS::RegExpFlags flags) {
+    size_t n = 0;
+    if (flags.hasIndices()) chars[n++] = 'd';
+    if (flags.global()) chars[n++] = 'g';
+    if (flags.ignoreCase()) chars[n++] = 'i';
+    if (flags.multiline()) chars[n++] = 'm';
+    if (flags.dotAll()) chars[n++] = 's';
+    if (flags.unicode()) chars[n++] = 'u';
+    if (flags.unicodeSets()) chars[n++] = 'v';
+    if (flags.sticky()) chars[n++] = 'y';
+    chars[n] = '\0';
+  }
+};
+}  // namespace
+
 template <typename CharT>
 static void ReportSyntaxError(TokenStreamAnyChars& ts,
                               mozilla::Maybe<uint32_t> line,
@@ -318,20 +337,9 @@ static void ReportSyntaxError(TokenStreamAnyChars& ts,
     if (!pattern) {
       return;
     }
-    char flagString[9];
-    size_t n = 0;
-    if (flags.hasIndices()) flagString[n++] = 'd';
-    if (flags.global()) flagString[n++] = 'g';
-    if (flags.ignoreCase()) flagString[n++] = 'i';
-    if (flags.multiline()) flagString[n++] = 'm';
-    if (flags.dotAll()) flagString[n++] = 's';
-    if (flags.unicode()) flagString[n++] = 'u';
-    if (flags.unicodeSets()) flagString[n++] = 'v';
-    if (flags.sticky()) flagString[n++] = 'y';
-    flagString[n] = '\0';
     ReportCompileErrorUTF8(ts.context(), std::move(err), nullptr,
                            JSMSG_CHROMIUM_REGEXP_SYNTAX, pattern.get(),
-                           flagString,
+                           FlagString(flags).chars,
                            NativeRegExpErrorString(result.error));
     return;
   }
@@ -826,6 +834,20 @@ bool InitializeNamedCaptures(JSContext* cx, HandleRegExpShared re,
   return true;
 }
 
+static void ReportTooLarge(JSContext* cx, Handle<JSAtom*> pattern,
+                           JS::RegExpFlags flags) {
+  if (UsesChromiumErrors(cx)) {
+    if (UniqueChars source = EncodeChromiumMessage(cx, pattern)) {
+      JS_ReportErrorNumberUTF8(
+          cx, GetErrorMessage, nullptr, JSMSG_CHROMIUM_REGEXP_SYNTAX,
+          source.get(), FlagString(flags).chars, "Regular expression too large");
+    }
+  } else {
+    JS_ReportErrorASCII(cx, "regexp too big");
+  }
+  cx->reportResourceExhaustion();
+}
+
 bool CompilePattern(JSContext* cx, MutableHandleRegExpShared re,
                     Handle<JSLinearString*> input,
                     RegExpShared::CodeKind codeKind) {
@@ -900,8 +922,7 @@ bool CompilePattern(JSContext* cx, MutableHandleRegExpShared re,
   data.node = compiler.PreprocessRegExp(&data, isLatin1);
   if (data.error != RegExpError::kNone) {
     MOZ_ASSERT(data.error == RegExpError::kTooLarge);
-    JS_ReportErrorASCII(cx, "regexp too big");
-    cx->reportResourceExhaustion();
+    ReportTooLarge(cx, pattern, flags);
     return false;
   }
   data.error = AnalyzeRegExp(cx->isolate, isLatin1, flags, data.node);
@@ -917,8 +938,7 @@ bool CompilePattern(JSContext* cx, MutableHandleRegExpShared re,
   switch (Assemble(cx, &compiler, &data, re, pattern, &zone, useNativeCode,
                    isLatin1)) {
     case AssembleResult::TooLarge:
-      JS_ReportErrorASCII(cx, "regexp too big");
-      cx->reportResourceExhaustion();
+      ReportTooLarge(cx, pattern, flags);
       return false;
     case AssembleResult::OutOfMemory:
       MOZ_ASSERT(cx->isThrowingOutOfMemory());

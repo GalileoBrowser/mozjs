@@ -185,6 +185,14 @@ void FrontendContext::setCurrentJSContext(JSContext* cx) {
   nameCollectionPool_ = &cx->frontendCollectionPool();
   scriptDataTableHolder_ = &cx->runtime()->scriptDataTableHolder();
   stackLimit_ = cx->stackLimitForCurrentPrincipal();
+  if (cx->chromiumStackCheck) {
+    // V8 has no more than its stack for a nested program either, and needs
+    // about as much for each level.
+    const auto position =
+        reinterpret_cast<uintptr_t>(__builtin_frame_address(0));
+    stackLimit_ = std::max<JS::NativeStackLimit>(
+        stackLimit_, position - cx->chromiumStackSize);
+  }
 
 #ifdef DEBUG
   setNativeStackLimitThread();

@@ -91,7 +91,7 @@ JSObject* AbstractGeneratorObject::createFromFrame(JSContext* cx,
 
   if (genObj->is<GeneratorObject>() &&
       cx->realm()->creationOptions().chromiumProfile()) {
-    genObj->as<GeneratorObject>().setReceiver(frame.thisArgument());
+    genObj->setReceiver(frame.thisArgument());
   }
 
   if (!DebugAPI::onNewGenerator(cx, frame, genObj)) {
@@ -495,7 +495,27 @@ void AbstractGeneratorObject::setUnaliasedLocal(uint32_t slot,
   return stackStorage().setDenseElement(slot, value);
 }
 
+JSFunction* AbstractGeneratorObject::maybeCallee() const {
+  if (!isClosed()) {
+    return &callee();
+  }
+  if (is<GeneratorObject>()) {
+    const Value& function = receiver();
+    if (function.isObject() && function.toObject().is<JSFunction>() &&
+        realm()->creationOptions().chromiumProfile()) {
+      return &function.toObject().as<JSFunction>();
+    }
+  }
+  return nullptr;
+}
+
 void AbstractGeneratorObject::setClosed(JSContext* cx) {
+  if (is<GeneratorObject>() && !isClosed() &&
+      realm()->creationOptions().chromiumProfile()) {
+    // Nothing needs the receiver any more, but the name of the function shows in
+    // stack traces.
+    setReceiver(ObjectValue(callee()));
+  }
   // If the top-level await generator is suspended in
   // ModuleObject::onTopLevelEvaluationFinished, clear the ScriptSlot since
   // the generator is closed. The callee slot is not an object if this

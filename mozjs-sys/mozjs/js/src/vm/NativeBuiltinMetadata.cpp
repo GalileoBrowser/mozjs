@@ -59,6 +59,13 @@ bool js::RegisterNativeBuiltinFunction(JSContext* cx, JS::HandleFunction functio
   data->initReservedSlot(NativeBuiltinData::Role, Int32Value(role));
   return ObjectRealm::get(function).putNativeBuiltinData(cx, key, data);
 }
+bool js::ShowSelfHostedFunction(JSContext* cx, JS::HandleFunction function) {
+  RootedObject key(cx, function.get());
+  Rooted<NativeBuiltinData*> data(cx, NewObjectWithGivenProto<NativeBuiltinData>(cx, nullptr));
+  if (!data) return false;
+  data->initReservedSlot(NativeBuiltinData::Role, Int32Value(PublicNativeBuiltin));
+  return ObjectRealm::get(function).putNativeBuiltinData(cx, key, data);
+}
 uint32_t js::NativeBuiltinFunctionRole(JSObject* function) {
   auto* data = LookupNativeBuiltinDefinition(function);
   return data ? data->getReservedSlot(NativeBuiltinData::Role).toInt32() : 0;

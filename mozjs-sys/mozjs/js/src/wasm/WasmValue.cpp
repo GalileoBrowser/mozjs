@@ -21,6 +21,7 @@
 #include "js/Printf.h"
 #include "js/Value.h"
 #include "vm/BigIntType.h"
+#include "vm/ChromiumErrors.h"
 #include "vm/GlobalObject.h"
 #include "vm/JSContext.h"
 #include "vm/JSFunction.h"
@@ -123,6 +124,18 @@ void Val::trace(JSTracer* trc) const {
   }
 }
 
+// Report |errorNumber|, or what V8 says about every value that a function can't
+// have as an argument or result.
+static void ReportBadValue(JSContext* cx, unsigned errorNumber) {
+  if (UsesChromiumErrors(cx)) {
+    (void)ReportChromiumError(
+        cx, JSEXN_TYPEERR,
+        "type incompatibility when transforming from/to JS", {});
+    return;
+  }
+  JS_ReportErrorNumberUTF8(cx, GetErrorMessage, nullptr, errorNumber);
+}
+
 bool CheckFuncRefValue(JSContext* cx, HandleValue v, MutableHandleAnyRef vp) {
   if (v.isNull()) {
     vp.set(AnyRef::null());
@@ -140,8 +153,7 @@ bool CheckFuncRefValue(JSContext* cx, HandleValue v, MutableHandleAnyRef vp) {
     }
   }
 
-  JS_ReportErrorNumberUTF8(cx, GetErrorMessage, nullptr,
-                           JSMSG_WASM_BAD_FUNCREF_VALUE);
+  ReportBadValue(cx, JSMSG_WASM_BAD_FUNCREF_VALUE);
   return false;
 }
 
@@ -156,8 +168,7 @@ bool CheckAnyRefValue(JSContext* cx, HandleValue v, MutableHandleAnyRef vp) {
 bool CheckNullFuncRefValue(JSContext* cx, HandleValue v,
                            MutableHandleAnyRef vp) {
   if (!v.isNull()) {
-    JS_ReportErrorNumberUTF8(cx, GetErrorMessage, nullptr,
-                             JSMSG_WASM_BAD_NULL_FUNCREF_VALUE);
+    ReportBadValue(cx, JSMSG_WASM_BAD_NULL_FUNCREF_VALUE);
     return false;
   }
   vp.set(AnyRef::null());
@@ -167,8 +178,7 @@ bool CheckNullFuncRefValue(JSContext* cx, HandleValue v,
 bool CheckNullExnRefValue(JSContext* cx, HandleValue v,
                           MutableHandleAnyRef vp) {
   if (!v.isNull()) {
-    JS_ReportErrorNumberUTF8(cx, GetErrorMessage, nullptr,
-                             JSMSG_WASM_BAD_NULL_EXNREF_VALUE);
+    ReportBadValue(cx, JSMSG_WASM_BAD_NULL_EXNREF_VALUE);
     return false;
   }
 
@@ -180,8 +190,7 @@ bool CheckNullExnRefValue(JSContext* cx, HandleValue v,
 bool CheckNullContRefValue(JSContext* cx, HandleValue v,
                            MutableHandleAnyRef vp) {
   if (!v.isNull()) {
-    JS_ReportErrorNumberUTF8(cx, GetErrorMessage, nullptr,
-                             JSMSG_WASM_BAD_NULL_CONTREF_VALUE);
+    ReportBadValue(cx, JSMSG_WASM_BAD_NULL_CONTREF_VALUE);
     return false;
   }
 
@@ -193,8 +202,7 @@ bool CheckNullContRefValue(JSContext* cx, HandleValue v,
 bool CheckNullExternRefValue(JSContext* cx, HandleValue v,
                              MutableHandleAnyRef vp) {
   if (!v.isNull()) {
-    JS_ReportErrorNumberUTF8(cx, GetErrorMessage, nullptr,
-                             JSMSG_WASM_BAD_NULL_EXTERNREF_VALUE);
+    ReportBadValue(cx, JSMSG_WASM_BAD_NULL_EXTERNREF_VALUE);
     return false;
   }
 
@@ -204,8 +212,7 @@ bool CheckNullExternRefValue(JSContext* cx, HandleValue v,
 
 bool CheckNullRefValue(JSContext* cx, HandleValue v, MutableHandleAnyRef vp) {
   if (!v.isNull()) {
-    JS_ReportErrorNumberUTF8(cx, GetErrorMessage, nullptr,
-                             JSMSG_WASM_BAD_NULL_ANYREF_VALUE);
+    ReportBadValue(cx, JSMSG_WASM_BAD_NULL_ANYREF_VALUE);
     return false;
   }
 
@@ -224,8 +231,7 @@ bool CheckEqRefValue(JSContext* cx, HandleValue v, MutableHandleAnyRef vp) {
     return true;
   }
 
-  JS_ReportErrorNumberUTF8(cx, GetErrorMessage, nullptr,
-                           JSMSG_WASM_BAD_EQREF_VALUE);
+  ReportBadValue(cx, JSMSG_WASM_BAD_EQREF_VALUE);
   return false;
 }
 
@@ -239,8 +245,7 @@ bool CheckI31RefValue(JSContext* cx, HandleValue v, MutableHandleAnyRef vp) {
     return true;
   }
 
-  JS_ReportErrorNumberUTF8(cx, GetErrorMessage, nullptr,
-                           JSMSG_WASM_BAD_I31REF_VALUE);
+  ReportBadValue(cx, JSMSG_WASM_BAD_I31REF_VALUE);
   return false;
 }
 
@@ -258,8 +263,7 @@ bool CheckStructRefValue(JSContext* cx, HandleValue v, MutableHandleAnyRef vp) {
     }
   }
 
-  JS_ReportErrorNumberUTF8(cx, GetErrorMessage, nullptr,
-                           JSMSG_WASM_BAD_STRUCTREF_VALUE);
+  ReportBadValue(cx, JSMSG_WASM_BAD_STRUCTREF_VALUE);
   return false;
 }
 
@@ -277,8 +281,7 @@ bool CheckArrayRefValue(JSContext* cx, HandleValue v, MutableHandleAnyRef vp) {
     }
   }
 
-  JS_ReportErrorNumberUTF8(cx, GetErrorMessage, nullptr,
-                           JSMSG_WASM_BAD_ARRAYREF_VALUE);
+  ReportBadValue(cx, JSMSG_WASM_BAD_ARRAYREF_VALUE);
   return false;
 }
 
@@ -312,16 +315,14 @@ bool CheckTypeRefValue(JSContext* cx, const TypeDef* typeDef, HandleValue v,
 #endif
   }
 
-  JS_ReportErrorNumberUTF8(cx, GetErrorMessage, nullptr,
-                           JSMSG_WASM_BAD_TYPEREF_VALUE);
+  ReportBadValue(cx, JSMSG_WASM_BAD_TYPEREF_VALUE);
   return false;
 }
 
 bool wasm::CheckRefType(JSContext* cx, RefType targetType, HandleValue v,
                         MutableHandleAnyRef vp) {
   if (!targetType.isNullable() && v.isNull()) {
-    JS_ReportErrorNumberUTF8(cx, GetErrorMessage, nullptr,
-                             JSMSG_WASM_BAD_REF_NONNULLABLE_VALUE);
+    ReportBadValue(cx, JSMSG_WASM_BAD_REF_NONNULLABLE_VALUE);
     return false;
   }
 
@@ -365,8 +366,7 @@ bool wasm::CheckRefType(JSContext* cx, RefType targetType, HandleValue v,
   }
 
   MOZ_ASSERT(!ValType(targetType).isExposable());
-  JS_ReportErrorNumberUTF8(cx, GetErrorMessage, nullptr,
-                           JSMSG_WASM_BAD_VAL_TYPE);
+  ReportBadValue(cx, JSMSG_WASM_BAD_VAL_TYPE);
   return false;
 }
 
@@ -730,8 +730,7 @@ bool wasm::ToWebAssemblyValue(JSContext* cx, HandleValue val, ValType type,
       break;
     case ValType::Ref:
       if (!type.isNullable() && val.isNull()) {
-        JS_ReportErrorNumberUTF8(cx, GetErrorMessage, nullptr,
-                                 JSMSG_WASM_BAD_REF_NONNULLABLE_VALUE);
+        ReportBadValue(cx, JSMSG_WASM_BAD_REF_NONNULLABLE_VALUE);
         return false;
       }
       switch (type.refTypeKind()) {
@@ -788,8 +787,7 @@ bool wasm::ToWebAssemblyValue(JSContext* cx, HandleValue val, ValType type,
   }
 
   MOZ_ASSERT(!type.isExposable());
-  JS_ReportErrorNumberUTF8(cx, GetErrorMessage, nullptr,
-                           JSMSG_WASM_BAD_VAL_TYPE);
+  ReportBadValue(cx, JSMSG_WASM_BAD_VAL_TYPE);
   return false;
 }
 

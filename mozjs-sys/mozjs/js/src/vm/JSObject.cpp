@@ -1539,6 +1539,10 @@ bool js::SetPrototype(JSContext* cx, HandleObject obj, HandleObject proto,
     return Proxy::setPrototype(cx, obj, proto, result);
   }
 
+  if (obj->is<WasmGcObject>() && UsesChromiumErrors(cx)) {
+    return result.fail(JSMSG_CHROMIUM_OPAQUE_OBJECT);
+  }
+
   /*
    * ES6 9.1.2 step 3-4 if |obj.[[Prototype]]| has SameValue as |proto| return
    * true. Since the values in question are objects, we can just compare
@@ -1630,6 +1634,10 @@ bool js::PreventExtensions(JSContext* cx, HandleObject obj,
   }
 
   if (obj->is<WasmGcObject>()) {
+    if (UsesChromiumErrors(cx)) {
+      return ReportChromiumError(cx, JSEXN_TYPEERR,
+                                 "WebAssembly objects are opaque", {});
+    }
     return result.failCantPreventExtensions();
   }
 
@@ -2239,9 +2247,15 @@ bool js::ToPropertyKeySlow(JSContext* cx, HandleValue argument,
 bool js::IsPrototypeOf(JSContext* cx, HandleObject protoObj, JSObject* obj,
                        bool* result) {
   RootedObject obj2(cx, obj);
+  uint32_t proxies = 0;
   for (;;) {
     // The [[Prototype]] chain might be cyclic.
     if (!CheckForInterrupt(cx)) {
+      return false;
+    }
+    if (obj2->is<ProxyObject>() && ++proxies > ChromiumMaxProxyPrototypes &&
+        cx->realm()->creationOptions().chromiumProfile()) {
+      ReportOverRecursed(cx);
       return false;
     }
     if (!GetPrototype(cx, obj2, &obj2)) {
@@ -2383,6 +2397,8 @@ JSObject* js::ToObjectSlowForPropertyAccess(JSContext* cx, JS::HandleValue val,
         return nullptr;
       }
       ReportIsNullOrUndefinedForPropertyAccess(cx, val, valIndex, key);
+    } else if (cx->realm()->creationOptions().chromiumProfile()) {
+      ReportChromiumNullishElement(cx, val, keyValue);
     } else {
       ReportIsNullOrUndefinedForPropertyAccess(cx, val, valIndex);
     }

@@ -176,6 +176,9 @@ static bool ArgumentsRestrictions(JSContext* cx, HandleFunction fun) {
   // Throw unless the function is a sloppy, normal function.
   // TODO (bug 1057208): ensure semantics are correct for all possible
   // pairings of callee/caller.
+  if (fun->isWasm() && UsesChromiumErrors(cx)) {
+    return true;
+  }
   if (!IsSloppyNormalFunction(fun)) {
     ThrowTypeErrorBehavior(cx);
     return false;
@@ -258,6 +261,9 @@ static bool CallerRestrictions(JSContext* cx, HandleFunction fun) {
   // Throw unless the function is a sloppy, normal function.
   // TODO (bug 1057208): ensure semantics are correct for all possible
   // pairings of callee/caller.
+  if (fun->isWasm() && UsesChromiumErrors(cx)) {
+    return true;
+  }
   if (!IsSloppyNormalFunction(fun)) {
     ThrowTypeErrorBehavior(cx);
     return false;

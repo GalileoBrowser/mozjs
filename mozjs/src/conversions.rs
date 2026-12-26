@@ -30,6 +30,7 @@
 
 use crate::context::JSContext;
 use crate::error::throw_type_error;
+use crate::glue::Servo_UsesChromiumProfile;
 use crate::jsapi::Heap;
 use crate::jsapi::JS;
 use crate::jsapi::{JSObject, JSString};
@@ -40,7 +41,7 @@ use crate::rooted;
 use crate::rust::for_of;
 use crate::rust::maybe_wrap_value;
 use crate::rust::wrappers2::{
-    AssertSameCompartment, JS_DefineElement, JS_GetLatin1StringCharsAndLength,
+    AssertSameCompartment, CurrentGlobalOrNull, JS_DefineElement, JS_GetLatin1StringCharsAndLength,
     JS_GetTwoByteStringCharsAndLength, JS_NewStringCopyUTF8N, NewArrayObject1,
 };
 use crate::rust::ForOfIterationFailure;
@@ -51,7 +52,7 @@ use libc;
 use log::debug;
 use num_traits::PrimInt;
 use std::borrow::Cow;
-use std::ffi::CStr;
+use std::ffi::{CStr, CString};
 use std::ops::ControlFlow;
 use std::ptr::NonNull;
 use std::rc::Rc;
@@ -106,11 +107,14 @@ pub trait Number {
     const MIN: Self;
     /// Largest finite number this type can represent
     const MAX: Self;
+    /// What Web IDL calls this type.
+    const NAME: &'static str;
 }
 
 macro_rules! impl_num {
-    ($N:ty, $zero:expr, $min:expr, $max:expr) => {
+    ($N:ty, $name:expr, $zero:expr, $min:expr, $max:expr) => {
         impl Number for $N {
+            const NAME: &'static str = $name;
             const ZERO: $N = $zero;
             const MIN: $N = $min;
             const MAX: $N = $max;
@@ -119,18 +123,18 @@ macro_rules! impl_num {
 }
 
 // lower upper bound per: https://webidl.spec.whatwg.org/#abstract-opdef-converttoint
-impl_num!(u8, 0, u8::MIN, u8::MAX);
-impl_num!(u16, 0, u16::MIN, u16::MAX);
-impl_num!(u32, 0, u32::MIN, u32::MAX);
-impl_num!(u64, 0, 0, (1 << 53) - 1);
+impl_num!(u8, "octet", 0, u8::MIN, u8::MAX);
+impl_num!(u16, "unsigned short", 0, u16::MIN, u16::MAX);
+impl_num!(u32, "unsigned long", 0, u32::MIN, u32::MAX);
+impl_num!(u64, "unsigned long long", 0, 0, (1 << 53) - 1);
 
-impl_num!(i8, 0, i8::MIN, i8::MAX);
-impl_num!(i16, 0, i16::MIN, i16::MAX);
-impl_num!(i32, 0, i32::MIN, i32::MAX);
-impl_num!(i64, 0, -(1 << 53) + 1, (1 << 53) - 1);
+impl_num!(i8, "byte", 0, i8::MIN, i8::MAX);
+impl_num!(i16, "short", 0, i16::MIN, i16::MAX);
+impl_num!(i32, "long", 0, i32::MIN, i32::MAX);
+impl_num!(i64, "long long", 0, -(1 << 53) + 1, (1 << 53) - 1);
 
-impl_num!(f32, 0.0, f32::MIN, f32::MAX);
-impl_num!(f64, 0.0, f64::MIN, f64::MAX);
+impl_num!(f32, "float", 0.0, f32::MIN, f32::MAX);
+impl_num!(f64, "double", 0.0, f64::MIN, f64::MAX);
 
 /// A trait to convert Rust types to `JSVal`s.
 pub trait ToJSValConvertible {
@@ -205,6 +209,28 @@ pub enum ConversionBehavior {
     Clamp,
 }
 
+/// Whether the current realm presents itself as Chromium. Its conversions fail
+/// with Chromium's texts.
+pub fn uses_chromium_texts(cx: &JSContext) -> bool {
+    unsafe { Servo_UsesChromiumProfile(CurrentGlobalOrNull(cx)) }
+}
+
+fn throw_out_of_range<D: Number>(cx: &mut JSContext, d: f64) {
+    if !uses_chromium_texts(cx) {
+        throw_type_error(cx, c"value out of range in an EnforceRange argument");
+        return;
+    }
+    let name = D::NAME;
+    let text = if d.is_nan() {
+        format!("Value is not of type '{name}'.")
+    } else if d.is_infinite() {
+        format!("Value is infinite and not of type '{name}'.")
+    } else {
+        format!("Value is outside the '{name}' value range.")
+    };
+    throw_type_error(cx, &CString::new(text).unwrap());
+}
+
 /// Try to cast the number to a smaller type, but
 /// if it doesn't fit, it will return an error.
 // https://searchfox.org/mozilla-esr128/rev/1aa97f9d67f7a7231e62af283eaa02a6b31380e1/dom/bindings/PrimitiveConversions.h#166
@@ -214,7 +240,7 @@ where
     f64: As<D>,
 {
     if d.is_infinite() {
-        throw_type_error(cx, c"value out of range in an EnforceRange argument");
+        throw_out_of_range::<D>(cx, d);
         return Err(());
     }
 
@@ -222,7 +248,7 @@ where
     if D::MIN.cast() <= rounded && rounded <= D::MAX.cast() {
         Ok(ConversionResult::Success(rounded.cast()))
     } else {
-        throw_type_error(cx, c"value out of range in an EnforceRange argument");
+        throw_out_of_range::<D>(cx, d);
         Err(())
     }
 }
@@ -760,7 +786,11 @@ impl<C: Clone, T: FromJSValConvertible<Config = C>> FromJSValConvertible for Vec
         option: C,
     ) -> Result<ConversionResult<Vec<T>>, ()> {
         if !value.is_object() {
-            return Ok(ConversionResult::Failure(c"Value is not an object".into()));
+            return Ok(ConversionResult::Failure(if uses_chromium_texts(cx) {
+                c"The provided value cannot be converted to a sequence.".into()
+            } else {
+                c"Value is not an object".into()
+            }));
         }
 
         let mut return_value = vec![];
@@ -780,7 +810,11 @@ impl<C: Clone, T: FromJSValConvertible<Config = C>> FromJSValConvertible for Vec
         match result {
             Ok(_) => Ok(ConversionResult::Success(return_value)),
             Err(ForOfIterationFailure::ValueIsNotIterable) => {
-                Ok(ConversionResult::Failure(c"Value is not iterable".into()))
+                Ok(ConversionResult::Failure(if uses_chromium_texts(cx) {
+                    c"The object must have a callable @@iterator property.".into()
+                } else {
+                    c"Value is not iterable".into()
+                }))
             }
             Err(ForOfIterationFailure::JSFailed) => Err(()),
             Err(ForOfIterationFailure::Other(error)) => {
@@ -829,7 +863,12 @@ impl FromJSValConvertible for *mut JSObject {
         _option: (),
     ) -> Result<ConversionResult<*mut JSObject>, ()> {
         if !value.is_object() {
-            throw_type_error(cx, c"value is not an object");
+            let error = if uses_chromium_texts(cx) {
+                c"Failed to convert value to 'object'."
+            } else {
+                c"value is not an object"
+            };
+            throw_type_error(cx, error);
             return Err(());
         }
 

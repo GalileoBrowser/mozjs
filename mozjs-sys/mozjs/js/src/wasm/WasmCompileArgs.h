@@ -27,6 +27,7 @@
 #include "wasm/WasmBinaryTypes.h"
 #include "wasm/WasmConstants.h"
 #include "wasm/WasmShareable.h"
+#include "mozilla/Atomics.h"
 
 namespace js {
 namespace wasm {
@@ -126,6 +127,7 @@ struct FeatureOptions {
 
   // Parse the compile options bag.
   [[nodiscard]] bool init(JSContext* cx, HandleValue val);
+  [[nodiscard]] bool initLikeChromium(JSContext* cx, HandleValue val);
 };
 
 // Describes the features that control wasm compilation.
@@ -232,6 +234,15 @@ struct CompileArgs : ShareableBase<CompileArgs> {
   bool debugEnabled;
   bool forceTiering;
 
+  // Set if the realm presents itself as Chromium. The code section is kept
+  // then, as V8's errors depend on the instruction, and the hash that is part
+  // of the name of the module's script is known once it is compiled.
+  bool isChromium = false;
+  mutable uint32_t chromiumHash = 0;
+  // The kinds of exception handling in the functions, which may not be mixed:
+  // 1 for the legacy instructions, 2 for those with exception references.
+  mutable mozilla::Atomic<uint32_t, mozilla::Relaxed> exceptionKinds{0};
+
   FeatureArgs features;
 
   // CompileArgs has several constructors:
@@ -257,7 +268,8 @@ struct CompileArgs : ShareableBase<CompileArgs> {
                                           ScriptedCaller&& scriptedCaller,
                                           const FeatureOptions& options,
                                           bool reportOOM = false);
-  static SharedCompileArgs buildForValidation(const FeatureArgs& args);
+  static SharedCompileArgs buildForValidation(const FeatureArgs& args,
+                                              bool isChromium = false);
 
   explicit CompileArgs()
       : scriptedCaller(),

@@ -58,9 +58,11 @@
 #include "wasm/WasmBaselineCompile.h"
 #include "wasm/WasmBuiltinModule.h"
 #include "wasm/WasmBuiltins.h"
+#include "wasm/WasmChromium.h"
 #include "wasm/WasmCompile.h"
 #include "wasm/WasmDebug.h"
 #include "wasm/WasmFeatures.h"
+#include "wasm/WasmGcObject.h"
 #include "wasm/WasmInstance.h"
 #include "wasm/WasmIonCompile.h"
 #include "wasm/WasmMemory.h"
@@ -77,6 +79,7 @@
 #include "vm/JSObject-inl.h"
 #include "vm/NativeObject-inl.h"
 #include "wasm/WasmInstance-inl.h"
+#include "builtin/DataViewObject.h"
 
 /*
  * [SMDOC] WebAssembly code rules (evolving)
@@ -108,6 +111,197 @@ static bool ThrowCompileOutOfMemory(JSContext* cx) {
   // object is nicer for users in these circumstances.
   JS_ReportErrorNumberASCII(cx, GetErrorMessage, nullptr, JSMSG_OUT_OF_MEMORY);
   return false;
+}
+
+// ============================================================================
+// Errors in V8's words
+
+static thread_local const char* currentChromiumApi = nullptr;
+
+AutoChromiumApi::AutoChromiumApi(const char* name)
+    : previous_(currentChromiumApi) {
+  currentChromiumApi = name;
+}
+AutoChromiumApi::~AutoChromiumApi() { currentChromiumApi = previous_; }
+const char* AutoChromiumApi::current() { return currentChromiumApi; }
+
+bool wasm::ReportChromiumApiError(JSContext* cx, const char* text,
+                                  JSExnType type) {
+  const char* api = AutoChromiumApi::current();
+  return api ? ReportChromiumError(cx, type, "%: %", {api, text})
+             : ReportChromiumError(cx, type, "%", {text});
+}
+
+bool wasm::ReportChromiumImportError(JSContext* cx, const Module& module,
+                                     DefinitionKind kind, uint32_t index,
+                                     const char* text) {
+  const ImportVector& imports = module.moduleMeta().imports;
+  size_t position = 0;
+  for (; position < imports.length(); position++) {
+    if (imports[position].kind == kind && index-- == 0) {
+      break;
+    }
+  }
+  MOZ_RELEASE_ASSERT(position < imports.length());
+  RootedString moduleName(cx, imports[position].module.toJSString(cx));
+  RootedString fieldName(
+      cx, moduleName ? imports[position].field.toJSString(cx) : nullptr);
+  if (!fieldName) {
+    return false;
+  }
+  UniqueChars moduleChars = EncodeChromiumMessage(cx, moduleName);
+  UniqueChars fieldChars =
+      moduleChars ? EncodeChromiumMessage(cx, fieldName) : nullptr;
+  if (!fieldChars) {
+    return false;
+  }
+  char number[24];
+  SprintfLiteral(number, "%zu", position);
+  return ReportChromiumError(
+      cx, JSEXN_WASMLINKERROR, "%: Import #% \"%\" \"%\": %",
+      {AutoChromiumApi::current(), number, moduleChars.get(), fieldChars.get(),
+       text});
+}
+
+// V8 has no error for missing arguments: they are undefined.
+static bool RequireAtLeast(JSContext* cx, const CallArgs& args,
+                           const char* name, unsigned required) {
+  return UsesChromiumErrors(cx) || args.requireAtLeast(cx, name, required);
+}
+
+static bool ThrowIfNotConstructingWasm(JSContext* cx, const CallArgs& args,
+                                       const char* name) {
+  if (!args.isConstructing() && UsesChromiumErrors(cx)) {
+    UniqueChars text(
+        JS_smprintf("WebAssembly.%s must be invoked with 'new'", name));
+    if (!text) {
+      ReportOutOfMemory(cx);
+      return false;
+    }
+    return ReportChromiumApiError(cx, text.get());
+  }
+  return ThrowIfNotConstructing(cx, args, name);
+}
+
+// Report |errorNumber|, or |text| in realms that have V8's errors.
+static bool ThrowWasmError(JSContext* cx, unsigned errorNumber,
+                           const char* text) {
+  if (UsesChromiumErrors(cx)) {
+    return ReportChromiumApiError(cx, text);
+  }
+  JS_ReportErrorNumberUTF8(cx, GetErrorMessage, nullptr, errorNumber);
+  return false;
+}
+
+// What V8 says about |value|, which can't be converted to |type|.
+static const char* ChromiumReferenceError(RefType type, HandleValue value) {
+  const bool isNull = value.isNull();
+  switch (type.kind()) {
+    case RefType::Func:
+      return "function-typed object must be null (if nullable) or a Wasm "
+             "function object";
+    case RefType::Extern:
+      return "null is not allowed for (ref extern)";
+    case RefType::Any:
+      return "null is not allowed for (ref any)";
+    case RefType::Eq:
+      return "eqref object must be null (if nullable), or a wasm struct/array, "
+             "or a Number that fits in i31ref range";
+    case RefType::I31:
+      return "i31ref object must be null (if nullable) or a Number that fits "
+             "in i31ref range";
+    case RefType::Struct:
+      return "structref object must be null (if nullable) or a wasm struct";
+    case RefType::Array:
+      return "arrayref object must be null (if nullable) or a wasm array";
+    case RefType::Exn:
+      return isNull && type.isNullable() ? "invalid type (ref null exn)"
+                                         : "invalid type (ref exn)";
+    case RefType::NoExn:
+      return isNull && type.isNullable() ? "invalid type (ref null noexn)"
+                                         : "only null allowed for null types";
+    case RefType::NoFunc:
+    case RefType::NoExtern:
+    case RefType::None:
+      return "only null allowed for null types";
+    case RefType::TypeRef:
+      if (value.isObject() && value.toObject().is<JSFunction>() &&
+          value.toObject().as<JSFunction>().isWasm()) {
+        return "assigned exported function has to be a subtype of the "
+               "expected type";
+      }
+      if (value.isObject() && value.toObject().is<WasmGcObject>()) {
+        return "object is not a subtype of expected type";
+      }
+      return "JS object does not match expected wasm type";
+    default:
+      return "invalid type (ref cont)";
+  }
+}
+
+// A conversion to |type| failed: report it as |prefix|, V8's text and |suffix|
+// instead.
+static bool RewordReferenceError(JSContext* cx, RefType type, HandleValue value,
+                                 const char* prefix, const char* suffix = "") {
+  if (!UsesChromiumErrors(cx) || !cx->isExceptionPending() ||
+      cx->isThrowingOutOfMemory()) {
+    return false;
+  }
+  const char* reason = ChromiumReferenceError(type, value);
+  cx->clearPendingException();
+  UniqueChars text(JS_smprintf("%s%s%s", prefix, reason, suffix));
+  if (!text) {
+    ReportOutOfMemory(cx);
+    return false;
+  }
+  return ReportChromiumApiError(cx, text.get());
+}
+
+// The type that the property |name| of a descriptor is, for V8 only a few.
+template <typename Type>
+static bool ToDescriptorType(JSContext* cx, HandleValue value,
+                             bool (*convert)(JSContext*, HandleValue, Type*),
+                             const char* text, Type* type) {
+  if (!UsesChromiumErrors(cx)) {
+    return convert(cx, value, type);
+  }
+  RootedString string(cx, ToString<CanGC>(cx, value));
+  JSLinearString* linear = string ? string->ensureLinear(cx) : nullptr;
+  if (!linear) {
+    return false;
+  }
+  RootedValue name(cx, StringValue(string));
+  // V8's name for functions is anyfunc, and it has none for null types.
+  bool isKnown = true;
+  for (const char* other : {"funcref", "contref", "nullref", "nullfuncref",
+                            "nullexternref", "nullexnref", "nullcontref"}) {
+    isKnown = isKnown && !StringEqualsAscii(linear, other);
+  }
+  if constexpr (std::is_same_v<Type, RefType>) {
+    isKnown = isKnown && !StringEqualsLiteral(linear, "exnref");
+  }
+  if (isKnown && convert(cx, name, type)) {
+    return true;
+  }
+  if (cx->isThrowingOutOfMemory()) {
+    return false;
+  }
+  cx->clearPendingException();
+  return ReportChromiumApiError(cx, text);
+}
+
+// The error of this engine's compiler like V8's: the offset comes last.
+static UniqueChars ChromiumCompileError(const char* api, const char* error) {
+  constexpr char start[] = "at offset ";
+  if (strncmp(error, start, sizeof(start) - 1) == 0) {
+    char* end;
+    unsigned long offset = strtoul(error + sizeof(start) - 1, &end, 10);
+    if (strncmp(end, ": ", 2) == 0) {
+      return JS_smprintf("%s%s%s @+%lu", api ? api : "", api ? ": " : "",
+                         end + 2, offset);
+    }
+  }
+  return JS_smprintf("%s%s%s", api ? api : "", api ? ": " : "", error);
 }
 
 // ============================================================================
@@ -191,6 +385,8 @@ bool js::wasm::GetImports(JSContext* cx, const Module& module,
   bool isImportedStringModule = false;
   RootedValue importFieldValue(cx);
 
+  uint32_t functionIndex = 0;
+  uint32_t memoryIndex = 0;
   uint32_t tagIndex = 0;
   const TagDescVector& tags = codeMeta.tags;
   uint32_t globalIndex = 0;
@@ -299,8 +495,13 @@ bool js::wasm::GetImports(JSContext* cx, const Module& module,
 
     switch (import.kind) {
       case DefinitionKind::Function: {
+        const uint32_t index = functionIndex++;
         if (!IsCallableImport(importFieldValue) &&
             !IsWasmSuspendingWrapper(importFieldValue)) {
+          if (UsesChromiumErrors(cx)) {
+            return ReportChromiumImportError(cx, module, DefinitionKind::Function,
+                                             index, "function import requires a callable");
+          }
           return ThrowBadImportType(cx, import.field, "Function");
         }
 
@@ -315,11 +516,44 @@ bool js::wasm::GetImports(JSContext* cx, const Module& module,
         const uint32_t index = tableIndex++;
         if (!importFieldValue.isObject() ||
             !importFieldValue.toObject().is<WasmTableObject>()) {
+          if (UsesChromiumErrors(cx)) {
+            return ReportChromiumImportError(cx, module, DefinitionKind::Table,
+                                             index, "table import requires a WebAssembly.Table");
+          }
           return ThrowBadImportType(cx, import.field, "Table");
         }
 
         Rooted<WasmTableObject*> obj(
             cx, &importFieldValue.toObject().as<WasmTableObject>());
+        const TableDesc& desc = tables[index];
+        if (UsesChromiumErrors(cx)) {
+          // V8 looks at the size before the type.
+          const uint64_t length = obj->table().length();
+          UniqueChars text;
+          if (length < desc.initialLength()) {
+            text = JS_smprintf("table import %zu is smaller than initial %" PRIu64
+                               ", got %" PRIu64,
+                               i, uint64_t(desc.initialLength()), length);
+          } else if (desc.maximumLength() && !obj->table().maximum()) {
+            text = JS_smprintf(
+                "table import %zu has no maximum length; required: %" PRIu64, i,
+                uint64_t(*desc.maximumLength()));
+          } else if (desc.maximumLength() &&
+                     *obj->table().maximum() > *desc.maximumLength()) {
+            text = JS_smprintf("table import %zu has a larger maximum size %" PRIx64
+                               " than the module's declared maximum %" PRIu64,
+                               i, uint64_t(*obj->table().maximum()),
+                               uint64_t(*desc.maximumLength()));
+          }
+          if (text) {
+            return ReportChromiumApiError(cx, text.get(), JSEXN_WASMLINKERROR);
+          }
+          if (obj->table().elemType() != desc.elemType()) {
+            return ReportChromiumImportError(
+                cx, module, DefinitionKind::Table, index,
+                "imported table does not match the expected type");
+          }
+        }
         if (obj->table().elemType() != tables[index].elemType()) {
           JS_ReportErrorNumberUTF8(cx, GetErrorMessage, nullptr,
                                    JSMSG_WASM_BAD_TBL_TYPE_LINK);
@@ -333,8 +567,13 @@ bool js::wasm::GetImports(JSContext* cx, const Module& module,
         break;
       }
       case DefinitionKind::Memory: {
+        memoryIndex++;
         if (!importFieldValue.isObject() ||
             !importFieldValue.toObject().is<WasmMemoryObject>()) {
+          if (UsesChromiumErrors(cx)) {
+            return ReportChromiumImportError(cx, module, DefinitionKind::Memory,
+                                             memoryIndex - 1, "memory import must be a WebAssembly.Memory object");
+          }
           return ThrowBadImportType(cx, import.field, "Memory");
         }
 
@@ -349,6 +588,10 @@ bool js::wasm::GetImports(JSContext* cx, const Module& module,
         const uint32_t index = tagIndex++;
         if (!importFieldValue.isObject() ||
             !importFieldValue.toObject().is<WasmTagObject>()) {
+          if (UsesChromiumErrors(cx)) {
+            return ReportChromiumImportError(cx, module, DefinitionKind::Tag,
+                                             index, "tag import requires a WebAssembly.Tag");
+          }
           return ThrowBadImportType(cx, import.field, "Tag");
         }
 
@@ -358,6 +601,11 @@ bool js::wasm::GetImports(JSContext* cx, const Module& module,
         // Checks whether the signature of the imported exception object matches
         // the signature declared in the exception import's TagDesc.
         if (!TagType::matches(*obj->tagType(), *tags[index].type)) {
+          if (UsesChromiumErrors(cx)) {
+            return ReportChromiumImportError(
+                cx, module, DefinitionKind::Tag, index,
+                "imported tag does not match the expected type");
+          }
           UniqueChars fieldQuoted = import.field.toQuotedString(cx);
           UniqueChars moduleQuoted = import.module.toQuotedString(cx);
           if (!fieldQuoted || !moduleQuoted) {
@@ -388,6 +636,11 @@ bool js::wasm::GetImports(JSContext* cx, const Module& module,
               cx, &importFieldValue.toObject().as<WasmGlobalObject>());
 
           if (obj->isMutable() != global.isMutable()) {
+            if (UsesChromiumErrors(cx)) {
+              return ReportChromiumImportError(
+                  cx, module, DefinitionKind::Global, index,
+                  "imported global does not match the expected mutability");
+            }
             JS_ReportErrorNumberUTF8(cx, GetErrorMessage, nullptr,
                                      JSMSG_WASM_BAD_GLOB_MUT_LINK);
             return false;
@@ -396,6 +649,11 @@ bool js::wasm::GetImports(JSContext* cx, const Module& module,
           bool matches = global.isMutable()
                              ? obj->type() == global.type()
                              : ValType::isSubTypeOf(obj->type(), global.type());
+          if (!matches && UsesChromiumErrors(cx)) {
+            return ReportChromiumImportError(
+                cx, module, DefinitionKind::Global, index,
+                "imported global does not match the expected type");
+          }
           if (!matches) {
             JS_ReportErrorNumberUTF8(cx, GetErrorMessage, nullptr,
                                      JSMSG_WASM_BAD_GLOB_TYPE_LINK);
@@ -410,6 +668,21 @@ bool js::wasm::GetImports(JSContext* cx, const Module& module,
           imports->globalObjs[index] = obj;
           val = obj->val();
         } else {
+          if (UsesChromiumErrors(cx)) {
+            if (global.isMutable()) {
+              return ReportChromiumImportError(
+                  cx, module, DefinitionKind::Global, index,
+                  "imported mutable global must be a WebAssembly.Global object");
+            }
+            if (!global.type().isRefType() &&
+                (global.type() == ValType::I64 ? !importFieldValue.isBigInt()
+                                               : !importFieldValue.isNumber())) {
+              return ReportChromiumImportError(
+                  cx, module, DefinitionKind::Global, index,
+                  "global import must be a number, valid Wasm reference, or "
+                  "WebAssembly.Global object");
+            }
+          }
           if (!global.type().isRefType()) {
             if (global.type() == ValType::I64 && !importFieldValue.isBigInt()) {
               return ThrowBadImportType(cx, import.field, "BigInt");
@@ -426,7 +699,18 @@ bool js::wasm::GetImports(JSContext* cx, const Module& module,
           }
 
           if (!Val::fromJSValue(cx, global.type(), importFieldValue, &val)) {
-            return false;
+            const char* text =
+                global.type().isRefType()
+                    ? ChromiumReferenceError(global.type().refType(),
+                                             importFieldValue)
+                    : nullptr;
+            if (!text || !UsesChromiumErrors(cx) ||
+                cx->isThrowingOutOfMemory()) {
+              return false;
+            }
+            cx->clearPendingException();
+            return ReportChromiumImportError(
+                cx, module, DefinitionKind::Global, index, text);
           }
         }
 
@@ -478,7 +762,9 @@ static bool CreateCompileError(JSContext* cx, const ScriptedCaller& caller,
     return false;
   }
 
-  UniqueChars str(JS_smprintf("wasm validation error: %s", error));
+  UniqueChars str(UsesChromiumErrors(cx)
+                      ? ChromiumCompileError(AutoChromiumApi::current(), error)
+                      : JS_smprintf("wasm validation error: %s", error));
   if (!str) {
     return false;
   }
@@ -841,6 +1127,12 @@ static bool EnforceRange(JSContext* cx, HandleValue v, const char* kind,
                                 "must be convertible to a valid number");
       return false;
     }
+    if (UsesChromiumErrors(cx)) {
+      return ReportChromiumApiError(
+          cx, strcmp(kind, "Exception") == 0
+                  ? "Index must be convertible to a valid number"
+                  : "Argument 0 must be convertible to a valid number");
+    }
     JS_ReportErrorNumberUTF8(cx, GetErrorMessage, nullptr,
                              JSMSG_WASM_BAD_ENFORCE_RANGE, kind, noun);
     return false;
@@ -857,6 +1149,12 @@ static bool EnforceRange(JSContext* cx, HandleValue v, const char* kind,
                                 x < 0 ? "must be non-negative"
                                       : "must be in the unsigned long range");
       return false;
+    }
+    if (UsesChromiumErrors(cx)) {
+      UniqueChars text(JS_smprintf(
+          "%s %s", strcmp(kind, "Exception") == 0 ? "Index" : "Argument 0",
+          x < 0 ? "must be non-negative" : "must be in the unsigned long range"));
+      return text ? ReportChromiumApiError(cx, text.get()) : false;
     }
     JS_ReportErrorNumberUTF8(cx, GetErrorMessage, nullptr,
                              JSMSG_WASM_BAD_ENFORCE_RANGE, kind, noun);
@@ -891,6 +1189,15 @@ static bool EnforceRangeBigInt64(JSContext* cx, HandleValue v, const char* kind,
     return false;
   }
   if (!BigInt::isUint64(bi, u64)) {
+    if (UsesChromiumErrors(cx)) {
+      // The sizes of a descriptor are properties.
+      return ReportChromiumApiError(
+          cx, strcmp(noun, "initial size") == 0
+                  ? "Property 'initial' must be in u64 range"
+              : strcmp(noun, "maximum size") == 0
+                  ? "Property 'maximum' must be in u64 range"
+                  : "Argument 0 must be in u64 range");
+    }
     JS_ReportErrorNumberUTF8(cx, GetErrorMessage, nullptr,
                              JSMSG_WASM_BAD_ENFORCE_RANGE, kind, noun);
     return false;
@@ -991,8 +1298,24 @@ static bool GetLimits(JSContext* cx, HandleObject obj, LimitsKind kind,
 
   // The address type has a default value
   if (!addressTypeVal.isUndefined()) {
+    if (UsesChromiumErrors(cx)) {
+      RootedString string(cx, ToString<CanGC>(cx, addressTypeVal));
+      if (!string) {
+        return false;
+      }
+      addressTypeVal.setString(string);
+    }
     if (!ToAddressType(cx, addressTypeVal, &limits->addressType)) {
-      return false;
+      if (!UsesChromiumErrors(cx) || cx->isThrowingOutOfMemory()) {
+        return false;
+      }
+      cx->clearPendingException();
+      UniqueChars name = EncodeChromiumMessage(cx, addressTypeVal.toString());
+      UniqueChars text(
+          name ? JS_smprintf("Unknown address type '%s'; pass 'i32' or 'i64'",
+                             name.get())
+               : nullptr);
+      return text ? ReportChromiumApiError(cx, text.get()) : false;
     }
   }
 
@@ -1010,7 +1333,8 @@ static bool GetLimits(JSContext* cx, HandleObject obj, LimitsKind kind,
 
   bool haveMinimum = false;
 #ifdef ENABLE_WASM_TYPE_REFLECTIONS
-  if (!GetDescriptorAddressValue(cx, obj, "minimum", noun, "initial size",
+  if (!UsesChromiumErrors(cx) &&
+      !GetDescriptorAddressValue(cx, obj, "minimum", noun, "initial size",
                                  limits->addressType, &haveMinimum, &limit)) {
     return false;
   }
@@ -1067,6 +1391,10 @@ static bool GetLimits(JSContext* cx, HandleObject obj, LimitsKind kind,
           ToBoolean(sharedVal) ? Shareable::True : Shareable::False;
 
       if (limits->shared == Shareable::True) {
+        if (!haveMaximum && UsesChromiumErrors(cx)) {
+          return ReportChromiumApiError(
+              cx, "If shared is true, maximum property should be defined.");
+        }
         if (!haveMaximum) {
           JS_ReportErrorNumberASCII(cx, GetErrorMessage, nullptr,
                                     JSMSG_WASM_MISSING_MAXIMUM, noun);
@@ -1132,8 +1460,12 @@ static bool CheckLimits(JSContext* cx, uint64_t validationMax, LimitsKind kind,
   // The descriptor has already been converted. Use those values for
   // diagnostics without re-reading a getter or changing allocation limits.
   const bool chromium = ChromiumWasmDiagnostics(cx);
-  if (chromium && limits->initial > validationMax) {
-    ReportWasmLimit(cx, noun, "initial", limits->initial, validationMax, false);
+  const uint64_t initialMax =
+      kind == LimitsKind::Table && UsesChromiumErrors(cx)
+          ? std::min<uint64_t>(validationMax, MaxTableElemsRuntime)
+          : validationMax;
+  if (chromium && limits->initial > initialMax) {
+    ReportWasmLimit(cx, noun, "initial", limits->initial, initialMax, false);
     return false;
   }
 
@@ -1565,24 +1897,23 @@ static JSString* KindToString(JSContext* cx, const KindNames& names,
 
 /* static */
 bool WasmModuleObject::imports(JSContext* cx, unsigned argc, Value* vp) {
+  AutoChromiumApi api("WebAssembly.Module.imports()");
   CallArgs args = CallArgsFromVp(argc, vp);
 
-  if (!args.requireAtLeast(cx, "WebAssembly.Module.imports", 1)) {
+  if (!RequireAtLeast(cx, args, "WebAssembly.Module.imports", 1)) {
     return false;
   }
 
-  if (!args[0].isObject()) {
-    JS_ReportErrorNumberUTF8(cx, GetErrorMessage, nullptr,
-                             JSMSG_WASM_BAD_MOD_ARG);
-    return false;
+  if (!args.get(0).isObject()) {
+    return ThrowWasmError(cx, JSMSG_WASM_BAD_MOD_ARG,
+                          "Argument 0 must be a WebAssembly.Module");
   }
 
   Rooted<WasmModuleObject*> moduleObj(
       cx, args[0].toObject().maybeUnwrapIf<WasmModuleObject>());
   if (!moduleObj) {
-    JS_ReportErrorNumberUTF8(cx, GetErrorMessage, nullptr,
-                             JSMSG_WASM_BAD_MOD_ARG);
-    return false;
+    return ThrowWasmError(cx, JSMSG_WASM_BAD_MOD_ARG,
+                          "Argument 0 must be a WebAssembly.Module");
   }
 
   KindNames names(cx);
@@ -1723,24 +2054,23 @@ bool WasmModuleObject::imports(JSContext* cx, unsigned argc, Value* vp) {
 
 /* static */
 bool WasmModuleObject::exports(JSContext* cx, unsigned argc, Value* vp) {
+  AutoChromiumApi api("WebAssembly.Module.exports()");
   CallArgs args = CallArgsFromVp(argc, vp);
 
-  if (!args.requireAtLeast(cx, "WebAssembly.Module.exports", 1)) {
+  if (!RequireAtLeast(cx, args, "WebAssembly.Module.exports", 1)) {
     return false;
   }
 
-  if (!args[0].isObject()) {
-    JS_ReportErrorNumberUTF8(cx, GetErrorMessage, nullptr,
-                             JSMSG_WASM_BAD_MOD_ARG);
-    return false;
+  if (!args.get(0).isObject()) {
+    return ThrowWasmError(cx, JSMSG_WASM_BAD_MOD_ARG,
+                          "Argument 0 must be a WebAssembly.Module");
   }
 
   Rooted<WasmModuleObject*> moduleObj(
       cx, args[0].toObject().maybeUnwrapIf<WasmModuleObject>());
   if (!moduleObj) {
-    JS_ReportErrorNumberUTF8(cx, GetErrorMessage, nullptr,
-                             JSMSG_WASM_BAD_MOD_ARG);
-    return false;
+    return ThrowWasmError(cx, JSMSG_WASM_BAD_MOD_ARG,
+                          "Argument 0 must be a WebAssembly.Module");
   }
 
   KindNames names(cx);
@@ -1839,24 +2169,27 @@ bool WasmModuleObject::exports(JSContext* cx, unsigned argc, Value* vp) {
 
 /* static */
 bool WasmModuleObject::customSections(JSContext* cx, unsigned argc, Value* vp) {
+  AutoChromiumApi api("WebAssembly.Module.customSections()");
   CallArgs args = CallArgsFromVp(argc, vp);
 
-  if (!args.requireAtLeast(cx, "WebAssembly.Module.customSections", 2)) {
+  if (!RequireAtLeast(cx, args, "WebAssembly.Module.customSections", 2)) {
     return false;
   }
 
-  if (!args[0].isObject()) {
-    JS_ReportErrorNumberUTF8(cx, GetErrorMessage, nullptr,
-                             JSMSG_WASM_BAD_MOD_ARG);
-    return false;
+  if (!args.get(0).isObject()) {
+    return ThrowWasmError(cx, JSMSG_WASM_BAD_MOD_ARG,
+                          "Argument 0 must be a WebAssembly.Module");
   }
 
   Rooted<WasmModuleObject*> moduleObj(
       cx, args[0].toObject().maybeUnwrapIf<WasmModuleObject>());
   if (!moduleObj) {
-    JS_ReportErrorNumberUTF8(cx, GetErrorMessage, nullptr,
-                             JSMSG_WASM_BAD_MOD_ARG);
-    return false;
+    return ThrowWasmError(cx, JSMSG_WASM_BAD_MOD_ARG,
+                          "Argument 0 must be a WebAssembly.Module");
+  }
+
+  if (args.get(1).isUndefined() && UsesChromiumErrors(cx)) {
+    return ReportChromiumApiError(cx, "Argument 1 is required");
   }
 
   Vector<char, 8> name(cx);
@@ -1973,15 +2306,40 @@ static bool GetBytecodeSource(JSContext* cx, Handle<JSObject*> obj,
 
   SharedMem<uint8_t*> dataPointer;
   size_t byteLength;
-  if (!unwrapped || !IsBufferSource(cx, unwrapped, /*allowShared*/ true,
+  if (!unwrapped ||
+      (unwrapped->is<DataViewObject>() && UsesChromiumErrors(cx)) ||
+      !IsBufferSource(cx, unwrapped, /*allowShared*/ true,
                                     /*allowResizable*/ true, &dataPointer,
                                     &byteLength, isShared)) {
-    JS_ReportErrorNumberUTF8(cx, GetErrorMessage, nullptr, errorNumber);
-    return false;
+    return ThrowWasmError(cx, errorNumber,
+                          "Argument 0 must be a buffer source");
   }
 
   *bytecode = BytecodeSource(dataPointer.unwrap(), byteLength);
   return true;
+}
+
+// V8 looks at the bytes before it reads the options. If |isEmpty| is null, no
+// bytes are an error.
+static bool CheckChromiumBytes(JSContext* cx, HandleValue value,
+                               bool* isEmpty) {
+  BytecodeSource source;
+  bool isShared;
+  RootedObject object(cx, value.isObject() ? &value.toObject() : nullptr);
+  if (!object) {
+    return ReportChromiumApiError(cx, "Argument 0 must be a buffer source");
+  }
+  if (!GetBytecodeSource(cx, object, JSMSG_WASM_BAD_BUF_ARG, &source,
+                         &isShared)) {
+    return false;
+  }
+  if (isEmpty) {
+    *isEmpty = !source.length();
+    return true;
+  }
+  return source.length() ||
+         ReportChromiumApiError(cx, "BufferSource argument is empty",
+                                JSEXN_WASMCOMPILEERROR);
 }
 
 // The same as `GetBytecodeSource`, but instead returns an owned bytecode
@@ -1993,6 +2351,10 @@ static bool GetBytecodeBuffer(JSContext* cx, Handle<JSObject*> obj,
   bool isShared;
   if (!GetBytecodeSource(cx, obj, errorNumber, &source, &isShared)) {
     return false;
+  }
+  if (!source.length() && UsesChromiumErrors(cx)) {
+    return ReportChromiumApiError(cx, "BufferSource argument is empty",
+                                  JSEXN_WASMCOMPILEERROR);
   }
   AutoPinBufferSourceLength pin(cx, obj);
 
@@ -2034,11 +2396,12 @@ static bool GetBytecodeBufferOrSource(JSContext* cx, Handle<JSObject*> obj,
 
 /* static */
 bool WasmModuleObject::construct(JSContext* cx, unsigned argc, Value* vp) {
+  AutoChromiumApi api("WebAssembly.Module()");
   CallArgs callArgs = CallArgsFromVp(argc, vp);
 
   Log(cx, "sync new Module() started");
 
-  if (!ThrowIfNotConstructing(cx, callArgs, "Module")) {
+  if (!ThrowIfNotConstructingWasm(cx, callArgs, "Module")) {
     return false;
   }
 
@@ -2057,18 +2420,19 @@ bool WasmModuleObject::construct(JSContext* cx, unsigned argc, Value* vp) {
     return false;
   }
 
-  if (!callArgs.requireAtLeast(cx, "WebAssembly.Module", 1)) {
+  if (!RequireAtLeast(cx, callArgs, "WebAssembly.Module", 1)) {
     return false;
   }
 
-  if (!callArgs[0].isObject()) {
-    JS_ReportErrorNumberUTF8(cx, GetErrorMessage, nullptr,
-                             JSMSG_WASM_BAD_BUF_ARG);
-    return false;
+  if (!callArgs.get(0).isObject()) {
+    return ThrowWasmError(cx, JSMSG_WASM_BAD_BUF_ARG,
+                          "Argument 0 must be a buffer source");
   }
 
   FeatureOptions options;
-  if (!options.init(cx, callArgs.get(1))) {
+  if ((UsesChromiumErrors(cx) &&
+       !CheckChromiumBytes(cx, callArgs.get(0), nullptr)) ||
+      !options.init(cx, callArgs.get(1))) {
     return false;
   }
 
@@ -2079,6 +2443,7 @@ bool WasmModuleObject::construct(JSContext* cx, unsigned argc, Value* vp) {
   }
 
   UniqueChars error;
+  UniqueChars decodeError;
   UniqueCharsVector warnings;
   SharedModule module;
   {
@@ -2092,14 +2457,28 @@ bool WasmModuleObject::construct(JSContext* cx, unsigned argc, Value* vp) {
       return false;
     }
     AutoPinBufferSourceLength pin(cx, sourceObj.get());
+    if (UsesChromiumErrors(cx)) {
+      if (!bytecode.source().length()) {
+        return ReportChromiumApiError(cx, "BufferSource argument is empty",
+                                      JSEXN_WASMCOMPILEERROR);
+      }
+    }
 
     module = CompileModule(*compileArgs, bytecode, &error, &warnings, nullptr);
+    if (!module && UsesChromiumErrors(cx)) {
+      decodeError = ChromiumDecodeError(bytecode.source());
+    }
   }
 
   if (!ReportCompileWarnings(cx, warnings)) {
     return false;
   }
   if (!module) {
+    if (error && UsesChromiumErrors(cx)) {
+      error = ChromiumCompileError(
+          AutoChromiumApi::current(),
+          decodeError ? decodeError.get() : error.get());
+    }
     if (error) {
       JS_ReportErrorNumberUTF8(cx, GetErrorMessage, nullptr,
                                JSMSG_WASM_COMPILE_ERROR, error.get());
@@ -2234,7 +2613,7 @@ bool WasmComponentObject::construct(JSContext* cx, unsigned argc, Value* vp) {
 
   Log(cx, "sync new Component() started");
 
-  if (!ThrowIfNotConstructing(cx, callArgs, "Component")) {
+  if (!ThrowIfNotConstructingWasm(cx, callArgs, "Component")) {
     return false;
   }
 
@@ -2253,18 +2632,19 @@ bool WasmComponentObject::construct(JSContext* cx, unsigned argc, Value* vp) {
     return false;
   }
 
-  if (!callArgs.requireAtLeast(cx, "WebAssembly.Component", 1)) {
+  if (!RequireAtLeast(cx, callArgs, "WebAssembly.Component", 1)) {
     return false;
   }
 
-  if (!callArgs[0].isObject()) {
-    JS_ReportErrorNumberUTF8(cx, GetErrorMessage, nullptr,
-                             JSMSG_WASM_BAD_BUF_ARG);
-    return false;
+  if (!callArgs.get(0).isObject()) {
+    return ThrowWasmError(cx, JSMSG_WASM_BAD_BUF_ARG,
+                          "Argument 0 must be a buffer source");
   }
 
   FeatureOptions options;
-  if (!options.init(cx, callArgs.get(1))) {
+  if ((UsesChromiumErrors(cx) &&
+       !CheckChromiumBytes(cx, callArgs.get(0), nullptr)) ||
+      !options.init(cx, callArgs.get(1))) {
     return false;
   }
 
@@ -2361,6 +2741,20 @@ const ClassSpec WasmInstanceObject::classSpec_ = {
     ClassSpec::DontDefineConstructor,
 };
 
+// CallNonGenericMethod(), with V8's error for a receiver that isn't |type|.
+template <JS::IsAcceptableThis Test, JS::NativeImpl Impl>
+static bool CallWasmMethod(JSContext* cx, const CallArgs& args,
+                           const char* api, const char* type) {
+  AutoChromiumApi autoApi(api);
+  if (UsesChromiumErrors(cx) && !Test(args.thisv()) &&
+      !(args.thisv().isObject() &&
+        IsCrossCompartmentWrapper(&args.thisv().toObject()))) {
+    UniqueChars text(JS_smprintf("Receiver is not a %s", type));
+    return text ? ReportChromiumApiError(cx, text.get()) : false;
+  }
+  return CallNonGenericMethod<Test, Impl>(cx, args);
+}
+
 static bool IsInstance(HandleValue v) {
   return v.isObject() && v.toObject().is<WasmInstanceObject>();
 }
@@ -2377,7 +2771,8 @@ bool WasmInstanceObject::exportsGetterImpl(JSContext* cx,
 bool WasmInstanceObject::exportsGetter(JSContext* cx, unsigned argc,
                                        Value* vp) {
   CallArgs args = CallArgsFromVp(argc, vp);
-  return CallNonGenericMethod<IsInstance, exportsGetterImpl>(cx, args);
+  return CallWasmMethod<IsInstance, exportsGetterImpl>(cx, args, "WebAssembly.Instance.exports()",
+                                   "WebAssembly.Instance");
 }
 
 const JSPropertySpec WasmInstanceObject::properties[] = {
@@ -2550,30 +2945,29 @@ static bool GetImportArg(JSContext* cx, HandleValue importArg,
 
 /* static */
 bool WasmInstanceObject::construct(JSContext* cx, unsigned argc, Value* vp) {
+  AutoChromiumApi api("WebAssembly.Instance()");
   CallArgs args = CallArgsFromVp(argc, vp);
 
   Log(cx, "sync new Instance() started");
 
-  if (!ThrowIfNotConstructing(cx, args, "Instance")) {
+  if (!ThrowIfNotConstructingWasm(cx, args, "Instance")) {
     return false;
   }
 
-  if (!args.requireAtLeast(cx, "WebAssembly.Instance", 1)) {
+  if (!RequireAtLeast(cx, args, "WebAssembly.Instance", 1)) {
     return false;
   }
 
-  if (!args[0].isObject()) {
-    JS_ReportErrorNumberUTF8(cx, GetErrorMessage, nullptr,
-                             JSMSG_WASM_BAD_MOD_ARG);
-    return false;
+  if (!args.get(0).isObject()) {
+    return ThrowWasmError(cx, JSMSG_WASM_BAD_MOD_ARG,
+                          "Argument 0 must be a WebAssembly.Module");
   }
 
   Rooted<WasmModuleObject*> moduleObj(
       cx, args[0].toObject().maybeUnwrapIf<WasmModuleObject>());
   if (!moduleObj) {
-    JS_ReportErrorNumberUTF8(cx, GetErrorMessage, nullptr,
-                             JSMSG_WASM_BAD_MOD_ARG);
-    return false;
+    return ThrowWasmError(cx, JSMSG_WASM_BAD_MOD_ARG,
+                          "Argument 0 must be a WebAssembly.Module");
   }
 
   RootedObject importObj(cx);
@@ -2763,17 +3157,21 @@ WasmMemoryObject* WasmMemoryObject::create(
 
 /* static */
 bool WasmMemoryObject::construct(JSContext* cx, unsigned argc, Value* vp) {
+  AutoChromiumApi api("WebAssembly.Memory()");
   CallArgs args = CallArgsFromVp(argc, vp);
 
-  if (!ThrowIfNotConstructing(cx, args, "Memory")) {
+  if (!ThrowIfNotConstructingWasm(cx, args, "Memory")) {
     return false;
   }
 
-  if (!args.requireAtLeast(cx, "WebAssembly.Memory", 1)) {
+  if (!RequireAtLeast(cx, args, "WebAssembly.Memory", 1)) {
     return false;
   }
 
   if (!args.get(0).isObject()) {
+    if (UsesChromiumErrors(cx)) {
+      return ReportChromiumApiError(cx, "Argument 0 must be a memory descriptor");
+    }
     JS_ReportErrorNumberUTF8(cx, GetErrorMessage, nullptr,
                              JSMSG_WASM_BAD_DESC_ARG, "memory");
     return false;
@@ -2783,7 +3181,10 @@ bool WasmMemoryObject::construct(JSContext* cx, unsigned argc, Value* vp) {
   Limits limits;
   if (!GetLimits(cx, obj, LimitsKind::Memory, &limits) ||
       !CheckLimits(
-          cx, MaxMemoryPagesValidation(limits.addressType, limits.pageSize),
+          cx,
+          limits.addressType == AddressType::I64 && UsesChromiumErrors(cx)
+              ? ChromiumMaxMemory64Pages
+              : MaxMemoryPagesValidation(limits.addressType, limits.pageSize),
           LimitsKind::Memory, &limits)) {
     return false;
   }
@@ -2877,13 +3278,20 @@ bool WasmMemoryObject::bufferGetterImpl(JSContext* cx, const CallArgs& args) {
   }
 
   args.rval().setObject(*refreshedBuffer);
+  if (memoryObj->isShared() && refreshedBuffer->isExtensible() &&
+      UsesChromiumErrors(cx)) {
+    // As the specification requires of a buffer that is shared.
+    RootedObject shared(cx, refreshedBuffer);
+    return SetIntegrityLevel(cx, shared, IntegrityLevel::Frozen);
+  }
   return true;
 }
 
 /* static */
 bool WasmMemoryObject::bufferGetter(JSContext* cx, unsigned argc, Value* vp) {
   CallArgs args = CallArgsFromVp(argc, vp);
-  return CallNonGenericMethod<IsMemory, bufferGetterImpl>(cx, args);
+  return CallWasmMethod<IsMemory, bufferGetterImpl>(cx, args, "WebAssembly.Memory.buffer",
+                                   "WebAssembly.Memory");
 }
 
 const JSPropertySpec WasmMemoryObject::properties[] = {
@@ -2897,7 +3305,7 @@ bool WasmMemoryObject::growImpl(JSContext* cx, const CallArgs& args) {
   Rooted<WasmMemoryObject*> memory(
       cx, &args.thisv().toObject().as<WasmMemoryObject>());
 
-  if (!args.requireAtLeast(cx, "WebAssembly.Memory.grow", 1)) {
+  if (!RequireAtLeast(cx, args, "WebAssembly.Memory.grow", 1)) {
     return false;
   }
 
@@ -2910,6 +3318,16 @@ bool WasmMemoryObject::growImpl(JSContext* cx, const CallArgs& args) {
   uint32_t ret = grow(memory, delta, cx);
 
   if (ret == uint32_t(-1)) {
+    if (UsesChromiumErrors(cx)) {
+      // The limit is the declared one, or that of any memory.
+      const uint64_t pages = memory->volatilePages().pageCount() + delta;
+      const mozilla::Maybe<Pages> maximum = memory->sourceMaxPages();
+      return ReportChromiumApiError(
+          cx, maximum && pages > maximum->pageCount()
+                  ? "Maximum memory size exceeded"
+                  : "Unable to grow instance memory",
+          JSEXN_RANGEERR);
+    }
     JS_ReportErrorNumberUTF8(cx, GetErrorMessage, nullptr, JSMSG_WASM_BAD_GROW,
                              "memory");
     return false;
@@ -2927,7 +3345,8 @@ bool WasmMemoryObject::growImpl(JSContext* cx, const CallArgs& args) {
 /* static */
 bool WasmMemoryObject::grow(JSContext* cx, unsigned argc, Value* vp) {
   CallArgs args = CallArgsFromVp(argc, vp);
-  return CallNonGenericMethod<IsMemory, growImpl>(cx, args);
+  return CallWasmMethod<IsMemory, growImpl>(cx, args, "WebAssembly.Memory.grow()",
+                                   "WebAssembly.Memory");
 }
 
 /* static */
@@ -2935,7 +3354,7 @@ bool WasmMemoryObject::discardImpl(JSContext* cx, const CallArgs& args) {
   Rooted<WasmMemoryObject*> memory(
       cx, &args.thisv().toObject().as<WasmMemoryObject>());
 
-  if (!args.requireAtLeast(cx, "WebAssembly.Memory.discard", 2)) {
+  if (!RequireAtLeast(cx, args, "WebAssembly.Memory.discard", 2)) {
     return false;
   }
 
@@ -3454,17 +3873,21 @@ WasmTableObject* WasmTableObject::create(JSContext* cx, const TableType& type,
 
 /* static */
 bool WasmTableObject::construct(JSContext* cx, unsigned argc, Value* vp) {
+  AutoChromiumApi api("WebAssembly.Table()");
   CallArgs args = CallArgsFromVp(argc, vp);
 
-  if (!ThrowIfNotConstructing(cx, args, "Table")) {
+  if (!ThrowIfNotConstructingWasm(cx, args, "Table")) {
     return false;
   }
 
-  if (!args.requireAtLeast(cx, "WebAssembly.Table", 1)) {
+  if (!RequireAtLeast(cx, args, "WebAssembly.Table", 1)) {
     return false;
   }
 
   if (!args.get(0).isObject()) {
+    if (UsesChromiumErrors(cx)) {
+      return ReportChromiumApiError(cx, "Argument 0 must be a table descriptor");
+    }
     JS_ReportErrorNumberUTF8(cx, GetErrorMessage, nullptr,
                              JSMSG_WASM_BAD_DESC_ARG, "table");
     return false;
@@ -3484,7 +3907,10 @@ bool WasmTableObject::construct(JSContext* cx, unsigned argc, Value* vp) {
   }
 
   RefType elemType;
-  if (!ToRefType(cx, elementVal, &elemType)) {
+  if (!ToDescriptorType(cx, elementVal, ToRefType,
+                        "Descriptor property 'element' must be a WebAssembly "
+                        "reference type",
+                        &elemType)) {
     return false;
   }
 
@@ -3518,7 +3944,11 @@ bool WasmTableObject::construct(JSContext* cx, unsigned argc, Value* vp) {
   RootedValue initValue(
       cx, args.length() < 2 ? RefTypeDefaultValue(elemType) : args[1]);
   if (!CheckRefType(cx, elemType, initValue)) {
-    return false;
+    return RewordReferenceError(
+        cx, elemType, initValue,
+        "Argument 2 must be undefined or a value of type compatible with the "
+        "type of the new table: ",
+        ".");
   }
 
   // Skip initializing the table if the fill value is null, as that is the
@@ -3562,7 +3992,8 @@ bool WasmTableObject::lengthGetterImpl(JSContext* cx, const CallArgs& args) {
 /* static */
 bool WasmTableObject::lengthGetter(JSContext* cx, unsigned argc, Value* vp) {
   CallArgs args = CallArgsFromVp(argc, vp);
-  return CallNonGenericMethod<IsTable, lengthGetterImpl>(cx, args);
+  return CallWasmMethod<IsTable, lengthGetterImpl>(cx, args, "WebAssembly.Table.length()",
+                                   "WebAssembly.Table");
 }
 
 const JSPropertySpec WasmTableObject::properties[] = {
@@ -3592,6 +4023,15 @@ static bool EnforceTableAddressValue(JSContext* cx, HandleValue v,
   static_assert(MaxTableElemsRuntime < UINT32_MAX);
   *result = result64 > UINT32_MAX ? UINT32_MAX : uint32_t(result64);
 
+  if (isAddress && *result >= table.length() && UsesChromiumErrors(cx)) {
+    UniqueChars type = ToString(table.elemType(), nullptr);
+    UniqueChars text(
+        type ? JS_smprintf("invalid address %" PRIu64 " in %s table of size %u",
+                           result64, type.get(), table.length())
+             : nullptr);
+    return text ? ReportChromiumApiError(cx, text.get(), JSEXN_RANGEERR)
+                : false;
+  }
   if (isAddress && *result >= table.length()) {
     JS_ReportErrorNumberASCII(cx, GetErrorMessage, nullptr,
                               JSMSG_WASM_BAD_RANGE, "Table", noun);
@@ -3628,7 +4068,7 @@ bool WasmTableObject::getImpl(JSContext* cx, const CallArgs& args) {
       cx, &args.thisv().toObject().as<WasmTableObject>());
   const Table& table = tableObj->table();
 
-  if (!args.requireAtLeast(cx, "WebAssembly.Table.get", 1)) {
+  if (!RequireAtLeast(cx, args, "WebAssembly.Table.get", 1)) {
     return false;
   }
 
@@ -3644,7 +4084,8 @@ bool WasmTableObject::getImpl(JSContext* cx, const CallArgs& args) {
 /* static */
 bool WasmTableObject::get(JSContext* cx, unsigned argc, Value* vp) {
   CallArgs args = CallArgsFromVp(argc, vp);
-  return CallNonGenericMethod<IsTable, getImpl>(cx, args);
+  return CallWasmMethod<IsTable, getImpl>(cx, args, "WebAssembly.Table.get()",
+                                   "WebAssembly.Table");
 }
 
 /* static */
@@ -3653,7 +4094,7 @@ bool WasmTableObject::setImpl(JSContext* cx, const CallArgs& args) {
       cx, &args.thisv().toObject().as<WasmTableObject>());
   Table& table = tableObj->table();
 
-  if (!args.requireAtLeast(cx, "WebAssembly.Table.set", 1)) {
+  if (!RequireAtLeast(cx, args, "WebAssembly.Table.set", 1)) {
     return false;
   }
 
@@ -3666,7 +4107,8 @@ bool WasmTableObject::setImpl(JSContext* cx, const CallArgs& args) {
   RootedValue fillValue(
       cx, args.length() < 2 ? RefTypeDefaultValue(table.elemType()) : args[1]);
   if (!tableObj->fillRange(cx, address, 1, fillValue)) {
-    return false;
+    return RewordReferenceError(cx, table.elemType(), fillValue,
+                                "Argument 1 is invalid for table: ");
   }
 
   args.rval().setUndefined();
@@ -3676,7 +4118,8 @@ bool WasmTableObject::setImpl(JSContext* cx, const CallArgs& args) {
 /* static */
 bool WasmTableObject::set(JSContext* cx, unsigned argc, Value* vp) {
   CallArgs args = CallArgsFromVp(argc, vp);
-  return CallNonGenericMethod<IsTable, setImpl>(cx, args);
+  return CallWasmMethod<IsTable, setImpl>(cx, args, "WebAssembly.Table.set()",
+                                   "WebAssembly.Table");
 }
 
 /* static */
@@ -3685,7 +4128,7 @@ bool WasmTableObject::growImpl(JSContext* cx, const CallArgs& args) {
       cx, &args.thisv().toObject().as<WasmTableObject>());
   Table& table = tableObj->table();
 
-  if (!args.requireAtLeast(cx, "WebAssembly.Table.grow", 1)) {
+  if (!RequireAtLeast(cx, args, "WebAssembly.Table.grow", 1)) {
     return false;
   }
 
@@ -3699,11 +4142,17 @@ bool WasmTableObject::growImpl(JSContext* cx, const CallArgs& args) {
       cx, args.length() < 2 ? RefTypeDefaultValue(table.elemType()) : args[1]);
   Rooted<wasm::AnyRef> fillRef(cx);
   if (!CheckRefType(cx, table.elemType(), fillValue, &fillRef)) {
-    return false;
+    return RewordReferenceError(cx, table.elemType(), fillValue,
+                                "Argument 1 is invalid: ");
   }
 
   uint32_t oldLength = table.grow(delta);
 
+  if (oldLength == uint32_t(-1) && UsesChromiumErrors(cx)) {
+    UniqueChars text(JS_smprintf("failed to grow table by %u", delta));
+    return text ? ReportChromiumApiError(cx, text.get(), JSEXN_RANGEERR)
+                : false;
+  }
   if (oldLength == uint32_t(-1)) {
     JS_ReportErrorNumberUTF8(cx, GetErrorMessage, nullptr, JSMSG_WASM_BAD_GROW,
                              "table");
@@ -3737,7 +4186,8 @@ bool WasmTableObject::growImpl(JSContext* cx, const CallArgs& args) {
 /* static */
 bool WasmTableObject::grow(JSContext* cx, unsigned argc, Value* vp) {
   CallArgs args = CallArgsFromVp(argc, vp);
-  return CallNonGenericMethod<IsTable, growImpl>(cx, args);
+  return CallWasmMethod<IsTable, growImpl>(cx, args, "WebAssembly.Table.grow()",
+                                   "WebAssembly.Table");
 }
 
 const JSFunctionSpec WasmTableObject::methods[] = {
@@ -3873,17 +4323,21 @@ WasmGlobalObject* WasmGlobalObject::create(JSContext* cx, HandleVal value,
 
 /* static */
 bool WasmGlobalObject::construct(JSContext* cx, unsigned argc, Value* vp) {
+  AutoChromiumApi api("WebAssembly.Global()");
   CallArgs args = CallArgsFromVp(argc, vp);
 
-  if (!ThrowIfNotConstructing(cx, args, "Global")) {
+  if (!ThrowIfNotConstructingWasm(cx, args, "Global")) {
     return false;
   }
 
-  if (!args.requireAtLeast(cx, "WebAssembly.Global", 1)) {
+  if (!RequireAtLeast(cx, args, "WebAssembly.Global", 1)) {
     return false;
   }
 
   if (!args.get(0).isObject()) {
+    if (UsesChromiumErrors(cx)) {
+      return ReportChromiumApiError(cx, "Argument 0 must be a global descriptor");
+    }
     JS_ReportErrorNumberUTF8(cx, GetErrorMessage, nullptr,
                              JSMSG_WASM_BAD_DESC_ARG, "global");
     return false;
@@ -3904,11 +4358,24 @@ bool WasmGlobalObject::construct(JSContext* cx, unsigned argc, Value* vp) {
   }
 
   ValType globalType;
-  if (!ToValType(cx, typeVal, &globalType)) {
+  if (!ToDescriptorType(cx, typeVal, ToValType,
+                        "Descriptor property 'value' must be a WebAssembly "
+                        "type",
+                        &globalType)) {
     return false;
   }
 
-  if (!globalType.isExposable()) {
+  if (globalType == ValType::V128 && UsesChromiumErrors(cx)) {
+    return ReportChromiumApiError(
+        cx, "A global of type 'v128' cannot be created in JavaScript");
+  }
+  const bool isException =
+      UsesChromiumErrors(cx) && globalType == ValType(RefType::exn());
+  if (isException && args.length() > 1) {
+    return ReportChromiumApiError(
+        cx, ChromiumReferenceError(RefType::exn(), args.get(1)));
+  }
+  if (!globalType.isExposable() && !isException) {
     JS_ReportErrorNumberUTF8(cx, GetErrorMessage, nullptr,
                              JSMSG_WASM_BAD_VAL_TYPE);
     return false;
@@ -3921,11 +4388,14 @@ bool WasmGlobalObject::construct(JSContext* cx, unsigned argc, Value* vp) {
 
   // Override with non-undefined value, if provided.
   RootedValue valueVal(cx);
-  if (globalType.isRefType()) {
+  if (isException) {
+    // It is null.
+  } else if (globalType.isRefType()) {
     valueVal.set(args.length() < 2 ? RefTypeDefaultValue(globalType.refType())
                                    : args[1]);
     if (!Val::fromJSValue(cx, globalType, valueVal, &globalVal)) {
-      return false;
+      return globalType.isRefType() &&
+             RewordReferenceError(cx, globalType.refType(), valueVal, "");
     }
   } else {
     valueVal.set(args.get(1));
@@ -3960,6 +4430,9 @@ static bool IsGlobal(HandleValue v) {
 bool WasmGlobalObject::valueGetterImpl(JSContext* cx, const CallArgs& args) {
   const WasmGlobalObject& globalObj =
       args.thisv().toObject().as<WasmGlobalObject>();
+  if (UsesChromiumErrors(cx) && globalObj.type() == ValType(RefType::exn())) {
+    return ReportChromiumApiError(cx, "invalid type exnref");
+  }
   if (!globalObj.type().isExposable()) {
     JS_ReportErrorNumberUTF8(cx, GetErrorMessage, nullptr,
                              JSMSG_WASM_BAD_VAL_TYPE);
@@ -3969,9 +4442,17 @@ bool WasmGlobalObject::valueGetterImpl(JSContext* cx, const CallArgs& args) {
 }
 
 /* static */
+bool WasmGlobalObject::valueOf(JSContext* cx, unsigned argc, Value* vp) {
+  CallArgs args = CallArgsFromVp(argc, vp);
+  return CallWasmMethod<IsGlobal, valueGetterImpl>(
+      cx, args, "WebAssembly.Global.valueOf()", "WebAssembly.Global");
+}
+
+/* static */
 bool WasmGlobalObject::valueGetter(JSContext* cx, unsigned argc, Value* vp) {
   CallArgs args = CallArgsFromVp(argc, vp);
-  return CallNonGenericMethod<IsGlobal, valueGetterImpl>(cx, args);
+  return CallWasmMethod<IsGlobal, valueGetterImpl>(cx, args, "get WebAssembly.Global.value)",
+                                   "WebAssembly.Global");
 }
 
 /* static */
@@ -3979,13 +4460,18 @@ bool WasmGlobalObject::valueSetterImpl(JSContext* cx, const CallArgs& args) {
   // A missing argument is undefined for attribute setters, as in WebIDL.
   Rooted<WasmGlobalObject*> global(
       cx, &args.thisv().toObject().as<WasmGlobalObject>());
+  if (!global->isMutable() && UsesChromiumErrors(cx)) {
+    return ReportChromiumApiError(
+        cx, "Can't set the value of an immutable global.");
+  }
   if (!global->isMutable()) {
     JS_ReportErrorNumberUTF8(cx, GetErrorMessage, nullptr,
                              JSMSG_WASM_GLOBAL_IMMUTABLE);
     return false;
   }
 
-  if (!global->type().isExposable()) {
+  if (!global->type().isExposable() &&
+      !(UsesChromiumErrors(cx) && global->type() == ValType(RefType::exn()))) {
     JS_ReportErrorNumberUTF8(cx, GetErrorMessage, nullptr,
                              JSMSG_WASM_BAD_VAL_TYPE);
     return false;
@@ -3993,7 +4479,8 @@ bool WasmGlobalObject::valueSetterImpl(JSContext* cx, const CallArgs& args) {
 
   RootedVal val(cx);
   if (!Val::fromJSValue(cx, global->type(), args.get(0), &val)) {
-    return false;
+    return global->type().isRefType() &&
+           RewordReferenceError(cx, global->type().refType(), args.get(0), "");
   }
   global->setVal(val);
 
@@ -4004,7 +4491,8 @@ bool WasmGlobalObject::valueSetterImpl(JSContext* cx, const CallArgs& args) {
 /* static */
 bool WasmGlobalObject::valueSetter(JSContext* cx, unsigned argc, Value* vp) {
   CallArgs args = CallArgsFromVp(argc, vp);
-  return CallNonGenericMethod<IsGlobal, valueSetterImpl>(cx, args);
+  return CallWasmMethod<IsGlobal, valueSetterImpl>(cx, args, "set WebAssembly.Global.value)",
+                                   "WebAssembly.Global");
 }
 
 const JSPropertySpec WasmGlobalObject::properties[] = {
@@ -4018,7 +4506,7 @@ const JSFunctionSpec WasmGlobalObject::methods[] = {
 #ifdef ENABLE_WASM_TYPE_REFLECTIONS
     JS_FN("type", WasmGlobalObject::type, 0, JSPROP_ENUMERATE),
 #endif
-    JS_FN("valueOf", WasmGlobalObject::valueGetter, 0, JSPROP_ENUMERATE),
+    JS_FN("valueOf", WasmGlobalObject::valueOf, 0, JSPROP_ENUMERATE),
     JS_FS_END,
 };
 
@@ -4111,17 +4599,21 @@ static bool IsTag(HandleValue v) {
 }
 
 bool WasmTagObject::construct(JSContext* cx, unsigned argc, Value* vp) {
+  AutoChromiumApi api("WebAssembly.Tag()");
   CallArgs args = CallArgsFromVp(argc, vp);
 
-  if (!ThrowIfNotConstructing(cx, args, "Tag")) {
+  if (!ThrowIfNotConstructingWasm(cx, args, "Tag")) {
     return false;
   }
 
-  if (!args.requireAtLeast(cx, "WebAssembly.Tag", 1)) {
+  if (!RequireAtLeast(cx, args, "WebAssembly.Tag", 1)) {
     return false;
   }
 
   if (!args.get(0).isObject()) {
+    if (UsesChromiumErrors(cx)) {
+      return ReportChromiumApiError(cx, "Argument 0 must be a tag type");
+    }
     JS_ReportErrorNumberUTF8(cx, GetErrorMessage, nullptr,
                              JSMSG_WASM_BAD_DESC_ARG, "tag");
     return false;
@@ -4134,7 +4626,38 @@ bool WasmTagObject::construct(JSContext* cx, unsigned argc, Value* vp) {
   }
 
   ValTypeVector params;
-  if (!ParseValTypes(cx, paramsVal, params)) {
+  if (UsesChromiumErrors(cx)) {
+    // V8 doesn't iterate.
+    if (!paramsVal.isObject()) {
+      return ReportChromiumApiError(
+          cx, "Argument 0 must be a tag type with 'parameters'");
+    }
+    RootedObject list(cx, &paramsVal.toObject());
+    RootedValue length(cx);
+    if (!GetProperty(cx, list, list, cx->names().length, &length)) {
+      return false;
+    }
+    if (!length.isNumber()) {
+      return ReportChromiumApiError(
+          cx, "Argument 0 contains parameters without 'length'");
+    }
+    const double count = length.toNumber();
+    if (count > MaxParams) {
+      return ReportChromiumApiError(cx,
+                                    "Argument 0 contains too many parameters");
+    }
+    RootedValue name(cx);
+    for (uint32_t i = 0; i < count; i++) {
+      ValType type;
+      UniqueChars text(JS_smprintf(
+          "Argument 0 parameter type at index #%u must be a value type", i));
+      if (!text || !GetElement(cx, list, list, i, &name) ||
+          !ToDescriptorType(cx, name, ToValType, text.get(), &type) ||
+          !params.append(type)) {
+        return false;
+      }
+    }
+  } else if (!ParseValTypes(cx, paramsVal, params)) {
     return false;
   }
   if (params.length() > MaxParams) {
@@ -4317,9 +4840,8 @@ bool ExceptionOptions::init(JSContext* cx, HandleValue val) {
   }
 
   if (!val.isObject()) {
-    JS_ReportErrorNumberUTF8(cx, GetErrorMessage, nullptr,
-                             JSMSG_WASM_BAD_EXN_OPTIONS);
-    return false;
+    return ThrowWasmError(cx, JSMSG_WASM_BAD_EXN_OPTIONS,
+                          "Argument 2 is not an object");
   }
   RootedObject obj(cx, &val.toObject());
 
@@ -4334,25 +4856,29 @@ bool ExceptionOptions::init(JSContext* cx, HandleValue val) {
 }
 
 bool WasmExceptionObject::construct(JSContext* cx, unsigned argc, Value* vp) {
+  AutoChromiumApi api("WebAssembly.Exception()");
   CallArgs args = CallArgsFromVp(argc, vp);
 
-  if (!ThrowIfNotConstructing(cx, args, "Exception")) {
+  if (!ThrowIfNotConstructingWasm(cx, args, "Exception")) {
     return false;
   }
 
-  if (!args.requireAtLeast(cx, "WebAssembly.Exception", 2)) {
+  if (!RequireAtLeast(cx, args, "WebAssembly.Exception", 2)) {
     return false;
   }
 
-  if (!IsTag(args[0])) {
-    JS_ReportErrorNumberUTF8(cx, GetErrorMessage, nullptr,
-                             JSMSG_WASM_BAD_EXN_ARG);
-    return false;
+  if (!IsTag(args.get(0))) {
+    return ThrowWasmError(cx, JSMSG_WASM_BAD_EXN_ARG,
+                          "Argument 0 must be a WebAssembly tag");
   }
   Rooted<WasmTagObject*> exnTag(cx, &args[0].toObject().as<WasmTagObject>());
 
   // Per spec, WebAssembly.Exception can't be constructed with
   // WebAssembly.JSTag.
+  if (exnTag->tagType() == sWrappedJSValueTagType && UsesChromiumErrors(cx)) {
+    return ReportChromiumApiError(cx,
+                                  "Argument 0 cannot be WebAssembly.JSTag");
+  }
   if (exnTag->tagType() == sWrappedJSValueTagType) {
     JS_ReportErrorNumberASCII(cx, GetErrorMessage, nullptr,
                               JSMSG_WASM_BAD_JSTAG_WRAP);
@@ -4360,13 +4886,29 @@ bool WasmExceptionObject::construct(JSContext* cx, unsigned argc, Value* vp) {
   }
 
   if (!args.get(1).isObject()) {
-    JS_ReportErrorNumberUTF8(cx, GetErrorMessage, nullptr,
-                             JSMSG_WASM_BAD_EXN_PAYLOAD);
-    return false;
+    return ThrowWasmError(cx, JSMSG_WASM_BAD_EXN_PAYLOAD,
+                          "Exception values must be an iterable object");
+  }
+  if (UsesChromiumErrors(cx)) {
+    // V8 doesn't iterate.
+    RootedObject values(cx, &args[1].toObject());
+    RootedValue length(cx);
+    if (!GetProperty(cx, values, values, cx->names().length, &length)) {
+      return false;
+    }
+    if (!length.isNumber()) {
+      return ReportChromiumApiError(cx,
+                                    "Exception values argument has no length");
+    }
+    if (length.toNumber() != exnTag->tagType()->argTypes().length()) {
+      return ReportChromiumApiError(
+          cx, "Number of exception values does not match signature length");
+    }
   }
 
   JS::ForOfIterator iterator(cx);
-  if (!iterator.init(args.get(1), JS::ForOfIterator::ThrowOnNonIterable)) {
+  if (!UsesChromiumErrors(cx) &&
+      !iterator.init(args.get(1), JS::ForOfIterator::ThrowOnNonIterable)) {
     return false;
   }
 
@@ -4404,8 +4946,13 @@ bool WasmExceptionObject::construct(JSContext* cx, unsigned argc, Value* vp) {
 
   RootedValue nextArg(cx);
   for (size_t i = 0; i < params.length(); i++) {
-    bool done;
-    if (!iterator.next(&nextArg, &done)) {
+    bool done = false;
+    if (UsesChromiumErrors(cx)) {
+      RootedObject values(cx, &args[1].toObject());
+      if (!GetElement(cx, values, values, uint32_t(i), &nextArg)) {
+        return false;
+      }
+    } else if (!iterator.next(&nextArg, &done)) {
       return false;
     }
     if (done) {
@@ -4422,8 +4969,12 @@ bool WasmExceptionObject::construct(JSContext* cx, unsigned argc, Value* vp) {
       return false;
     }
 
+    if (params[i] == ValType::V128 && UsesChromiumErrors(cx)) {
+      return ReportChromiumApiError(cx, "Invalid type v128");
+    }
     if (!exnObj->initArg(cx, offsets[i], params[i], nextArg)) {
-      return false;
+      return params[i].isRefType() &&
+             RewordReferenceError(cx, params[i].refType(), nextArg, "");
     }
   }
 
@@ -4513,14 +5064,13 @@ bool WasmExceptionObject::isImpl(JSContext* cx, const CallArgs& args) {
   Rooted<WasmExceptionObject*> exnObj(
       cx, &args.thisv().toObject().as<WasmExceptionObject>());
 
-  if (!args.requireAtLeast(cx, "WebAssembly.Exception.is", 1)) {
+  if (!RequireAtLeast(cx, args, "WebAssembly.Exception.is", 1)) {
     return false;
   }
 
-  if (!IsTag(args[0])) {
-    JS_ReportErrorNumberUTF8(cx, GetErrorMessage, nullptr,
-                             JSMSG_WASM_BAD_EXN_ARG);
-    return false;
+  if (!IsTag(args.get(0))) {
+    return ThrowWasmError(cx, JSMSG_WASM_BAD_EXN_ARG,
+                          "Argument 0 must be a WebAssembly.Tag");
   }
 
   Rooted<WasmTagObject*> exnTag(cx,
@@ -4533,7 +5083,8 @@ bool WasmExceptionObject::isImpl(JSContext* cx, const CallArgs& args) {
 /* static  */
 bool WasmExceptionObject::isMethod(JSContext* cx, unsigned argc, Value* vp) {
   CallArgs args = CallArgsFromVp(argc, vp);
-  return CallNonGenericMethod<IsException, isImpl>(cx, args);
+  return CallWasmMethod<IsException, isImpl>(cx, args, "WebAssembly.Exception.is()",
+                                   "WebAssembly.Exception");
 }
 
 /* static */
@@ -4541,22 +5092,20 @@ bool WasmExceptionObject::getArgImpl(JSContext* cx, const CallArgs& args) {
   Rooted<WasmExceptionObject*> exnObj(
       cx, &args.thisv().toObject().as<WasmExceptionObject>());
 
-  if (!args.requireAtLeast(cx, "WebAssembly.Exception.getArg", 2)) {
+  if (!RequireAtLeast(cx, args, "WebAssembly.Exception.getArg", 2)) {
     return false;
   }
 
-  if (!IsTag(args[0])) {
-    JS_ReportErrorNumberUTF8(cx, GetErrorMessage, nullptr,
-                             JSMSG_WASM_BAD_EXN_ARG);
-    return false;
+  if (!IsTag(args.get(0))) {
+    return ThrowWasmError(cx, JSMSG_WASM_BAD_EXN_ARG,
+                          "Argument 0 must be a WebAssembly.Tag");
   }
 
   Rooted<WasmTagObject*> exnTag(cx,
                                 &args.get(0).toObject().as<WasmTagObject>());
   if (exnTag.get() != &exnObj->tag()) {
-    JS_ReportErrorNumberUTF8(cx, GetErrorMessage, nullptr,
-                             JSMSG_WASM_BAD_EXN_TAG);
-    return false;
+    return ThrowWasmError(cx, JSMSG_WASM_BAD_EXN_TAG,
+                          "First argument does not match the exception tag");
   }
 
   uint32_t index;
@@ -4565,6 +5114,9 @@ bool WasmExceptionObject::getArgImpl(JSContext* cx, const CallArgs& args) {
   }
 
   const wasm::ValTypeVector& params = exnTag->valueTypes();
+  if (index >= params.length() && UsesChromiumErrors(cx)) {
+    return ReportChromiumApiError(cx, "Index out of range", JSEXN_RANGEERR);
+  }
   if (index >= params.length()) {
     JS_ReportErrorNumberUTF8(cx, GetErrorMessage, nullptr, JSMSG_WASM_BAD_RANGE,
                              "Exception", "getArg index");
@@ -4583,7 +5135,8 @@ bool WasmExceptionObject::getArgImpl(JSContext* cx, const CallArgs& args) {
 /* static  */
 bool WasmExceptionObject::getArg(JSContext* cx, unsigned argc, Value* vp) {
   CallArgs args = CallArgsFromVp(argc, vp);
-  return CallNonGenericMethod<IsException, getArgImpl>(cx, args);
+  return CallWasmMethod<IsException, getArgImpl>(cx, args, "WebAssembly.Exception.getArg()",
+                                   "WebAssembly.Exception");
 }
 
 /* static */
@@ -4811,15 +5364,15 @@ static JSFunction* WasmFunctionCreate(JSContext* cx, HandleObject func,
 bool WasmFunctionConstruct(JSContext* cx, unsigned argc, Value* vp) {
   CallArgs args = CallArgsFromVp(argc, vp);
 
-  if (!ThrowIfNotConstructing(cx, args, "WebAssembly.Function")) {
+  if (!ThrowIfNotConstructingWasm(cx, args, "Function")) {
     return false;
   }
 
-  if (!args.requireAtLeast(cx, "WebAssembly.Function", 2)) {
+  if (!RequireAtLeast(cx, args, "WebAssembly.Function", 2)) {
     return false;
   }
 
-  if (!args[0].isObject()) {
+  if (!args.get(0).isObject()) {
     JS_ReportErrorNumberUTF8(cx, GetErrorMessage, nullptr,
                              JSMSG_WASM_BAD_DESC_ARG, "function");
     return false;
@@ -4956,6 +5509,9 @@ static bool Reject(JSContext* cx, const CompileArgs& args,
   }
 
   RootedObject stack(cx, promise->allocationSite());
+  if (UsesChromiumErrors(cx)) {
+    stack = nullptr;
+  }
   RootedObject errorObj(cx);
   if (!CreateCompileError(cx, args.scriptedCaller, stack, error.get(),
                           &errorObj)) {
@@ -4996,6 +5552,7 @@ class AsyncInstantiateTask : public OffThreadPromiseTask {
   ImportValues& imports() { return imports_.get(); }
 
   bool resolve(JSContext* cx, Handle<PromiseObject*> promise) override {
+    AutoChromiumApi api("WebAssembly.instantiate()");
     RootedObject instanceProto(
         cx, &cx->global()->getPrototype(JSProto_WasmInstance));
 
@@ -5057,6 +5614,10 @@ static bool AsyncInstantiate(JSContext* cx, const Module& module,
     return RejectWithPendingException(cx, promise);
   }
 
+  if (UsesChromiumErrors(cx)) {
+    // V8 instantiates at once, only compilation takes place elsewhere.
+    return task->resolve(cx, promise);
+  }
   OffThreadPromiseTask::DispatchResolveAndDestroy(std::move(task));
   return true;
 }
@@ -5082,6 +5643,8 @@ struct CompileBufferTask : PromiseHelperTask {
   BytecodeBuffer bytecode;
   SharedCompileArgs compileArgs;
   UniqueChars error;
+  // V8's error, if it is one of its decoder.
+  UniqueChars decodeError;
   UniqueCharsVector warnings;
   SharedModule module;
   bool instantiate;
@@ -5106,17 +5669,25 @@ struct CompileBufferTask : PromiseHelperTask {
   }
 
   void execute() override {
+    BytecodeBuffer bytes = compileArgs->isChromium ? bytecode : BytecodeBuffer();
     module =
         CompileModule(*compileArgs, BytecodeBufferOrSource(std::move(bytecode)),
                       &error, &warnings, nullptr);
+    if (!module && compileArgs->isChromium) {
+      decodeError = ChromiumDecodeError(bytes.source());
+    }
   }
 
   bool resolve(JSContext* cx, Handle<PromiseObject*> promise) override {
     if (!ReportCompileWarnings(cx, warnings)) {
       return false;
     }
+    AutoChromiumApi api(instantiate ? "WebAssembly.instantiate()"
+                                    : "WebAssembly.compile()");
     if (!module) {
-      return Reject(cx, *compileArgs, promise, error);
+      return Reject(cx, *compileArgs, promise,
+                    decodeError && UsesChromiumErrors(cx) ? decodeError
+                                                          : error);
     }
     if (instantiate) {
       return AsyncInstantiate(cx, *module, importObj, Ret::Pair, promise);
@@ -5146,6 +5717,7 @@ static bool EnsurePromiseSupport(JSContext* cx) {
 }
 
 static bool WebAssembly_compile(JSContext* cx, unsigned argc, Value* vp) {
+  AutoChromiumApi api("WebAssembly.compile()");
   if (!EnsurePromiseSupport(cx)) {
     return false;
   }
@@ -5179,18 +5751,20 @@ static bool WebAssembly_compile(JSContext* cx, unsigned argc, Value* vp) {
     return false;
   }
 
-  if (!callArgs.requireAtLeast(cx, "WebAssembly.compile", 1)) {
+  if (!RequireAtLeast(cx, callArgs, "WebAssembly.compile", 1)) {
     return RejectWithPendingException(cx, promise, callArgs);
   }
 
   FeatureOptions options;
-  if (!options.init(cx, callArgs.get(1))) {
+  if ((UsesChromiumErrors(cx) &&
+       !CheckChromiumBytes(cx, callArgs.get(0), nullptr)) ||
+      !options.init(cx, callArgs.get(1))) {
     return RejectWithPendingException(cx, promise, callArgs);
   }
 
-  if (!callArgs[0].isObject()) {
-    JS_ReportErrorNumberUTF8(cx, GetErrorMessage, nullptr,
-                             JSMSG_WASM_BAD_BUF_ARG);
+  if (!callArgs.get(0).isObject()) {
+    (void)ThrowWasmError(cx, JSMSG_WASM_BAD_BUF_ARG,
+                         "Argument 0 must be a buffer source");
     return RejectWithPendingException(cx, promise, callArgs);
   }
 
@@ -5217,14 +5791,14 @@ static bool GetInstantiateArgs(JSContext* cx, const CallArgs& callArgs,
                                MutableHandleObject importObj,
                                MutableHandleValue featureOptions,
                                const char* api) {
-  if (!callArgs.requireAtLeast(cx, "WebAssembly.instantiate", 1)) {
+  if (!RequireAtLeast(cx, callArgs, "WebAssembly.instantiate", 1)) {
     return false;
   }
 
-  if (!callArgs[0].isObject()) {
-    JS_ReportErrorNumberUTF8(cx, GetErrorMessage, nullptr,
-                             JSMSG_WASM_BAD_BUF_MOD_ARG);
-    return false;
+  if (!callArgs.get(0).isObject()) {
+    return ThrowWasmError(cx, JSMSG_WASM_BAD_BUF_MOD_ARG,
+                          "Argument 0 must be a buffer source or a "
+                          "WebAssembly.Module object");
   }
 
   firstArg.set(&callArgs[0].toObject());
@@ -5238,6 +5812,7 @@ static bool GetInstantiateArgs(JSContext* cx, const CallArgs& callArgs,
 }
 
 static bool WebAssembly_instantiate(JSContext* cx, unsigned argc, Value* vp) {
+  AutoChromiumApi api("WebAssembly.instantiate()");
   if (!EnsurePromiseSupport(cx)) {
     return false;
   }
@@ -5284,7 +5859,13 @@ static bool WebAssembly_instantiate(JSContext* cx, unsigned argc, Value* vp) {
     }
 
     FeatureOptions options;
-    if (!options.init(cx, featureOptions)) {
+    if (UsesChromiumErrors(cx)) {
+      RootedValue bytes(cx, ObjectValue(*firstArg));
+      if (!CheckChromiumBytes(cx, bytes, nullptr) ||
+          !options.init(cx, featureOptions)) {
+        return RejectWithPendingException(cx, promise, callArgs);
+      }
+    } else if (!options.init(cx, featureOptions)) {
       return false;
     }
 
@@ -5308,21 +5889,34 @@ static bool WebAssembly_instantiate(JSContext* cx, unsigned argc, Value* vp) {
 }
 
 static bool WebAssembly_validate(JSContext* cx, unsigned argc, Value* vp) {
+  AutoChromiumApi api("WebAssembly.validate()");
   CallArgs callArgs = CallArgsFromVp(argc, vp);
 
-  if (!callArgs.requireAtLeast(cx, "WebAssembly.validate", 1)) {
+  if (!RequireAtLeast(cx, callArgs, "WebAssembly.validate", 1)) {
     return false;
   }
 
   FeatureOptions options;
-  if (!options.init(cx, callArgs.get(1))) {
+  if (UsesChromiumErrors(cx)) {
+    bool isEmpty = false;
+    if (!CheckChromiumBytes(cx, callArgs.get(0), &isEmpty)) {
+      return false;
+    }
+    if (isEmpty || !options.init(cx, callArgs.get(1))) {
+      if (!isEmpty && !cx->isExceptionPending()) {
+        return false;
+      }
+      cx->clearPendingException();
+      callArgs.rval().setBoolean(false);
+      return true;
+    }
+  } else if (!options.init(cx, callArgs.get(1))) {
     return false;
   }
 
-  if (!callArgs[0].isObject()) {
-    JS_ReportErrorNumberUTF8(cx, GetErrorMessage, nullptr,
-                             JSMSG_WASM_BAD_BUF_ARG);
-    return false;
+  if (!callArgs.get(0).isObject()) {
+    return ThrowWasmError(cx, JSMSG_WASM_BAD_BUF_ARG,
+                          "Argument 0 must be a buffer source");
   }
 
   UniqueChars error;
@@ -6032,17 +6626,21 @@ const JSClass& WasmSuspendingObject::protoClass_ = PlainObject::class_;
 
 /* static */
 bool WasmSuspendingObject::construct(JSContext* cx, unsigned argc, Value* vp) {
+  AutoChromiumApi api("WebAssembly.Suspending()");
   CallArgs args = CallArgsFromVp(argc, vp);
 
-  if (!ThrowIfNotConstructing(cx, args, "WebAssembly.Suspending")) {
+  if (!ThrowIfNotConstructingWasm(cx, args, "Suspending")) {
     return false;
   }
 
-  if (!args.requireAtLeast(cx, "WebAssembly.Suspending", 1)) {
+  if (!RequireAtLeast(cx, args, "WebAssembly.Suspending", 1)) {
     return false;
   }
 
-  if (!IsCallableNonCCW(args[0])) {
+  if (!IsCallableNonCCW(args.get(0))) {
+    if (UsesChromiumErrors(cx)) {
+      return ReportChromiumApiError(cx, "Argument 0 must be a function");
+    }
     JS_ReportErrorNumberUTF8(cx, GetErrorMessage, nullptr,
                              JSMSG_WASM_BAD_FUNCTION_VALUE, "first");
     return false;
@@ -6068,6 +6666,7 @@ bool WasmSuspendingObject::construct(JSContext* cx, unsigned argc, Value* vp) {
 }
 
 static bool WebAssembly_promising(JSContext* cx, unsigned argc, Value* vp) {
+  AutoChromiumApi api("WebAssembly.promising()");
   CallArgs args = CallArgsFromVp(argc, vp);
 
   if (!JSPromiseIntegrationAvailable(cx)) {
@@ -6075,11 +6674,17 @@ static bool WebAssembly_promising(JSContext* cx, unsigned argc, Value* vp) {
     return false;
   }
 
-  if (!args.requireAtLeast(cx, "WebAssembly.promising", 1)) {
+  if (!RequireAtLeast(cx, args, "WebAssembly.promising", 1)) {
     return false;
   }
 
-  if (!IsWasmFunction(args[0])) {
+  if (!IsWasmFunction(args.get(0))) {
+    if (UsesChromiumErrors(cx)) {
+      return ReportChromiumApiError(
+          cx, IsCallable(args.get(0))
+                  ? "Argument 0 must be a WebAssembly exported function"
+                  : "Argument 0 must be a function");
+    }
     JS_ReportErrorNumberUTF8(cx, GetErrorMessage, nullptr,
                              JSMSG_WASM_BAD_FUNCTION_VALUE, "first");
     return false;

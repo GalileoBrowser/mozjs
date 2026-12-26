@@ -29,6 +29,7 @@
 #include "util/Unicode.h"
 #include "vm/ArrayObject.h"
 #include "vm/ChromiumErrors.h"
+#include "vm/ChromiumStack.h"
 #include "vm/Compartment.h"
 #include "vm/DateObject.h"
 #include "vm/Float16.h"
@@ -619,6 +620,11 @@ static bool CheckOverRecursedImpl(JSContext* cx, size_t extra) {
   }
 #endif
 
+  if (cx->chromiumStackCheck && !CheckChromiumStack(cx)) {
+    ReportOverRecursed(cx);
+    return false;
+  }
+
   // This handles 2).
   gc::MaybeVerifyBarriers(cx);
   return cx->handleInterrupt();
@@ -1165,7 +1171,7 @@ JSObject* CreateGenerator(JSContext* cx, HandleFunction callee,
   if (generator && generator->is<GeneratorObject>() &&
       cx->realm()->creationOptions().chromiumProfile()) {
     FrameIter iter(cx);
-    generator->as<GeneratorObject>().setReceiver(iter.thisArgument(cx));
+    generator->setReceiver(iter.thisArgument(cx));
   }
   return generator;
 }

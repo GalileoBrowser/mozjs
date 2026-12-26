@@ -517,6 +517,12 @@ static ArrayBufferObject* ArrayBufferCopyAndDetach(
 
   // Step 8.
   if (arrayBuffer->hasDefinedDetachKey()) {
+    if (UsesChromiumErrors(cx)) {
+      (void)ReportChromiumError(
+          cx, JSEXN_TYPEERR,
+          "ArrayBuffer is not detachable and could not be cloned.", {});
+      return nullptr;
+    }
     JS_ReportErrorNumberASCII(cx, GetErrorMessage, nullptr,
                               JSMSG_WASM_NO_TRANSFER);
     return nullptr;

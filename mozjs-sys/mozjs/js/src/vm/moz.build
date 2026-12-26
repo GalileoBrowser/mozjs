@@ -132,6 +132,8 @@ if CONFIG["ENABLE_EXPLICIT_RESOURCE_MANAGEMENT"]:
 SOURCES += [
     "ChromiumCallSite.cpp",
     "ChromiumErrors.cpp",
+    "ChromiumReport.cpp",
+    "ChromiumStack.cpp",
     "Interpreter.cpp",
     "ProfilingStack.cpp",
 ]

@@ -45,6 +45,11 @@ function Object_toLocaleString() {
   // Step 1.
   var O = this;
 
+  if (IsNullOrUndefined(O) && IsChromiumRealm()) {
+    // Reports the receiver.
+    ToObject(O);
+  }
+
   // Step 2.
   return callContentFunction(O.toString, O);
 }
@@ -351,7 +356,7 @@ function ObjectFromEntries(iter) {
 
   for (var pair of allowContentIter(iter)) {
     if (!IsObject(pair)) {
-      ThrowTypeError(JSMSG_INVALID_MAP_ITERABLE, "Object.fromEntries");
+      ThrowTypeError(JSMSG_INVALID_MAP_ITERABLE, "Object.fromEntries", pair);
     }
     DefineDataProperty(obj, pair[0], pair[1]);
   }

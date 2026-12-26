@@ -55,7 +55,9 @@
 #include "util/WindowsWrapper.h"
 #include "js/friend/DumpFunctions.h"  // for stack trace utilities
 #include "js/Printer.h"               // for FixedBufferPrinter
-#include "vm/BytecodeUtil.h"          // JSDVG_IGNORE_STACK
+#include "vm/BytecodeUtil.h"
+#include "vm/ChromiumCallSite.h"          // JSDVG_IGNORE_STACK
+#include "vm/ChromiumErrors.h"
 #include "vm/ErrorObject.h"
 #include "vm/ErrorReporting.h"
 #include "vm/FrameIter.h"
@@ -629,6 +631,18 @@ void js::ReportIsNullOrUndefinedForPropertyAccess(JSContext* cx, HandleValue v,
                                                   int vIndex, HandleId key) {
   MOZ_ASSERT(v.isNullOrUndefined());
 
+  if (cx->realm()->creationOptions().chromiumProfile()) {
+    jsbytecode* pc = nullptr;
+    JSScript* script = cx->currentScript(&pc);
+    if (script && pc &&
+        (JSOp(*pc) == JSOp::DelProp || JSOp(*pc) == JSOp::StrictDelProp ||
+         JSOp(*pc) == JSOp::DelElem || JSOp(*pc) == JSOp::StrictDelElem)) {
+      JS_ReportErrorNumberASCII(cx, GetErrorMessage, nullptr,
+                                JSMSG_CHROMIUM_NULL_TO_OBJECT);
+      return;
+    }
+  }
+
   if (cx->realm()->creationOptions().compactNativeFunctionSource()) {
     if (cx->realm()->creationOptions().chromiumProfile() &&
         CurrentOpIsPropertyAssignment(cx)) {
@@ -641,7 +655,7 @@ void js::ReportIsNullOrUndefinedForPropertyAccess(JSContext* cx, HandleValue v,
       if (!keyString) {
         return;
       }
-      if (UniqueChars keyBytes = StringToNewUTF8CharsZ(cx, *keyString)) {
+      if (UniqueChars keyBytes = EncodeErrorArgument(cx, keyString)) {
         JS_ReportErrorNumberUTF8(cx, GetErrorMessage, nullptr,
                                  JSMSG_CHROMIUM_NULL_PROPERTY_SET,
                                  NullOrUndefinedToCharZ(v), keyBytes.get());
@@ -660,6 +674,11 @@ void js::ReportIsNullOrUndefinedForPropertyAccess(JSContext* cx, HandleValue v,
           JSOp(*pc) == JSOp::GetElem && JSOp(pc[1]) == JSOp::Swap &&
           (JSOp(pc[2]) == JSOp::CallIter ||
            JSOp(pc[2]) == JSOp::CallContentIter);
+      if (iteratorAcquisition &&
+          cx->realm()->creationOptions().chromiumProfile()) {
+        ReportChromiumNotIterable(cx, v, UndefinedHandleValue);
+        return;
+      }
       JS_ReportErrorNumberASCII(
           cx, GetErrorMessage, nullptr,
           iteratorAcquisition ? JSMSG_CHROMIUM_NOT_ITERABLE
@@ -677,7 +696,7 @@ void js::ReportIsNullOrUndefinedForPropertyAccess(JSContext* cx, HandleValue v,
     if (!keyString) {
       return;
     }
-    if (UniqueChars keyBytes = StringToNewUTF8CharsZ(cx, *keyString)) {
+    if (UniqueChars keyBytes = EncodeErrorArgument(cx, keyString)) {
       JS_ReportErrorNumberUTF8(cx, GetErrorMessage, nullptr,
                                JSMSG_CHROMIUM_NULL_PROPERTY,
                                NullOrUndefinedToCharZ(v), keyBytes.get());
@@ -751,7 +770,7 @@ bool js::ReportValueError(JSContext* cx, const unsigned errorNumber,
       if (!valueString) {
         return false;
       }
-      UniqueChars valueBytes = StringToNewUTF8CharsZ(cx, *valueString);
+      UniqueChars valueBytes = EncodeErrorArgument(cx, valueString);
       if (!valueBytes) {
         return false;
       }
@@ -759,7 +778,7 @@ bool js::ReportValueError(JSContext* cx, const unsigned errorNumber,
                            script->function()->fullExplicitOrInferredName());
       UniqueChars nameBytes;
       if (name && name->length()) {
-        nameBytes = StringToNewUTF8CharsZ(cx, *name);
+        nameBytes = EncodeErrorArgument(cx, name);
         if (!nameBytes) {
           return false;
         }
@@ -769,6 +788,12 @@ bool js::ReportValueError(JSContext* cx, const unsigned errorNumber,
           valueBytes.get(), nameBytes ? nameBytes.get() : "anonymous class");
       return false;
     }
+  }
+
+  if (errorNumber == JSMSG_NOT_CONSTRUCTOR &&
+      cx->realm()->creationOptions().chromiumProfile()) {
+    ReportChromiumNotCallable(cx, v, true);
+    return false;
   }
 
   if (errorNumber == JSMSG_NOT_CONSTRUCTOR &&

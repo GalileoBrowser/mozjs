@@ -14,6 +14,8 @@
 #include "js/ErrorReport.h"        // for JSErrorNotes, JSErrorReport
 #include "js/UniquePtr.h"          // for UniquePtr
 #include "js/Utility.h"            // for UniqueTwoByteChars
+#include "mozilla/Span.h"
+#include "mozilla/Utf8.h"
 
 namespace js {
 
@@ -71,23 +73,48 @@ struct ErrorMetadata {
   // details.
   bool isMuted;
 
-  // Whether the error is in strict mode code. Only filled in for errors for
-  // which SyntaxErrorDependsOnStrictMode() holds.
-  bool strictMode = false;
+  // Whether the error is worded as in Chromium. The realm says so as well, but
+  // helper threads have none.
+  bool isChromium = false;
+
+  // The program that the error is in, in one of these. An embedder's wording can
+  // depend on all of it. This is not kept with the error.
+  mozilla::Span<const char16_t> program;
+  mozilla::Span<const mozilla::Utf8Unit> utf8Program;
+
+  // Where the program begins in its file, and what its options say.
+  uint32_t programLine = 1;
+  uint32_t programColumn = 1;
+  bool isStrictProgram = false;
+  bool isModuleProgram = false;
 };
 
-// Whether an embedder's wording of a syntax error can depend on strictness.
-// These are reported by the parser proper, which always knows it.
-extern bool SyntaxErrorDependsOnStrictMode(unsigned errorNumber);
-
-// Marks the compilation of source text assembled by the Function constructor
-// and its relatives, which V8 parses inside parentheses.
-class MOZ_RAII AutoCompilingDynamicFunction {
-  bool previous_;
-
+// Marks the compilation of source text that is not a script's own, for V8's
+// wording of errors in it.
+class MOZ_RAII AutoCompilingDynamicCode {
  public:
-  AutoCompilingDynamicFunction();
-  ~AutoCompilingDynamicFunction();
+  enum class Kind : uint8_t { None, Eval, FunctionEval, Function };
+
+  // An eval, which may be a direct one in a function.
+  explicit AutoCompilingDynamicCode(bool isInFunction)
+      : AutoCompilingDynamicCode(
+            isInFunction ? Kind::FunctionEval : Kind::Eval, 0) {}
+
+  // What the Function constructor and its relatives assemble. The parameters
+  // end at |parametersEnd|.
+  explicit AutoCompilingDynamicCode(uint32_t parametersEnd)
+      : AutoCompilingDynamicCode(Kind::Function, parametersEnd) {}
+
+  ~AutoCompilingDynamicCode();
+
+  static Kind currentKind();
+  static uint32_t currentParametersEnd();
+
+ private:
+  AutoCompilingDynamicCode(Kind kind, uint32_t parametersEnd);
+
+  Kind previousKind_;
+  uint32_t previousParametersEnd_;
 };
 
 class CompileError : public JSErrorReport {

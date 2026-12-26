@@ -56,6 +56,7 @@
 #include "vm/GeckoProfiler-inl.h"
 #include "vm/JSObject-inl.h"
 #include "vm/NativeObject-inl.h"
+#include "vm/ChromiumErrors.h"
 
 using namespace js;
 using namespace js::intl;
@@ -523,7 +524,7 @@ static bool CreateDateTimeFormat(
 
   if (!optionsValue.isUndefined()) {
     // ResolveOptions, steps 2-3.
-    Rooted<JSObject*> options(cx, JS::ToObject(cx, optionsValue));
+    Rooted<JSObject*> options(cx, OptionsToObject(cx, optionsValue));
     if (!options) {
       return false;
     }
@@ -612,6 +613,11 @@ static bool CreateDateTimeFormat(
     } else {
       // Step 17.
       if (toLocaleStringTimeZone) {
+        if (UsesChromiumErrors(cx)) {
+          RootedValue timeZoneName(cx, StringValue(toLocaleStringTimeZone));
+          return ReportChromiumValueError(
+              cx, JSEXN_TYPEERR, "Invalid time zone specified: %", timeZoneName);
+        }
         JS_ReportErrorNumberASCII(cx, GetErrorMessage, nullptr,
                                   JSMSG_INVALID_DATETIME_OPTION, "timeZone",
                                   "Temporal.ZonedDateTime.toLocaleString");
@@ -2634,6 +2640,11 @@ static bool HandleDateTimeValue(JSContext* cx, const char* method,
   MOZ_ASSERT(unwrapped->is<ZonedDateTimeObject>());
 
   // Step 1.h.
+  if (UsesChromiumErrors(cx)) {
+    return ReportChromiumError(cx, JSEXN_TYPEERR,
+                               "Invalid argument for Temporal [object %]",
+                               {unwrapped->getClass()->name});
+  }
   JS_ReportErrorNumberASCII(cx, GetErrorMessage, nullptr, JSMSG_UNEXPECTED_TYPE,
                             "object", unwrapped->getClass()->name);
   return false;
@@ -2978,6 +2989,15 @@ static bool ToDateTimeRangeValue(JSContext* cx, const char* method,
 
   // PartitionDateTimeRangePattern, step 1.
   if (startKind != endKind) {
+    if (UsesChromiumErrors(cx)) {
+      Rooted<JS::Value> converted(cx, end);
+      if (endKind == DateTimeValueKind::Number) {
+        converted.setNumber(endNum);
+      }
+      return ReportChromiumValueError(cx, JSEXN_TYPEERR,
+                                      "Invalid argument for Temporal %",
+                                      converted);
+    }
     JS_ReportErrorNumberASCII(cx, GetErrorMessage, nullptr,
                               JSMSG_NOT_EXPECTED_TYPE, method,
                               DateTimeValueKindToString(startKind),
@@ -3505,6 +3525,7 @@ static bool dateTimeFormat_resolvedOptions(JSContext* cx, unsigned argc,
  */
 static bool dateTimeFormat_supportedLocalesOf(JSContext* cx, unsigned argc,
                                               Value* vp) {
+  AutoIntlServiceName serviceName(cx, "Intl.DateTimeFormat.supportedLocalesOf");
   CallArgs args = CallArgsFromVp(argc, vp);
 
   // Steps 1-3.

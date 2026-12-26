@@ -38,6 +38,7 @@
 #include "util/StringBuilder.h"  // JSStringBuilder
 #include "util/Text.h"           // EqualChars
 #include "vm/ArrayObject.h"      // ArrayObject
+#include "vm/ChromiumErrors.h"
 #include "vm/ErrorReporting.h"   // ReportCompileErrorLatin1, ErrorMetadata
 #include "vm/JSAtomUtils.h"      // AtomizeChars
 #include "vm/JSContext.h"        // JSContext
@@ -1204,7 +1205,7 @@ static bool ReportChromiumJSONError(JSContext* cx, JSONErrorKind kind,
       if (!token) {
         return true;
       }
-      UniqueChars tokenBytes = StringToNewUTF8CharsZ(cx, *token);
+      UniqueChars tokenBytes = EncodeChromiumMessage(cx, token);
       if (!tokenBytes) {
         return true;
       }
@@ -1224,7 +1225,7 @@ static bool ReportChromiumJSONError(JSContext* cx, JSONErrorKind kind,
       if (!source) {
         return true;
       }
-      UniqueChars sourceBytes = StringToNewUTF8CharsZ(cx, *source);
+      UniqueChars sourceBytes = EncodeChromiumMessage(cx, source);
       if (!sourceBytes) {
         return true;
       }

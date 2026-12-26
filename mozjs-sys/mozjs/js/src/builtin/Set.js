@@ -149,7 +149,7 @@ function GetSetRecord(obj) {
 
   // Step 7.
   if (intSize < 0) {
-    ThrowRangeError(JSMSG_SET_NEGATIVE_SIZE);
+    ThrowRangeError(JSMSG_SET_NEGATIVE_SIZE, intSize);
   }
 
   // Step 8.
@@ -183,7 +183,8 @@ function GetIteratorFromMethod(setRec) {
   if (!IsObject(keysIter)) {
     ThrowTypeError(
       JSMSG_OBJECT_REQUIRED,
-      keysIter === null ? "null" : typeof keysIter
+      keysIter === null ? "null" : typeof keysIter,
+      keysIter
     );
   }
 
@@ -191,6 +192,16 @@ function GetIteratorFromMethod(setRec) {
 
   // Step 4.
   return keysIter;
+}
+
+// Read the `next` method of the iterator GetIteratorFromMethod returned. V8
+// already checks here that it is callable.
+function GetKeysIteratorNext(keysIter) {
+  var next = keysIter.next;
+  if (!IsCallable(next) && IsChromiumRealm()) {
+    ThrowTypeError(JSMSG_PROPERTY_NOT_CALLABLE, "next");
+  }
+  return next;
 }
 
 // Set.prototype.union ( other )
@@ -210,7 +221,7 @@ function SetUnion(other) {
 
   // Step 4.
   var keysIter = GetIteratorFromMethod(otherRec);
-  var keysIterNext = keysIter.next;
+  var keysIterNext = GetKeysIteratorNext(keysIter);
 
   // Steps 5 and 8-9. (Reordered)
   var result = SetCopy(O);
@@ -282,7 +293,7 @@ function SetIntersection(other) {
     var keysIter = GetIteratorFromMethod(otherRec);
 
     // Steps 7.b-c.
-    for (var nextValue of allowContentIterWithNext(keysIter, keysIter.next)) {
+    for (var nextValue of allowContentIterWithNext(keysIter, GetKeysIteratorNext(keysIter))) {
       // Step 7.c.i and 7.c.ii.1. (Implicit through for-of loop)
 
       // Steps 7.c.ii.2-4. (Implicit through std_Set_add)
@@ -345,7 +356,7 @@ function SetDifference(other) {
     var keysIter = GetIteratorFromMethod(otherRec);
 
     // Steps 7.b-c.
-    for (var nextValue of allowContentIterWithNext(keysIter, keysIter.next)) {
+    for (var nextValue of allowContentIterWithNext(keysIter, GetKeysIteratorNext(keysIter))) {
       // Step 7.c.i and 7.c.ii.1. (Implicit through for-of loop)
 
       // Steps 7.c.ii.2-3.
@@ -379,7 +390,7 @@ function SetSymmetricDifference(other) {
 
   // Step 4.
   var keysIter = GetIteratorFromMethod(otherRec);
-  var keysIterNext = keysIter.next;
+  var keysIterNext = GetKeysIteratorNext(keysIter);
 
   // Steps 5 and 8-9. (Reordered)
   var result = SetCopy(O);
@@ -480,7 +491,7 @@ function SetIsSupersetOf(other) {
   var keysIter = GetIteratorFromMethod(otherRec);
 
   // Steps 7-8.
-  for (var nextValue of allowContentIterWithNext(keysIter, keysIter.next)) {
+  for (var nextValue of allowContentIterWithNext(keysIter, GetKeysIteratorNext(keysIter))) {
     // Step 8.a and 8.b.i. (Implicit through for-of loop)
 
     // Step 8.b.ii.
@@ -547,7 +558,7 @@ function SetIsDisjointFrom(other) {
     var keysIter = GetIteratorFromMethod(otherRec);
 
     // Steps 6.b-c.
-    for (var nextValue of allowContentIterWithNext(keysIter, keysIter.next)) {
+    for (var nextValue of allowContentIterWithNext(keysIter, GetKeysIteratorNext(keysIter))) {
       // Step 6.c.i and 6.c.ii.1. (Implicit through for-of loop)
 
       // Step 6.c.ii.2.

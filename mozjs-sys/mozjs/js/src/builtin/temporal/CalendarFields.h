@@ -89,6 +89,7 @@ class OffsetField final {
 // <https://tc39.es/proposal-temporal/#table-temporal-calendar-fields-record-fields>
 class MOZ_STACK_CLASS CalendarFields final {
   mozilla::EnumSet<CalendarField> fields_;
+  bool hasExplicit_ = false;
 
   JSString* era_ = nullptr;
   double eraYear_ = mozilla::UnspecifiedNaN<double>();
@@ -195,6 +196,12 @@ class MOZ_STACK_CLASS CalendarFields final {
    * Mark that `field` is present, but uses its default value. The field must
    * not already be present in `this`.
    */
+  /**
+   * Whether any field was read from an object, rather than set by default.
+   */
+  bool hasExplicit() const { return hasExplicit_; }
+  void setHasExplicit() { hasExplicit_ = true; }
+
   void setDefault(CalendarField field) {
     MOZ_ASSERT(!fields_.contains(field));
 
@@ -258,6 +265,7 @@ class WrappedPtrOperations<temporal::CalendarFields, Wrapper> {
     return container().has(field);
   }
   auto keys() const { return container().keys(); }
+  bool hasExplicit() const { return container().hasExplicit(); }
 };
 
 template <typename Wrapper>
@@ -298,6 +306,7 @@ class MutableWrappedPtrOperations<temporal::CalendarFields, Wrapper>
   void setDefault(temporal::CalendarField field) {
     container().setDefault(field);
   }
+  void setHasExplicit() { container().setHasExplicit(); }
 };
 
 }  // namespace js

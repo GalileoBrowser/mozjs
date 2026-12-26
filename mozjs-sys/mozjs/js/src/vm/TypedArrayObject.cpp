@@ -3,6 +3,7 @@
  * file, You can obtain one at http://mozilla.org/MPL/2.0/. */
 
 #include "vm/TypedArrayObject-inl.h"
+#include "vm/ChromiumErrors.h"
 #include "vm/TypedArrayObject.h"
 
 #include <inttypes.h>
@@ -356,6 +357,10 @@ uint32_t js::ClampDoubleToUint8(const double x) {
 }
 
 static void ReportOutOfBounds(JSContext* cx, TypedArrayObject* typedArray) {
+  if (UsesChromiumErrors(cx)) {
+    ReportChromiumDetachedBuffer(cx);
+    return;
+  }
   if (typedArray->hasDetachedBuffer()) {
     JS_ReportErrorNumberASCII(cx, GetErrorMessage, nullptr,
                               JSMSG_TYPED_ARRAY_DETACHED);
@@ -363,6 +368,22 @@ static void ReportOutOfBounds(JSContext* cx, TypedArrayObject* typedArray) {
     JS_ReportErrorNumberASCII(cx, GetErrorMessage, nullptr,
                               JSMSG_TYPED_ARRAY_RESIZED_BOUNDS);
   }
+}
+
+// The method |name| converted an argument, which took the elements away.
+static void ReportOutOfBoundsAfterConversion(JSContext* cx,
+                                             TypedArrayObject* typedArray,
+                                             const char* name) {
+  if (UsesChromiumErrors(cx)) {
+    ReportChromiumError(
+        cx, JSEXN_TYPEERR,
+        typedArray->hasDetachedBuffer()
+            ? "Cannot perform %.prototype.% on a detached ArrayBuffer"
+            : "Cannot perform %.prototype.% out-of-bounds of the ArrayBuffer",
+        {"%TypedArray%", name});
+    return;
+  }
+  ReportOutOfBounds(cx, typedArray);
 }
 
 namespace {
@@ -480,7 +501,9 @@ class TypedArrayObjectTemplate {
 
     uint64_t byteOffset, length;
     if (!byteOffsetAndLength(cx, byteOffsetValue, lengthValue, &byteOffset,
-                             &length)) {
+                             &length) ||
+        !checkChromiumRange(cx, arrayBuffer, byteOffsetValue, lengthValue,
+                            byteOffset, length)) {
       return nullptr;
     }
 
@@ -496,6 +519,11 @@ class TypedArrayObjectTemplate {
     CallArgs args = CallArgsFromVp(argc, vp);
 
     // Step 1.
+    if (!args.isConstructing() && UsesChromiumErrors(cx)) {
+      return ReportChromiumError(cx, JSEXN_TYPEERR,
+                                 "Constructor %Array requires 'new'",
+                                 {Scalar::name(ArrayTypeID())});
+    }
     if (!ThrowIfNotConstructing(cx, args, "typed array")) {
       return false;
     }
@@ -548,7 +576,9 @@ class TypedArrayObjectTemplate {
     // 23.2.5.1.3 InitializeTypedArrayFromArrayBuffer, steps 2 and 4.
     uint64_t byteOffset, length;
     if (!byteOffsetAndLength(cx, args.get(1), args.get(2), &byteOffset,
-                             &length)) {
+                             &length) ||
+        !checkChromiumRange(cx, dataObj, args.get(1), args.get(2), byteOffset,
+                            length)) {
       return nullptr;
     }
 
@@ -570,7 +600,9 @@ class TypedArrayObjectTemplate {
     *byteOffset = 0;
     if (!byteOffsetValue.isUndefined()) {
       // Step 2.
-      if (!ToIndex(cx, byteOffsetValue, byteOffset)) {
+      if (!ToIndexOrReport(cx, byteOffsetValue,
+                           "Start offset % is outside the bounds of the buffer",
+                           byteOffset)) {
         return false;
       }
 
@@ -587,11 +619,62 @@ class TypedArrayObjectTemplate {
     // Step 5.
     *length = UINT64_MAX;
     if (!lengthValue.isUndefined()) {
-      if (!ToIndex(cx, lengthValue, length)) {
+      if (!ToIndexOrReport(cx, lengthValue, "Invalid typed array length: %",
+                           length)) {
         return false;
       }
     }
 
+    return true;
+  }
+
+  // ToIndex, whose range error in a Chromium realm is |text| for the value as
+  // it was passed.
+  static bool ToIndexOrReport(JSContext* cx, HandleValue value,
+                              const char* text, uint64_t* index) {
+    if (!UsesChromiumErrors(cx)) {
+      return ToIndex(cx, value, index);
+    }
+    double number;
+    if (!ToInteger(cx, value, &number)) {
+      return false;
+    }
+    if (number < 0 || number >= DOUBLE_INTEGRAL_PRECISION_LIMIT) {
+      return ReportChromiumValueError(cx, JSEXN_RANGEERR, text, value);
+    }
+    *index = uint64_t(number);
+    return true;
+  }
+
+  // The range checks of computeAndCheckLength in V8's order and words. Leaves
+  // the errors that are the same to computeAndCheckLength.
+  static bool checkChromiumRange(JSContext* cx, HandleObject bufferObject,
+                                 HandleValue byteOffsetValue,
+                                 HandleValue lengthValue, uint64_t byteOffset,
+                                 uint64_t length) {
+    if (!UsesChromiumErrors(cx) ||
+        !bufferObject->is<ArrayBufferObjectMaybeShared>()) {
+      return true;
+    }
+    auto* buffer = &bufferObject->as<ArrayBufferObjectMaybeShared>();
+    if (buffer->isDetached()) {
+      return true;
+    }
+    const size_t bufferByteLength = buffer->byteLength();
+    if (length != UINT64_MAX) {
+      if (byteOffset + length * BYTES_PER_ELEMENT > bufferByteLength) {
+        return ReportChromiumValueError(
+            cx, JSEXN_RANGEERR, "Invalid typed array length: %", lengthValue);
+      }
+      return true;
+    }
+    if (byteOffset > bufferByteLength &&
+        (buffer->isResizable() || bufferByteLength % BYTES_PER_ELEMENT == 0)) {
+      return ReportChromiumValueError(
+          cx, JSEXN_RANGEERR,
+          "Start offset % is outside the bounds of the buffer",
+          byteOffsetValue);
+    }
     return true;
   }
 
@@ -609,6 +692,11 @@ class TypedArrayObjectTemplate {
 
     // Step 6.
     if (bufferMaybeUnwrapped->isDetached()) {
+      if (UsesChromiumErrors(cx)) {
+        return ReportChromiumError(
+            cx, JSEXN_TYPEERR,
+            "Cannot perform Construct on a detached ArrayBuffer");
+      }
       JS_ReportErrorNumberASCII(cx, GetErrorMessage, nullptr,
                                 JSMSG_TYPED_ARRAY_DETACHED);
       return false;
@@ -623,8 +711,11 @@ class TypedArrayObjectTemplate {
     if (lengthIndex == UINT64_MAX) {
       // Steps 8.a and 9.a.iii.
       //
-      // Check if |byteOffset| valid.
-      if (byteOffset > bufferByteLength) {
+      // Check if |byteOffset| valid. checkChromiumRange did in a Chromium realm,
+      // where a misaligned buffer is reported first.
+      if (byteOffset > bufferByteLength &&
+          (!UsesChromiumErrors(cx) || bufferMaybeUnwrapped->isResizable() ||
+           bufferByteLength % BYTES_PER_ELEMENT == 0)) {
         if (cx->realm()->creationOptions().chromiumProfile()) {
           char number[32];
           SprintfLiteral(number, "%" PRIu64, uint64_t(byteOffset));
@@ -670,6 +761,12 @@ class TypedArrayObjectTemplate {
       // Step 9.b.ii.
       if (byteOffset + newByteLength > bufferByteLength) {
         // |byteOffset + newByteLength| is too big for the arraybuffer
+        if (UsesChromiumErrors(cx)) {
+          char number[32];
+          SprintfLiteral(number, "%" PRIu64, lengthIndex);
+          return ReportChromiumError(cx, JSEXN_RANGEERR,
+                                     "Invalid typed array length: %", {number});
+        }
         JS_ReportErrorNumberASCII(
             cx, GetErrorMessage, nullptr,
             JSMSG_TYPED_ARRAY_CONSTRUCT_ARRAY_LENGTH_BOUNDS,
@@ -833,6 +930,15 @@ class TypedArrayObjectTemplate {
   static bool maybeCreateArrayBuffer(JSContext* cx, uint64_t count,
                                      MutableHandle<ArrayBufferObject*> buffer) {
     if (count > ByteLengthLimit / BYTES_PER_ELEMENT) {
+      if (UsesChromiumErrors(cx)) {
+        // V8 has a larger limit and may fail to allocate below it.
+        return count >= (uint64_t(1) << 35) / BYTES_PER_ELEMENT
+                   ? ReportChromiumNumberError(cx, JSEXN_RANGEERR,
+                                               "Invalid typed array length: %",
+                                               double(count))
+                   : ReportChromiumError(cx, JSEXN_RANGEERR,
+                                         "Array buffer allocation failed");
+      }
       JS_ReportErrorNumberASCII(cx, GetErrorMessage, nullptr,
                                 JSMSG_BAD_ARRAY_LENGTH);
       return false;
@@ -1439,6 +1545,13 @@ template <typename T>
   // InitializeTypedArrayFromTypedArray, step 2.
   auto srcLength = srcArray->length();
   if (!srcLength) {
+    if (UsesChromiumErrors(cx)) {
+      ReportChromiumError(
+          cx, JSEXN_TYPEERR,
+          "Cannot perform Construct on a detached or out-of-bounds "
+          "ArrayBuffer");
+      return nullptr;
+    }
     ReportOutOfBounds(cx, srcArray);
     return nullptr;
   }
@@ -1565,6 +1678,13 @@ template <typename T>
   if (!callee.isNullOrUndefined()) {
     // Throw if other[Symbol.iterator] isn't callable.
     if (!callee.isObject() || !callee.toObject().isCallable()) {
+      if (UsesChromiumErrors(cx)) {
+        ReportChromiumError(
+            cx, JSEXN_TYPEERR,
+            "TypedArray's constructor requires that the property of the first "
+            "argument, items[Symbol.iterator], when exists, be a function");
+        return nullptr;
+      }
       RootedValue otherVal(cx, ObjectValue(*other));
       UniqueChars bytes =
           DecompileValueGenerator(cx, JSDVG_SEARCH_STACK, otherVal, nullptr);
@@ -2104,6 +2224,7 @@ static bool TypedArray_set(JSContext* cx, const CallArgs& args) {
 
 static bool TypedArray_set(JSContext* cx, unsigned argc, Value* vp) {
   CallArgs args = CallArgsFromVp(argc, vp);
+  AutoChromiumBuiltin builtin(cx, args);
   return CallNonGenericMethod<IsTypedArrayObject, TypedArray_set>(cx, args);
 }
 
@@ -2264,7 +2385,7 @@ static bool TypedArray_copyWithin(JSContext* cx, const CallArgs& args) {
   // array buffer.
   arrayLength = tarray->length();
   if (!arrayLength) {
-    ReportOutOfBounds(cx, tarray);
+    ReportOutOfBoundsAfterConversion(cx, tarray, "copyWithin");
     return false;
   }
 
@@ -2326,6 +2447,7 @@ static bool TypedArray_copyWithin(JSContext* cx, unsigned argc, Value* vp) {
   AutoJSMethodProfilerEntry pseudoFrame(cx, "[TypedArray].prototype",
                                         "copyWithin");
   CallArgs args = CallArgsFromVp(argc, vp);
+  AutoChromiumBuiltin builtin(cx, args);
   return CallNonGenericMethod<IsTypedArrayObject, TypedArray_copyWithin>(cx,
                                                                          args);
 }
@@ -2492,6 +2614,7 @@ static bool TypedArray_join(JSContext* cx, const CallArgs& args) {
 static bool TypedArray_join(JSContext* cx, unsigned argc, Value* vp) {
   AutoJSMethodProfilerEntry pseudoFrame(cx, "[TypedArray].prototype", "join");
   CallArgs args = CallArgsFromVp(argc, vp);
+  AutoChromiumBuiltin builtin(cx, args);
   return CallNonGenericMethod<IsTypedArrayObject, TypedArray_join>(cx, args);
 }
 
@@ -2732,6 +2855,7 @@ static bool TypedArray_indexOf(JSContext* cx, unsigned argc, Value* vp) {
   AutoJSMethodProfilerEntry pseudoFrame(cx, "[TypedArray].prototype",
                                         "indexOf");
   CallArgs args = CallArgsFromVp(argc, vp);
+  AutoChromiumBuiltin builtin(cx, args);
   return CallNonGenericMethod<IsTypedArrayObject, TypedArray_indexOf>(cx, args);
 }
 
@@ -2943,6 +3067,7 @@ static bool TypedArray_lastIndexOf(JSContext* cx, unsigned argc, Value* vp) {
   AutoJSMethodProfilerEntry pseudoFrame(cx, "[TypedArray].prototype",
                                         "lastIndexOf");
   CallArgs args = CallArgsFromVp(argc, vp);
+  AutoChromiumBuiltin builtin(cx, args);
   return CallNonGenericMethod<IsTypedArrayObject, TypedArray_lastIndexOf>(cx,
                                                                           args);
 }
@@ -3090,6 +3215,7 @@ static bool TypedArray_includes(JSContext* cx, unsigned argc, Value* vp) {
   AutoJSMethodProfilerEntry pseudoFrame(cx, "[TypedArray].prototype",
                                         "includes");
   CallArgs args = CallArgsFromVp(argc, vp);
+  AutoChromiumBuiltin builtin(cx, args);
   return CallNonGenericMethod<IsTypedArrayObject, TypedArray_includes>(cx,
                                                                        args);
 }
@@ -3243,7 +3369,7 @@ static bool TypedArray_fill(JSContext* cx, const CallArgs& args) {
   // the array buffer.
   arrayLength = tarray->length();
   if (!arrayLength) {
-    ReportOutOfBounds(cx, tarray);
+    ReportOutOfBoundsAfterConversion(cx, tarray, "fill");
     return false;
   }
   len = *arrayLength;
@@ -3278,6 +3404,7 @@ static bool TypedArray_fill(JSContext* cx, const CallArgs& args) {
 static bool TypedArray_fill(JSContext* cx, unsigned argc, Value* vp) {
   AutoJSMethodProfilerEntry pseudoFrame(cx, "[TypedArray].prototype", "fill");
   CallArgs args = CallArgsFromVp(argc, vp);
+  AutoChromiumBuiltin builtin(cx, args);
   return CallNonGenericMethod<IsTypedArrayObject, TypedArray_fill>(cx, args);
 }
 
@@ -3453,6 +3580,7 @@ static bool TypedArray_reverse(JSContext* cx, unsigned argc, Value* vp) {
   AutoJSMethodProfilerEntry pseudoFrame(cx, "[TypedArray].prototype",
                                         "reverse");
   CallArgs args = CallArgsFromVp(argc, vp);
+  AutoChromiumBuiltin builtin(cx, args);
   return CallNonGenericMethod<IsTypedArrayObject, TypedArray_reverse>(cx, args);
 }
 
@@ -3602,6 +3730,7 @@ static bool TypedArray_toReversed(JSContext* cx, unsigned argc, Value* vp) {
   AutoJSMethodProfilerEntry pseudoFrame(cx, "[TypedArray].prototype",
                                         "toReversed");
   CallArgs args = CallArgsFromVp(argc, vp);
+  AutoChromiumBuiltin builtin(cx, args);
   return CallNonGenericMethod<IsTypedArrayObject, TypedArray_toReversed>(cx,
                                                                          args);
 }
@@ -3663,6 +3792,10 @@ static bool TypedArray_with(JSContext* cx, const CallArgs& args) {
 
   // Step 9. (Inlined IsValidIntegerIndex)
   if (actualIndex < 0 || actualIndex >= double(currentLength)) {
+    if (UsesChromiumErrors(cx)) {
+      return ReportChromiumError(cx, JSEXN_RANGEERR,
+                                 "Invalid typed array index");
+    }
     JS_ReportErrorNumberASCII(cx, GetErrorMessage, nullptr, JSMSG_BAD_INDEX);
     return false;
   }
@@ -3727,6 +3860,7 @@ static bool TypedArray_with(JSContext* cx, const CallArgs& args) {
 static bool TypedArray_with(JSContext* cx, unsigned argc, Value* vp) {
   AutoJSMethodProfilerEntry pseudoFrame(cx, "[TypedArray].prototype", "with");
   CallArgs args = CallArgsFromVp(argc, vp);
+  AutoChromiumBuiltin builtin(cx, args);
   return CallNonGenericMethod<IsTypedArrayObject, TypedArray_with>(cx, args);
 }
 
@@ -3761,6 +3895,15 @@ static TypedArrayObject* TypedArrayCreateFromConstructor(
   // Step 2.
   auto* unwrapped = resultObj->maybeUnwrapIf<TypedArrayObject>();
   if (!unwrapped) {
+    if (UsesChromiumErrors(cx)) {
+      UniqueChars name = ChromiumRunningBuiltinName(cx);
+      Rooted<Value> result(cx, ObjectValue(*resultObj));
+      UniqueChars value = ChromiumReceiverDescription(cx, result);
+      ReportChromiumError(cx, JSEXN_TYPEERR,
+                          "Method % called on incompatible receiver %",
+                          {name.get(), value.get()});
+      return nullptr;
+    }
     JS_ReportErrorNumberASCII(cx, GetErrorMessage, nullptr,
                               JSMSG_NON_TYPED_ARRAY_RETURNED);
     return nullptr;
@@ -3873,8 +4016,12 @@ static TypedArrayObject* TypedArraySpeciesCreateImpl(
   }
 
   // Step 4.
+  //
+  // V8 doesn't compare the content types for `subarray`, the only method that
+  // passes a buffer.
   if (Scalar::isBigIntType(exemplar->type()) !=
-      Scalar::isBigIntType(unwrappedResult->type())) {
+          Scalar::isBigIntType(unwrappedResult->type()) &&
+      (sizeof...(args) == 1 || !UsesChromiumErrors(cx))) {
     JS_ReportErrorNumberASCII(
         cx, GetErrorMessage, nullptr, JSMSG_TYPED_ARRAY_NOT_COMPATIBLE,
         exemplar->getClass()->name, unwrappedResult->getClass()->name);
@@ -4165,6 +4312,7 @@ static bool TypedArray_slice(JSContext* cx, const CallArgs& args) {
 static bool TypedArray_slice(JSContext* cx, unsigned argc, Value* vp) {
   AutoJSMethodProfilerEntry pseudoFrame(cx, "[TypedArray].prototype", "slice");
   CallArgs args = CallArgsFromVp(argc, vp);
+  AutoChromiumBuiltin builtin(cx, args);
   return CallNonGenericMethod<IsTypedArrayObject, TypedArray_slice>(cx, args);
 }
 
@@ -4258,6 +4406,7 @@ static bool TypedArray_subarray(JSContext* cx, unsigned argc, Value* vp) {
   AutoJSMethodProfilerEntry pseudoFrame(cx, "[TypedArray].prototype",
                                         "subarray");
   CallArgs args = CallArgsFromVp(argc, vp);
+  AutoChromiumBuiltin builtin(cx, args);
   return CallNonGenericMethod<IsTypedArrayObject, TypedArray_subarray>(cx,
                                                                        args);
 }
@@ -4663,9 +4812,45 @@ struct Base64Result {
   }
 };
 
+static bool IsAsciiWhitespaceInBase64(char16_t ch) {
+  return ch == ' ' || ch == '\t' || ch == '\n' || ch == '\f' || ch == '\r';
+}
+
 static void ReportBase64Error(JSContext* cx, Base64Result result,
-                              JSLinearString* string) {
+                              JSLinearString* string,
+                              LastChunkHandling lastChunkHandling) {
   MOZ_ASSERT(result.isError());
+  if (UsesChromiumErrors(cx)) {
+    // V8's decoder skips white space and up to two padding characters at the
+    // end, takes any others for bad characters, and then only tells an odd
+    // number of characters from other errors.
+    bool isIncomplete = false;
+    if (result.error == Base64Error::MissingPadding) {
+      isIncomplete = lastChunkHandling == LastChunkHandling::Strict;
+    } else if (result.error == Base64Error::IncompleteChunk) {
+      size_t length = string->length();
+      size_t padding = 0;
+      while (length > 0) {
+        char16_t ch = string->latin1OrTwoByteChar(length - 1);
+        if (ch == '=' && padding < 2) {
+          padding++;
+        } else if (!IsAsciiWhitespaceInBase64(ch)) {
+          isIncomplete = ch != '=';
+          break;
+        }
+        length--;
+      }
+    }
+    ReportChromiumError(
+        cx, JSEXN_SYNTAXERR,
+        result.error == Base64Error::ExtraBits
+            ? "The base64 input terminates with non-zero padding bits."
+        : isIncomplete
+            ? "The base64 input terminates with a single character, excluding "
+              "padding (=)."
+            : "Found a character that cannot be part of a valid base64 string.");
+    return;
+  }
   switch (result.error) {
     case Base64Error::None:
       break;
@@ -5234,6 +5419,10 @@ static bool GetAlphabetOption(JSContext* cx, Handle<JSObject*> options,
   }
 
   if (!value.isString()) {
+    if (UsesChromiumErrors(cx)) {
+      return ReportChromiumValueError(cx, JSEXN_TYPEERR, "invalid option %",
+                                      value);
+    }
     return ReportValueError(cx, JSMSG_UNEXPECTED_TYPE, JSDVG_IGNORE_STACK,
                             value, nullptr, "not a string");
   }
@@ -5253,6 +5442,10 @@ static bool GetAlphabetOption(JSContext* cx, Handle<JSObject*> options,
     return true;
   }
 
+  if (UsesChromiumErrors(cx)) {
+    return ReportChromiumValueError(cx, JSEXN_TYPEERR, "invalid option %",
+                                    value);
+  }
   JS_ReportErrorNumberASCII(cx, GetErrorMessage, nullptr,
                             JSMSG_TYPED_ARRAY_BAD_BASE64_ALPHABET);
   return false;
@@ -5278,6 +5471,10 @@ static bool GetLastChunkHandlingOption(JSContext* cx, Handle<JSObject*> options,
   }
 
   if (!value.isString()) {
+    if (UsesChromiumErrors(cx)) {
+      return ReportChromiumValueError(cx, JSEXN_TYPEERR, "invalid option %",
+                                      value);
+    }
     return ReportValueError(cx, JSMSG_UNEXPECTED_TYPE, JSDVG_IGNORE_STACK,
                             value, nullptr, "not a string");
   }
@@ -5302,6 +5499,10 @@ static bool GetLastChunkHandlingOption(JSContext* cx, Handle<JSObject*> options,
     return true;
   }
 
+  if (UsesChromiumErrors(cx)) {
+    return ReportChromiumValueError(cx, JSEXN_TYPEERR, "invalid option %",
+                                    value);
+  }
   JS_ReportErrorNumberASCII(cx, GetErrorMessage, nullptr,
                             JSMSG_TYPED_ARRAY_BAD_BASE64_LAST_CHUNK_HANDLING);
   return false;
@@ -5335,6 +5536,10 @@ static bool uint8array_fromBase64(JSContext* cx, unsigned argc, Value* vp) {
 
   // Step 1.
   if (!args.get(0).isString()) {
+    if (UsesChromiumErrors(cx)) {
+      return ReportChromiumError(cx, JSEXN_TYPEERR,
+                                 "input argument must be a string");
+    }
     return ReportValueError(cx, JSMSG_UNEXPECTED_TYPE, JSDVG_SEARCH_STACK,
                             args.get(0), nullptr, "not a string");
   }
@@ -5386,7 +5591,7 @@ static bool uint8array_fromBase64(JSContext* cx, unsigned argc, Value* vp) {
 
   auto result = FromBase64(linear, alphabet, lastChunkHandling, bytes);
   if (MOZ_UNLIKELY(result.isError())) {
-    ReportBase64Error(cx, result, linear);
+    ReportBase64Error(cx, result, linear, lastChunkHandling);
     return false;
   }
   MOZ_ASSERT(result.index <= linear->length());
@@ -5420,6 +5625,10 @@ static bool uint8array_fromHex(JSContext* cx, unsigned argc, Value* vp) {
 
   // Step 1.
   if (!args.get(0).isString()) {
+    if (UsesChromiumErrors(cx)) {
+      return ReportChromiumError(cx, JSEXN_TYPEERR,
+                                 "input argument must be a string");
+    }
     return ReportValueError(cx, JSMSG_UNEXPECTED_TYPE, JSDVG_SEARCH_STACK,
                             args.get(0), nullptr, "not a string");
   }
@@ -5473,6 +5682,13 @@ static bool uint8array_setFromBase64(JSContext* cx, const CallArgs& args) {
 
   // Step 3.
   if (!args.get(0).isString()) {
+    if (UsesChromiumErrors(cx)) {
+      if (!tarray->length()) {
+        return ReportChromiumDetachedBuffer(cx);
+      }
+      return ReportChromiumError(cx, JSEXN_TYPEERR,
+                                 "input argument must be a string");
+    }
     return ReportValueError(cx, JSMSG_UNEXPECTED_TYPE, JSDVG_SEARCH_STACK,
                             args.get(0), nullptr, "not a string");
   }
@@ -5519,7 +5735,7 @@ static bool uint8array_setFromBase64(JSContext* cx, const CallArgs& args) {
     auto result =
         FromBase64(linear, alphabet, lastChunkHandling, tarray, *length);
     if (MOZ_UNLIKELY(result.isError())) {
-      ReportBase64Error(cx, result, linear);
+      ReportBase64Error(cx, result, linear, lastChunkHandling);
       return false;
     }
     MOZ_ASSERT(result.index <= linear->length());
@@ -5561,6 +5777,7 @@ static bool uint8array_setFromBase64(JSContext* cx, const CallArgs& args) {
  */
 static bool uint8array_setFromBase64(JSContext* cx, unsigned argc, Value* vp) {
   CallArgs args = CallArgsFromVp(argc, vp);
+  AutoChromiumBuiltin builtin(cx, args);
 
   // Steps 1-2.
   return CallNonGenericMethod<IsUint8ArrayObject, uint8array_setFromBase64>(
@@ -5585,6 +5802,13 @@ static bool uint8array_setFromHex(JSContext* cx, const CallArgs& args) {
 
   // Step 3.
   if (!args.get(0).isString()) {
+    if (UsesChromiumErrors(cx)) {
+      if (!tarray->length()) {
+        return ReportChromiumDetachedBuffer(cx);
+      }
+      return ReportChromiumError(cx, JSEXN_TYPEERR,
+                                 "input argument must be a string");
+    }
     return ReportValueError(cx, JSMSG_UNEXPECTED_TYPE, JSDVG_SEARCH_STACK,
                             args.get(0), nullptr, "not a string");
   }
@@ -5653,6 +5877,7 @@ static bool uint8array_setFromHex(JSContext* cx, const CallArgs& args) {
  */
 static bool uint8array_setFromHex(JSContext* cx, unsigned argc, Value* vp) {
   CallArgs args = CallArgsFromVp(argc, vp);
+  AutoChromiumBuiltin builtin(cx, args);
 
   // Steps 1-2.
   return CallNonGenericMethod<IsUint8ArrayObject, uint8array_setFromHex>(cx,
@@ -5887,6 +6112,7 @@ static bool uint8array_toBase64(JSContext* cx, const CallArgs& args) {
  */
 static bool uint8array_toBase64(JSContext* cx, unsigned argc, Value* vp) {
   CallArgs args = CallArgsFromVp(argc, vp);
+  AutoChromiumBuiltin builtin(cx, args);
 
   // Steps 1-2.
   return CallNonGenericMethod<IsUint8ArrayObject, uint8array_toBase64>(cx,
@@ -6044,6 +6270,7 @@ static bool uint8array_toHex(JSContext* cx, const CallArgs& args) {
  */
 static bool uint8array_toHex(JSContext* cx, unsigned argc, Value* vp) {
   CallArgs args = CallArgsFromVp(argc, vp);
+  AutoChromiumBuiltin builtin(cx, args);
 
   // Steps 1-2.
   return CallNonGenericMethod<IsUint8ArrayObject, uint8array_toHex>(cx, args);
@@ -7241,6 +7468,13 @@ static MOZ_ALWAYS_INLINE bool TypedArraySortPrologue(JSContext* cx,
 
   // Step 1.
   if (MOZ_UNLIKELY(!comparefn.isUndefined() && !IsCallable(comparefn))) {
+    if (UsesChromiumErrors(cx)) {
+      UniqueChars value = ChromiumReceiverDescription(cx, comparefn);
+      return ReportChromiumError(
+          cx, JSEXN_TYPEERR,
+          "The comparison function must be either a function or undefined: %",
+          {value.get()});
+    }
     JS_ReportErrorNumberASCII(cx, GetErrorMessage, nullptr,
                               JSMSG_BAD_TYPEDARRAY_SORT_ARG);
     return false;
@@ -7249,6 +7483,14 @@ static MOZ_ALWAYS_INLINE bool TypedArraySortPrologue(JSContext* cx,
   // Steps 2-3.
   Rooted<TypedArrayObject*> tarrayUnwrapped(
       cx, UnwrapAndTypeCheckValue<TypedArrayObject>(cx, thisv, [cx, &thisv]() {
+        if (UsesChromiumErrors(cx)) {
+          UniqueChars value = ChromiumReceiverDescription(cx, thisv);
+          ReportChromiumError(
+              cx, JSEXN_TYPEERR,
+              "Method %.prototype.sort called on incompatible receiver %",
+              {"%TypedArray%", value.get()});
+          return;
+        }
         JS_ReportErrorNumberUTF8(cx, GetErrorMessage, nullptr,
                                  JSMSG_INCOMPATIBLE_METHOD, "sort", "method",
                                  InformalValueTypeName(thisv));
@@ -7258,6 +7500,13 @@ static MOZ_ALWAYS_INLINE bool TypedArraySortPrologue(JSContext* cx,
   }
   auto arrayLength = tarrayUnwrapped->length();
   if (!arrayLength) {
+    if (UsesChromiumErrors(cx)) {
+      return ReportChromiumError(
+          cx, JSEXN_TYPEERR,
+          "Cannot perform %.prototype.sort on a detached or out-of-bounds "
+          "ArrayBuffer",
+          {"%TypedArray%"});
+    }
     ReportOutOfBounds(cx, tarrayUnwrapped);
     return false;
   }

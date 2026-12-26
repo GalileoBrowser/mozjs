@@ -28,6 +28,7 @@
 #include "vm/StringType.h"
 
 #include "vm/NativeObject-inl.h"
+#include "vm/ChromiumErrors.h"
 
 using namespace js;
 using namespace js::intl;
@@ -213,7 +214,7 @@ static bool RelativeTimeFormat(JSContext* cx, unsigned argc, Value* vp) {
 
   if (args.hasDefined(1)) {
     // ResolveOptions, steps 2-3.
-    Rooted<JSObject*> options(cx, JS::ToObject(cx, args[1]));
+    Rooted<JSObject*> options(cx, OptionsToObject(cx, args[1]));
     if (!options) {
       return false;
     }
@@ -431,6 +432,7 @@ static mozilla::intl::RelativeTimeFormat* GetOrCreateRelativeTimeFormat(
  */
 static bool SingularRelativeTimeUnit(
     JSContext* cx, Handle<JSString*> string,
+    bool formatToParts,
     mozilla::intl::RelativeTimeFormat::FormatUnit* result) {
   using FormatUnit = mozilla::intl::RelativeTimeFormat::FormatUnit;
 
@@ -465,13 +467,13 @@ static bool SingularRelativeTimeUnit(
              StringEqualsLiteral(unit, "years")) {
     *result = FormatUnit::Year;
   } else {
-    if (cx->realm()->creationOptions().chromiumProfile()) {
-      if (UniqueChars unitChars = StringToNewUTF8CharsZ(cx, *unit)) {
-        JS_ReportErrorNumberUTF8(cx, GetErrorMessage, nullptr,
-                                 JSMSG_CHROMIUM_RELATIVE_TIME_UNIT,
-                                 unitChars.get());
-      }
-      return false;
+    if (UsesChromiumErrors(cx)) {
+      UniqueChars unitChars = EncodeChromiumMessage(cx, unit);
+      return ReportChromiumError(
+          cx, JSEXN_RANGEERR,
+          "Invalid unit argument for Intl.RelativeTimeFormat.prototype.%() "
+          "'%'",
+          {formatToParts ? "formatToParts" : "format", unitChars.get()});
     }
     if (auto unitChars = QuoteString(cx, unit, '"')) {
       JS_ReportErrorNumberASCII(cx, GetErrorMessage, nullptr,
@@ -522,6 +524,12 @@ static bool FormatRelativeTime(
     MutableHandle<JS::Value> rvalue) {
   // PartitionRelativeTimePattern, step 1.
   if (!std::isfinite(value)) {
+    if (UsesChromiumErrors(cx)) {
+      return ReportChromiumError(cx, JSEXN_RANGEERR,
+                                 "Value need to be finite number for "
+                                 "Intl.RelativeTimeFormat.prototype.%()",
+                                 {formatToParts ? "formatToParts" : "format"});
+    }
     JS_ReportErrorNumberASCII(cx, GetErrorMessage, nullptr,
                               JSMSG_DATE_NOT_FINITE, "RelativeTimeFormat",
                               formatToParts ? "formatToParts" : "format");
@@ -530,7 +538,7 @@ static bool FormatRelativeTime(
 
   // PartitionRelativeTimePattern, step 2.
   mozilla::intl::RelativeTimeFormat::FormatUnit relTimeUnit;
-  if (!SingularRelativeTimeUnit(cx, unit, &relTimeUnit)) {
+  if (!SingularRelativeTimeUnit(cx, unit, formatToParts, &relTimeUnit)) {
     return false;
   }
 
@@ -724,6 +732,7 @@ static bool relativeTimeFormat_resolvedOptions(JSContext* cx, unsigned argc,
  */
 static bool relativeTimeFormat_supportedLocalesOf(JSContext* cx, unsigned argc,
                                                   Value* vp) {
+  AutoIntlServiceName serviceName(cx, "Intl.RelativeTimeFormat.supportedLocalesOf");
   CallArgs args = CallArgsFromVp(argc, vp);
 
   // Steps 1-3.

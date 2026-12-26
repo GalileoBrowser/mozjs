@@ -30,6 +30,7 @@
 #include "js/Result.h"
 #include "util/StringBuilder.h"
 #include "vm/ArrayObject.h"
+#include "vm/ChromiumErrors.h"
 #include "vm/GlobalObject.h"
 #include "vm/JSContext.h"
 #include "vm/PlainObject.h"
@@ -280,7 +281,7 @@ static bool SupportedLocales(JSContext* cx,
   // Step 1.
   if (!options.isUndefined()) {
     // Step 1.a.
-    Rooted<JSObject*> obj(cx, ToObject(cx, options));
+    Rooted<JSObject*> obj(cx, OptionsToObject(cx, options));
     if (!obj) {
       return false;
     }

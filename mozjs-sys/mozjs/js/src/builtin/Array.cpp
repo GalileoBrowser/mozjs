@@ -10,9 +10,11 @@
 #include "mozilla/Maybe.h"
 #include "mozilla/ScopeExit.h"
 #include "mozilla/SIMD.h"
+#include "mozilla/Sprintf.h"
 #include "mozilla/TextUtils.h"
 
 #include <algorithm>
+#include <inttypes.h>
 #include <cmath>
 
 #include "jsfriendapi.h"
@@ -33,7 +35,9 @@
 #include "util/StringBuilder.h"
 #include "util/Text.h"
 #include "vm/ArgumentsObject.h"
+#include "vm/ChromiumErrors.h"
 #include "vm/EqualityOperations.h"
+#include "vm/ErrorObject.h"
 #include "vm/Interpreter.h"
 #include "vm/Iteration.h"
 #include "vm/JSContext.h"
@@ -614,9 +618,68 @@ bool js::ArrayLengthSetter(JSContext* cx, HandleObject obj, HandleId id,
   MOZ_ASSERT(arr->lengthIsWritable(),
              "setter shouldn't be called if property is non-writable");
 
+  RootedValue length(cx, v);
+  if (UsesChromiumErrors(cx) && !ConvertChromiumArrayLength(cx, &length)) {
+    return false;
+  }
+
   Rooted<PropertyDescriptor> desc(
-      cx, PropertyDescriptor::Data(v, JS::PropertyAttribute::Writable));
+      cx, PropertyDescriptor::Data(length, JS::PropertyAttribute::Writable));
   return ArraySetLength(cx, arr, id, desc, result);
+}
+
+bool js::ConvertChromiumArrayLength(JSContext* cx, MutableHandleValue length) {
+  if (length.isInt32() && length.toInt32() >= 0) {
+    return true;
+  }
+
+  // Convert as ArraySetLength does.
+  uint32_t newLength = 0;
+  double number = 0;
+  for (int step = 3; step <= 4; step++) {
+    RootedValue primitive(cx, length);
+    if (primitive.isObject() && !ToPrimitive(cx, JSTYPE_NUMBER, &primitive)) {
+      // Only the errors of the conversion itself are failures to set.
+      RootedValue exception(cx);
+      if (!cx->isExceptionPending() || !cx->getPendingException(&exception)) {
+        return false;
+      }
+      if (exception.isObject() && exception.toObject().is<ErrorObject>()) {
+        JSString* message =
+            exception.toObject().as<ErrorObject>().getMessage();
+        if (message && message->isLinear() &&
+            StringEqualsLiteral(&message->asLinear(),
+                                "Cannot convert object to primitive value")) {
+          cx->clearPendingException();
+          return ReportChromiumError(
+              cx, JSEXN_TYPEERR,
+              "Failed to set the 'length' property on 'Array': Cannot convert "
+              "object to primitive value");
+        }
+      }
+      return false;
+    }
+    if (primitive.isBigInt() || primitive.isSymbol()) {
+      return ReportChromiumError(
+          cx, JSEXN_TYPEERR,
+          "Failed to set the 'length' property on 'Array': Cannot convert a % "
+          "value to a number",
+          {primitive.isBigInt() ? "BigInt" : "Symbol"});
+    }
+    if (!ToNumber(cx, primitive, &number)) {
+      return false;
+    }
+    if (step == 3) {
+      newLength = JS::ToUint32(number);
+    }
+  }
+  if (number != newLength) {
+    return ReportChromiumError(
+        cx, JSEXN_RANGEERR,
+        "Failed to set the 'length' property on 'Array': Invalid array length");
+  }
+  length.setNumber(number);
+  return true;
 }
 
 struct ReverseIndexComparator {
@@ -2321,6 +2384,13 @@ static MOZ_ALWAYS_INLINE bool ArraySortPrologue(JSContext* cx,
                                                 ArraySortData* d, bool* done) {
   // Step 1.
   if (MOZ_UNLIKELY(!comparefn.isUndefined() && !IsCallable(comparefn))) {
+    if (UsesChromiumErrors(cx)) {
+      UniqueChars value = ChromiumReceiverDescription(cx, comparefn);
+      return ReportChromiumError(
+          cx, JSEXN_TYPEERR,
+          "The comparison function must be either a function or undefined: %",
+          {value.get()});
+    }
     JS_ReportErrorNumberASCII(cx, GetErrorMessage, nullptr, JSMSG_BAD_SORT_ARG);
     return false;
   }
@@ -2624,6 +2694,17 @@ static bool array_push(JSContext* cx, unsigned argc, Value* vp) {
   // Step 5.
   uint64_t newlength = length + args.length();
   if (newlength >= uint64_t(DOUBLE_INTEGRAL_PRECISION_LIMIT)) {
+    if (UsesChromiumErrors(cx)) {
+      char count[32];
+      SprintfLiteral(count, "%u", args.length());
+      char oldLength[32];
+      SprintfLiteral(oldLength, "%" PRIu64, length);
+      return ReportChromiumError(
+          cx, JSEXN_TYPEERR,
+          "Pushing % elements on an array-like of length % is disallowed, as "
+          "the total surpasses 2**53-1",
+          {count, oldLength});
+    }
     JS_ReportErrorNumberASCII(cx, GetErrorMessage, nullptr,
                               JSMSG_TOO_LONG_ARRAY);
     return false;
@@ -3788,6 +3869,10 @@ static bool array_with(JSContext* cx, unsigned argc, Value* vp) {
   // Step 6. If actualIndex >= len or actualIndex < 0, throw a RangeError
   // exception.
   if (actualIndex < 0 || actualIndex >= double(len)) {
+    if (UsesChromiumErrors(cx)) {
+      return ReportChromiumValueError(cx, JSEXN_RANGEERR, "Invalid index : %",
+                                      args.get(0));
+    }
     JS_ReportErrorNumberASCII(cx, GetErrorMessage, nullptr, JSMSG_BAD_INDEX);
     return false;
   }
@@ -4523,6 +4608,12 @@ static bool array_indexOf(JSContext* cx, unsigned argc, Value* vp) {
   AutoJSMethodProfilerEntry pseudoFrame(cx, "Array.prototype", "indexOf");
   CallArgs args = CallArgsFromVp(argc, vp);
 
+  if (args.thisv().isNullOrUndefined() && UsesChromiumErrors(cx)) {
+    return ReportChromiumError(
+        cx, JSEXN_TYPEERR,
+        "Array.prototype.indexOf called on null or undefined");
+  }
+
   // Step 1.
   RootedObject obj(cx, ToObject(cx, args.thisv()));
   if (!obj) {
@@ -5013,6 +5104,12 @@ static bool TryOptimizePackedArrayConcat(JSContext* cx, CallArgs& args,
 static bool array_concat(JSContext* cx, unsigned argc, Value* vp) {
   AutoJSMethodProfilerEntry pseudoFrame(cx, "Array.prototype", "concat");
   CallArgs args = CallArgsFromVp(argc, vp);
+
+  if (args.thisv().isNullOrUndefined() && UsesChromiumErrors(cx)) {
+    return ReportChromiumError(
+        cx, JSEXN_TYPEERR,
+        "Array.prototype.concat called on null or undefined");
+  }
 
   // Step 1.
   RootedObject obj(cx, ToObject(cx, args.thisv()));

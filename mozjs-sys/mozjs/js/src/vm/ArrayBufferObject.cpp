@@ -41,6 +41,7 @@
 #include "js/SharedArrayBuffer.h"
 #include "js/Wrapper.h"
 #include "util/WindowsWrapper.h"
+#include "vm/ChromiumErrors.h"
 #include "vm/GlobalObject.h"
 #include "vm/Interpreter.h"
 #include "vm/JSContext.h"
@@ -158,10 +159,22 @@ static Atomic<uint64_t, mozilla::ReleaseAcquire> wasmReservedBytesSinceLast(0);
 
 uint64_t js::WasmReservedBytes() { return wasmReservedBytes; }
 
-[[nodiscard]] static bool CheckArrayBufferTooLarge(JSContext* cx,
-                                                   uint64_t nbytes) {
+// Lengths from here on are invalid in V8. It accepts smaller ones and may then
+// fail to allocate the buffer.
+static constexpr uint64_t ChromiumByteLengthEnd = uint64_t(1) << 35;
+
+// |name| is what V8 calls an invalid length.
+[[nodiscard]] static bool CheckArrayBufferTooLarge(
+    JSContext* cx, uint64_t nbytes, const char* name = "length") {
   // Refuse to allocate too large buffers.
   if (MOZ_UNLIKELY(nbytes > ArrayBufferObject::ByteLengthLimit)) {
+    if (UsesChromiumErrors(cx)) {
+      return nbytes < ChromiumByteLengthEnd
+                 ? ReportChromiumError(cx, JSEXN_RANGEERR,
+                                       "Array buffer allocation failed")
+                 : ReportChromiumError(cx, JSEXN_RANGEERR,
+                                       "Invalid array buffer %", {name});
+    }
     JS_ReportErrorNumberASCII(cx, GetErrorMessage, nullptr,
                               JSMSG_BAD_ARRAY_LENGTH);
     return false;
@@ -460,13 +473,33 @@ static ArrayBufferObject* ArrayBufferCopyAndDetach(
     newByteLength = arrayBuffer->byteLength();
   } else {
     // Step 4.a.
-    if (!ToIndex(cx, newLength, &newByteLength)) {
+    if (UsesChromiumErrors(cx)) {
+      double number;
+      if (!ToInteger(cx, newLength, &number)) {
+        return nullptr;
+      }
+      if (number < 0) {
+        ReportChromiumError(cx, JSEXN_RANGEERR, "Invalid array buffer length");
+        return nullptr;
+      }
+      if (number >= double(ChromiumByteLengthEnd)) {
+        UniqueChars name = ChromiumRunningBuiltinName(cx);
+        ReportChromiumError(cx, JSEXN_RANGEERR, "%: Invalid length parameter",
+                            {name.get()});
+        return nullptr;
+      }
+      newByteLength = uint64_t(number);
+    } else if (!ToIndex(cx, newLength, &newByteLength)) {
       return nullptr;
     }
   }
 
   // Step 5.
   if (arrayBuffer->isDetached()) {
+    if (UsesChromiumErrors(cx)) {
+      ReportChromiumDetachedBuffer(cx);
+      return nullptr;
+    }
     JS_ReportErrorNumberASCII(cx, GetErrorMessage, nullptr,
                               JSMSG_TYPED_ARRAY_DETACHED);
     return nullptr;
@@ -513,6 +546,10 @@ static ArrayBufferObject* ArrayBufferCopyAndDetach(
 
     size_t maxByteLength = resizableBuffer->maxByteLength();
     if (size_t(newByteLength) > maxByteLength) {
+      if (UsesChromiumErrors(cx)) {
+        ReportChromiumError(cx, JSEXN_RANGEERR, "Invalid array buffer length");
+        return nullptr;
+      }
       JS_ReportErrorNumberASCII(cx, GetErrorMessage, nullptr,
                                 JSMSG_ARRAYBUFFER_LENGTH_LARGER_THAN_MAXIMUM);
       return nullptr;
@@ -682,6 +719,7 @@ bool ArrayBufferObject::transferImpl(JSContext* cx, const CallArgs& args) {
  */
 bool ArrayBufferObject::transfer(JSContext* cx, unsigned argc, Value* vp) {
   CallArgs args = CallArgsFromVp(argc, vp);
+  AutoChromiumBuiltin builtin(cx, args);
   return CallNonGenericMethod<IsArrayBuffer, transferImpl>(cx, args);
 }
 
@@ -715,6 +753,7 @@ bool ArrayBufferObject::transferToFixedLengthImpl(JSContext* cx,
 bool ArrayBufferObject::transferToFixedLength(JSContext* cx, unsigned argc,
                                               Value* vp) {
   CallArgs args = CallArgsFromVp(argc, vp);
+  AutoChromiumBuiltin builtin(cx, args);
   return CallNonGenericMethod<IsArrayBuffer, transferToFixedLengthImpl>(cx,
                                                                         args);
 }
@@ -767,7 +806,21 @@ bool ArrayBufferObject::resizeImpl(JSContext* cx, const CallArgs& args) {
 
   // Step 4.
   uint64_t newByteLength;
-  if (!ToIndex(cx, args.get(0), &newByteLength)) {
+  if (UsesChromiumErrors(cx)) {
+    double number;
+    if (!ToInteger(cx, args.get(0), &number)) {
+      return false;
+    }
+    if (obj->isDetached()) {
+      return ReportChromiumDetachedBuffer(cx);
+    }
+    if (number < 0 || number > double(obj->maxByteLength())) {
+      return ReportChromiumError(
+          cx, JSEXN_RANGEERR,
+          "ArrayBuffer.prototype.resize: Invalid length parameter");
+    }
+    newByteLength = uint64_t(number);
+  } else if (!ToIndex(cx, args.get(0), &newByteLength)) {
     return false;
   }
 
@@ -835,6 +888,7 @@ bool ArrayBufferObject::resizeImpl(JSContext* cx, const CallArgs& args) {
 bool ArrayBufferObject::resize(JSContext* cx, unsigned argc, Value* vp) {
   // Steps 1-3.
   CallArgs args = CallArgsFromVp(argc, vp);
+  AutoChromiumBuiltin builtin(cx, args);
   return CallNonGenericMethod<IsResizableArrayBuffer, resizeImpl>(cx, args);
 }
 
@@ -878,6 +932,9 @@ bool ArrayBufferObject::sliceImpl(JSContext* cx, const CallArgs& args) {
 
   // Step 4.
   if (obj->isDetached()) {
+    if (UsesChromiumErrors(cx)) {
+      return ReportChromiumDetachedBuffer(cx);
+    }
     JS_ReportErrorNumberASCII(cx, GetErrorMessage, nullptr,
                               JSMSG_TYPED_ARRAY_DETACHED);
     return false;
@@ -949,6 +1006,13 @@ bool ArrayBufferObject::sliceImpl(JSContext* cx, const CallArgs& args) {
     // Steps 17-18.
     unwrappedResult = resultObj->maybeUnwrapIf<ArrayBufferObject>();
     if (!unwrappedResult) {
+      if (UsesChromiumErrors(cx)) {
+        Rooted<Value> result(cx, ObjectValue(*resultObj));
+        return ReportChromiumValueError(cx, JSEXN_TYPEERR,
+                                        "Method ArrayBuffer.prototype.slice "
+                                        "called on incompatible receiver %",
+                                        result);
+      }
       JS_ReportErrorNumberASCII(cx, GetErrorMessage, nullptr,
                                 JSMSG_NON_ARRAY_BUFFER_RETURNED);
       return false;
@@ -956,6 +1020,9 @@ bool ArrayBufferObject::sliceImpl(JSContext* cx, const CallArgs& args) {
 
     // Step 19.
     if (unwrappedResult->isDetached()) {
+      if (UsesChromiumErrors(cx)) {
+        return ReportChromiumDetachedBuffer(cx);
+      }
       JS_ReportErrorNumberASCII(cx, GetErrorMessage, nullptr,
                                 JSMSG_TYPED_ARRAY_DETACHED);
       return false;
@@ -994,6 +1061,9 @@ bool ArrayBufferObject::sliceImpl(JSContext* cx, const CallArgs& args) {
 
   // Steps 22-23.
   if (obj->isDetached()) {
+    if (UsesChromiumErrors(cx)) {
+      return ReportChromiumDetachedBuffer(cx);
+    }
     JS_ReportErrorNumberASCII(cx, GetErrorMessage, nullptr,
                               JSMSG_TYPED_ARRAY_DETACHED);
     return false;
@@ -1026,6 +1096,7 @@ bool ArrayBufferObject::sliceImpl(JSContext* cx, const CallArgs& args) {
 bool ArrayBufferObject::slice(JSContext* cx, unsigned argc, Value* vp) {
   // Steps 1-3.
   CallArgs args = CallArgsFromVp(argc, vp);
+  AutoChromiumBuiltin builtin(cx, args);
   return CallNonGenericMethod<IsArrayBuffer, sliceImpl>(cx, args);
 }
 
@@ -1158,7 +1229,11 @@ bool ArrayBufferObject::class_constructor(JSContext* cx, unsigned argc,
     }
     if (!val.isUndefined()) {
       uint64_t maxByteLengthInt;
-      if (!ToIndex(cx, val, &maxByteLengthInt)) {
+      if (!ToIndex(cx, val,
+                   UsesChromiumErrors(cx)
+                       ? JSMSG_ARRAYBUFFER_LENGTH_LARGER_THAN_MAXIMUM
+                       : JSMSG_BAD_INDEX,
+                   &maxByteLengthInt)) {
         return false;
       }
 
@@ -1187,7 +1262,7 @@ bool ArrayBufferObject::class_constructor(JSContext* cx, unsigned argc,
 
   if (maxByteLength) {
     // 25.1.3.1, step 8.a.
-    if (!CheckArrayBufferTooLarge(cx, *maxByteLength)) {
+    if (!CheckArrayBufferTooLarge(cx, *maxByteLength, "max length")) {
       return false;
     }
 
@@ -1212,6 +1287,14 @@ bool ArrayBufferObject::class_constructor(JSContext* cx, unsigned argc,
 
 using ArrayBufferContents = UniquePtr<uint8_t[], JS::FreePolicy>;
 
+static void ReportBufferOutOfMemory(JSContext* cx) {
+  if (UsesChromiumErrors(cx)) {
+    ReportChromiumError(cx, JSEXN_RANGEERR, "Array buffer allocation failed");
+    return;
+  }
+  ReportOutOfMemory(cx);
+}
+
 static ArrayBufferContents AllocateUninitializedArrayBufferContents(
     JSContext* cx, size_t nbytes) {
   // First attempt a normal allocation.
@@ -1225,7 +1308,7 @@ static ArrayBufferContents AllocateUninitializedArrayBufferContents(
     if (!p) {
       MOZ_DIAGNOSTIC_ASSERT(!cx->brittleMode,
                             "OOM in AllocateUninitializedArrayBufferContents");
-      ReportOutOfMemory(cx);
+      ReportBufferOutOfMemory(cx);
     }
   }
 
@@ -1243,7 +1326,7 @@ static ArrayBufferContents AllocateArrayBufferContents(JSContext* cx,
     p = static_cast<uint8_t*>(cx->runtime()->onOutOfMemoryCanGC(
         js::AllocFunction::Calloc, js::ArrayBufferContentsArena, nbytes));
     if (!p) {
-      ReportOutOfMemory(cx);
+      ReportBufferOutOfMemory(cx);
     }
   }
 

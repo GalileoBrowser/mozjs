@@ -5,6 +5,7 @@
 #ifndef vm_Compartment_inl_h
 #define vm_Compartment_inl_h
 
+#include "vm/ChromiumErrors.h"
 #include "vm/Compartment.h"
 
 #include "jsapi.h"
@@ -238,7 +239,13 @@ template <class T>
                                                const CallArgs& args,
                                                const char* methodName) {
   HandleValue thisv = args.thisv();
-  return UnwrapAndTypeCheckValue<T>(cx, thisv, [cx, methodName, thisv] {
+  return UnwrapAndTypeCheckValue<T>(cx, thisv, [cx, &args, methodName, thisv] {
+    if (UsesChromiumErrors(cx)) {
+      RootedFunction callee(cx, &args.callee().as<JSFunction>());
+      ReportChromiumIncompatibleReceiver(cx, callee, thisv,
+                                         detail::ClassName<T>());
+      return;
+    }
     JS_ReportErrorNumberLatin1(cx, GetErrorMessage, nullptr,
                                JSMSG_INCOMPATIBLE_PROTO, detail::ClassName<T>(),
                                methodName, InformalValueTypeName(thisv));

@@ -7,6 +7,7 @@
 
 #include "js/friend/ErrorMessages.h"  // js::GetErrorMessage, JSMSG_*
 #include "js/PropertySpec.h"
+#include "vm/ChromiumErrors.h"
 #include "vm/PlainObject.h"  // js::PlainObject
 #include "vm/Realm.h"        // JS::Realm::creationOptions
 #include "vm/StringType.h"   // js::StringEqualsAscii
@@ -171,6 +172,10 @@ bool SymbolObject::keyFor(JSContext* cx, unsigned argc, Value* vp) {
   // Step 1.
   HandleValue arg = args.get(0);
   if (!arg.isSymbol()) {
+    if (UsesChromiumErrors(cx)) {
+      return ReportChromiumValueError(cx, JSEXN_TYPEERR, "% is not a symbol",
+                                      arg);
+    }
     ReportValueError(cx, JSMSG_UNEXPECTED_TYPE, JSDVG_SEARCH_STACK, arg,
                      nullptr, "not a symbol");
     return false;

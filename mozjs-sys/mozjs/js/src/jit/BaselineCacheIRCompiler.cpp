@@ -3897,7 +3897,8 @@ bool BaselineCacheIRCompiler::emitCloseIterScriptedResult(
   masm.branchTestObject(Assembler::Equal, JSReturnOperand, &success);
 
   masm.Push(Imm32(int32_t(CheckIsObjectKind::IteratorReturn)));
-  using Fn = bool (*)(JSContext*, CheckIsObjectKind);
+  masm.Push(JSReturnOperand);
+  using Fn = bool (*)(JSContext*, HandleValue, CheckIsObjectKind);
   callVM<Fn, ThrowCheckIsObject>(masm);
 
   masm.bind(&success);

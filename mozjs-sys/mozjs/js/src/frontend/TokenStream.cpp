@@ -1470,6 +1470,7 @@ void TokenStreamAnyChars::computeErrorMetadataNoOffset(
 bool TokenStreamAnyChars::fillExceptingContext(ErrorMetadata* err,
                                                uint32_t offset) const {
   err->isMuted = mutedErrors;
+  err->isChromium = options().chromiumProfile();
 
   // If this TokenStreamAnyChars doesn't have location information, try to
   // get it from the caller.
@@ -1641,6 +1642,22 @@ bool TokenStreamSpecific<Unit, AnyCharsAccess>::computeErrorMetadata(
     offset = errorOffset.as<uint32_t>();
   } else {
     offset = this->sourceUnits.offset();
+  }
+
+  if (this->sourceUnits.startOffset() == 0) {
+    const mozilla::Span<const Unit> program(this->sourceUnits.codeUnitPtrAt(0),
+                                            this->sourceUnits.limit());
+    if constexpr (std::is_same_v<Unit, char16_t>) {
+      err->program = program;
+    } else {
+      err->utf8Program = program;
+    }
+    err->programLine = options().lineno;
+    err->programColumn = options().column.oneOriginValue();
+    err->isStrictProgram = options().forceStrictMode();
+    // Nothing else has these options.
+    err->isModuleProgram =
+        options().forceStrictMode() && !options().allowHTMLComments;
   }
 
   // This function's return value isn't a success/failure indication: it

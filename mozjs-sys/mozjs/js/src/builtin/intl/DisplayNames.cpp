@@ -42,6 +42,7 @@
 
 #include "vm/JSObject-inl.h"
 #include "vm/NativeObject-inl.h"
+#include "vm/ChromiumErrors.h"
 
 using namespace js;
 using namespace js::intl;
@@ -651,6 +652,11 @@ class StringUtf8Chars final {
 static void ReportInvalidOptionError(JSContext* cx,
                                      DisplayNamesOptions::Type type,
                                      Handle<JSLinearString*> option) {
+  if (UsesChromiumErrors(cx)) {
+    ReportChromiumError(cx, JSEXN_RANGEERR, "invalid_argument");
+    return;
+  }
+
   auto sv = DisplayNamesTypeToString(type);
   MOZ_ASSERT(sv.data()[sv.length()] == '\0', "string must be zero-terminated");
 
@@ -663,6 +669,10 @@ static void ReportInvalidOptionError(JSContext* cx,
 static void ReportInvalidOptionError(JSContext* cx,
                                      DisplayNamesOptions::Type type,
                                      double option) {
+  if (UsesChromiumErrors(cx)) {
+    ReportChromiumError(cx, JSEXN_RANGEERR, "invalid_argument");
+    return;
+  }
   ToCStringBuf cbuf;
   const char* str = NumberToCString(&cbuf, option);
   MOZ_ASSERT(str);
@@ -1028,6 +1038,7 @@ static bool displayNames_resolvedOptions(JSContext* cx, unsigned argc,
  */
 static bool displayNames_supportedLocalesOf(JSContext* cx, unsigned argc,
                                             Value* vp) {
+  AutoIntlServiceName serviceName(cx, "Intl.DisplayNames.supportedLocalesOf");
   CallArgs args = CallArgsFromVp(argc, vp);
 
   // Steps 1-3.

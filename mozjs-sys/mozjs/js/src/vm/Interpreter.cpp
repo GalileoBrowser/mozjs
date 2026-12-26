@@ -7,6 +7,7 @@
  */
 
 #include "vm/Interpreter-inl.h"
+#include "vm/ChromiumErrors.h"
 #include "vm/NativeInvocation.h"
 
 #include "mozilla/DebugOnly.h"
@@ -43,7 +44,8 @@
 #include "vm/AsyncFunction.h"
 #include "vm/AsyncIteration.h"
 #include "vm/BigIntType.h"
-#include "vm/BytecodeUtil.h"  // JSDVG_SEARCH_STACK
+#include "vm/BytecodeUtil.h"
+#include "vm/ChromiumCallSite.h"  // JSDVG_SEARCH_STACK
 #include "vm/ConstantCompareOperand.h"
 #ifdef ENABLE_EXPLICIT_RESOURCE_MANAGEMENT
 #  include "vm/ErrorObject.h"
@@ -307,6 +309,11 @@ bool js::ReportIsNotFunction(JSContext* cx, HandleValue v, int numToSkip,
                              MaybeConstruct construct) {
   unsigned error = construct ? JSMSG_NOT_CONSTRUCTOR : JSMSG_NOT_FUNCTION;
   int spIndex = numToSkip >= 0 ? -(numToSkip + 1) : JSDVG_SEARCH_STACK;
+
+  if (!construct && cx->realm()->creationOptions().chromiumProfile()) {
+    ReportChromiumNotCallable(cx, v, false);
+    return false;
+  }
 
   ReportValueError(cx, error, spIndex, v, nullptr);
   return false;
@@ -649,7 +656,7 @@ bool js::InternalCallOrConstruct(JSContext* cx, const CallArgs& args,
     if (cx->realm()->creationOptions().compactNativeFunctionSource()) {
       Rooted<JSAtom*> name(cx, fun->fullExplicitOrInferredName());
       if (name && name->length()) {
-        if (UniqueChars bytes = StringToNewUTF8CharsZ(cx, *name)) {
+        if (UniqueChars bytes = EncodeErrorArgument(cx, name)) {
           JS_ReportErrorNumberUTF8(cx, GetErrorMessage, nullptr,
                                    JSMSG_CHROMIUM_CLASS_CALL_NAMED,
                                    bytes.get());
@@ -961,6 +968,11 @@ bool js::InstanceofOperator(JSContext* cx, HandleObject obj, HandleValue v,
 
   /* Step 4. */
   if (!obj->isCallable()) {
+    if (UsesChromiumErrors(cx)) {
+      return ReportChromiumError(
+          cx, JSEXN_TYPEERR,
+          "Right-hand side of 'instanceof' is not callable");
+    }
     RootedValue val(cx, ObjectValue(*obj));
     return ReportIsNotFunction(cx, val);
   }
@@ -1016,6 +1028,13 @@ bool js::CheckClassHeritageOperation(JSContext* cx, HandleValue heritage) {
     return true;
   }
 
+  if (UsesChromiumErrors(cx)) {
+    UniqueChars value = ChromiumReceiverDescription(cx, heritage);
+    return ReportChromiumError(
+        cx, JSEXN_TYPEERR,
+        "Class extends value % is not a constructor or null", {value.get()});
+  }
+
   if (heritage.isObject()) {
     ReportIsNotFunction(cx, heritage, 0, CONSTRUCT);
     return false;
@@ -1028,6 +1047,14 @@ bool js::CheckClassHeritageOperation(JSContext* cx, HandleValue heritage) {
 
 PlainObject* js::ObjectWithProtoOperation(JSContext* cx, HandleValue val) {
   if (!val.isObjectOrNull()) {
+    if (UsesChromiumErrors(cx)) {
+      UniqueChars value = ChromiumReceiverDescription(cx, val);
+      ReportChromiumError(
+          cx, JSEXN_TYPEERR,
+          "Class extends value does not have valid prototype property %",
+          {value.get()});
+      return nullptr;
+    }
     ReportValueError(cx, JSMSG_NOT_OBJORNULL, -1, val, nullptr);
     return nullptr;
   }
@@ -1628,6 +1655,14 @@ static MOZ_ALWAYS_INLINE bool SetObjectElementOperation(
 
 void js::ReportInNotObjectError(JSContext* cx, HandleValue lref,
                                 HandleValue rref) {
+  if (UsesChromiumErrors(cx)) {
+    UniqueChars key = ChromiumReceiverDescription(cx, lref);
+    UniqueChars object = key ? ChromiumReceiverDescription(cx, rref) : nullptr;
+    ReportChromiumError(cx, JSEXN_TYPEERR,
+                        "Cannot use 'in' operator to search for '%' in %",
+                        {key.get(), object.get()});
+    return;
+  }
   if (cx->realm()->creationOptions().compactNativeFunctionSource() &&
       lref.isPrimitive()) {
     RootedValue left(cx, lref), right(cx, rref);
@@ -1647,11 +1682,11 @@ void js::ReportInNotObjectError(JSContext* cx, HandleValue lref,
     if (!rightString) {
       return;
     }
-    UniqueChars leftBytes = StringToNewUTF8CharsZ(cx, *leftString);
+    UniqueChars leftBytes = EncodeErrorArgument(cx, leftString);
     if (!leftBytes) {
       return;
     }
-    UniqueChars rightBytes = StringToNewUTF8CharsZ(cx, *rightString);
+    UniqueChars rightBytes = EncodeErrorArgument(cx, rightString);
     if (!rightBytes) {
       return;
     }
@@ -2971,8 +3006,9 @@ bool MOZ_NEVER_INLINE JS_HAZ_JSNATIVE_CALLER js::Interpret(JSContext* cx,
 
     CASE(CheckIsObj) {
       if (!REGS.sp[-1].isObject()) {
-        MOZ_ALWAYS_FALSE(
-            ThrowCheckIsObject(cx, CheckIsObjectKind(GET_UINT8(REGS.pc))));
+        MOZ_ALWAYS_FALSE(ThrowCheckIsObject(
+            cx, REGS.stackHandleAt(-1),
+            CheckIsObjectKind(GET_UINT8(REGS.pc))));
         goto error;
       }
     }
@@ -3344,6 +3380,10 @@ bool MOZ_NEVER_INLINE JS_HAZ_JSNATIVE_CALLER js::Interpret(JSContext* cx,
           if ((op == JSOp::CallIter || op == JSOp::CallContentIter) &&
               args.calleev().isPrimitive()) {
             MOZ_ASSERT(args.length() == 0, "thisv must be on top of the stack");
+            if (cx->realm()->creationOptions().chromiumProfile()) {
+              ReportChromiumNotIterable(cx, args.thisv(), args.calleev());
+              goto error;
+            }
             ReportValueError(cx, JSMSG_NOT_ITERABLE, -1, args.thisv(), nullptr);
             goto error;
           }
@@ -4758,6 +4798,10 @@ JSObject* js::BuiltinObjectOperation(JSContext* cx, BuiltinObjectKind kind) {
 }
 
 bool js::ThrowMsgOperation(JSContext* cx, const unsigned throwMsgKind) {
+  if (ThrowMsgKind(throwMsgKind) == ThrowMsgKind::AssignToPrivateMethod &&
+      UsesChromiumErrors(cx)) {
+    return ReportChromiumPrivateMethodAssignment(cx);
+  }
   auto errorNum = ThrowMsgKindToErrNum(ThrowMsgKind(throwMsgKind));
   JS_ReportErrorNumberASCII(cx, GetErrorMessage, nullptr, errorNum);
   return false;
@@ -5360,7 +5404,35 @@ void js::ReportRuntimeLexicalError(JSContext* cx, unsigned errorNumber,
   ReportRuntimeLexicalError(cx, errorNumber, name);
 }
 
-bool js::ThrowCheckIsObject(JSContext* cx, CheckIsObjectKind kind) {
+bool js::ThrowCheckIsObject(JSContext* cx, HandleValue value,
+                            CheckIsObjectKind kind) {
+  if (UsesChromiumErrors(cx)) {
+    bool handled = false;
+    if (!ReportChromiumSelfHostedIteration(cx, value, kind, &handled) ||
+        handled) {
+      return false;
+    }
+    switch (kind) {
+      case CheckIsObjectKind::IteratorNext:
+      case CheckIsObjectKind::IteratorReturn:
+      case CheckIsObjectKind::IteratorThrow: {
+        UniqueChars result = ChromiumReceiverDescription(cx, value);
+        return ReportChromiumError(cx, JSEXN_TYPEERR,
+                                   "Iterator result % is not an object",
+                                   {result.get()});
+      }
+      case CheckIsObjectKind::GetIterator:
+        return ReportChromiumError(
+            cx, JSEXN_TYPEERR,
+            "Result of the Symbol.iterator method is not an object");
+      case CheckIsObjectKind::GetAsyncIterator:
+        return ReportChromiumError(
+            cx, JSEXN_TYPEERR,
+            "Result of the Symbol.asyncIterator method is not an object");
+      default:
+        break;
+    }
+  }
   switch (kind) {
     case CheckIsObjectKind::IteratorNext:
       JS_ReportErrorNumberASCII(cx, GetErrorMessage, nullptr,
@@ -5413,6 +5485,10 @@ bool js::ThrowInitializedThis(JSContext* cx) {
 
 bool js::ThrowObjectCoercible(JSContext* cx, HandleValue value) {
   MOZ_ASSERT(value.isNullOrUndefined());
+  if (cx->realm()->creationOptions().chromiumProfile()) {
+    ReportChromiumNotCoercible(cx, value);
+    return false;
+  }
   ReportIsNullOrUndefinedForPropertyAccess(cx, value, JSDVG_SEARCH_STACK);
   return false;
 }
@@ -5511,7 +5587,7 @@ bool js::CloseIterOperation(JSContext* cx, HandleObject iter,
 
   // Step 7
   if (!result.isObject()) {
-    return ThrowCheckIsObject(cx, CheckIsObjectKind::IteratorReturn);
+    return ThrowCheckIsObject(cx, result, CheckIsObjectKind::IteratorReturn);
   }
 
   // Step 8

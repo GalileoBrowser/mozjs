@@ -7490,9 +7490,10 @@ PBIResult PortableBaselineInterpret(
 
       CASE(CheckIsObj) {
         if (!VIRTSP(0).asValue().isObject()) {
+          ReservedRooted<Value> value(&state.value0, VIRTSP(0).asValue());
           PUSH_EXIT_FRAME();
-          MOZ_ALWAYS_FALSE(
-              js::ThrowCheckIsObject(cx, js::CheckIsObjectKind(GET_UINT8(pc))));
+          MOZ_ALWAYS_FALSE(js::ThrowCheckIsObject(
+              cx, value, js::CheckIsObjectKind(GET_UINT8(pc))));
           /* abandon frame; error handler will re-establish sp */
           GOTO_ERROR();
         }

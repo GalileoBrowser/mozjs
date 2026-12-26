@@ -38,6 +38,7 @@
 #include "vm/JSObject-inl.h"
 #include "vm/Realm-inl.h"
 #include "vm/Realm.h"
+#include "vm/ChromiumErrors.h"
 
 using namespace js;
 
@@ -47,7 +48,23 @@ static bool ReportBadArrayType(JSContext* cx) {
   return false;
 }
 
+// V8 says what |value| isn't.
+static bool ReportBadArrayType(JSContext* cx, HandleValue value,
+                               bool waitable) {
+  if (!UsesChromiumErrors(cx)) {
+    return ReportBadArrayType(cx);
+  }
+  return ReportChromiumValueError(
+      cx, JSEXN_TYPEERR,
+      waitable ? "% is not an int32 or BigInt64 typed array."
+               : "% is not an integer typed array.",
+      value);
+}
+
 static bool ReportDetachedArrayBuffer(JSContext* cx) {
+  if (UsesChromiumErrors(cx)) {
+    return ReportChromiumDetachedBuffer(cx);
+  }
   JS_ReportErrorNumberASCII(cx, GetErrorMessage, nullptr,
                             JSMSG_TYPED_ARRAY_DETACHED);
   return false;
@@ -82,13 +99,19 @@ static bool ValidateIntegerTypedArray(
     MutableHandle<TypedArrayObject*> unwrappedTypedArray) {
   // Steps 1-2.
   auto* unwrapped = UnwrapAndTypeCheckValue<TypedArrayObject>(
-      cx, typedArray, [cx]() { ReportBadArrayType(cx); });
+      cx, typedArray, [cx, typedArray, waitable]() {
+        ReportBadArrayType(cx, typedArray, waitable);
+      });
   if (!unwrapped) {
     return false;
   }
 
   if (unwrapped->hasDetachedBuffer()) {
     return ReportDetachedArrayBuffer(cx);
+  }
+  if (!unwrapped->length() && UsesChromiumErrors(cx)) {
+    // ValidateAtomicAccess checks this in other realms.
+    return ReportChromiumDetachedBuffer(cx);
   }
 
   if (accessMode == AccessMode::Write &&
@@ -103,7 +126,7 @@ static bool ValidateIntegerTypedArray(
       case Scalar::BigInt64:
         break;
       default:
-        return ReportBadArrayType(cx);
+        return ReportBadArrayType(cx, typedArray, waitable);
     }
   } else {
     switch (unwrapped->type()) {
@@ -117,7 +140,7 @@ static bool ValidateIntegerTypedArray(
       case Scalar::BigUint64:
         break;
       default:
-        return ReportBadArrayType(cx);
+        return ReportBadArrayType(cx, typedArray, waitable);
     }
   }
 
@@ -143,19 +166,22 @@ static bool ValidateAtomicAccess(JSContext* cx,
 
   // Steps 3-4.
   uint64_t accessIndex;
-  if (!ToIndex(cx, requestIndex, &accessIndex)) {
+  if (UsesChromiumErrors(cx)) {
+    double number;
+    if (!ToInteger(cx, requestIndex, &number)) {
+      return false;
+    }
+    if (number < 0 || number >= double(*length)) {
+      return ReportChromiumValueError(
+          cx, JSEXN_RANGEERR, "Invalid atomic access index: %", requestIndex);
+    }
+    accessIndex = uint64_t(number);
+  } else if (!ToIndex(cx, requestIndex, &accessIndex)) {
     return false;
   }
 
   // Step 5.
   if (accessIndex >= *length) {
-    if (cx->realm()->creationOptions().chromiumProfile()) {
-      char number[32];
-      SprintfLiteral(number, "%" PRIu64, accessIndex);
-      JS_ReportErrorNumberASCII(cx, GetErrorMessage, nullptr,
-                                JSMSG_CHROMIUM_ATOMIC_INDEX, number);
-      return false;
-    }
     return ReportOutOfRange(cx);
   }
 
@@ -344,6 +370,7 @@ static SharedMem<T*> TypedArrayData(JSContext* cx, TypedArrayObject* typedArray,
 //                                  replacementValue )
 static bool atomics_compareExchange(JSContext* cx, unsigned argc, Value* vp) {
   CallArgs args = CallArgsFromVp(argc, vp);
+  AutoChromiumBuiltin builtin(cx, args);
   HandleValue typedArray = args.get(0);
   HandleValue index = args.get(1);
 
@@ -381,6 +408,7 @@ static bool atomics_compareExchange(JSContext* cx, unsigned argc, Value* vp) {
 // 24.4.7 Atomics.load ( typedArray, index )
 static bool atomics_load(JSContext* cx, unsigned argc, Value* vp) {
   CallArgs args = CallArgsFromVp(argc, vp);
+  AutoChromiumBuiltin builtin(cx, args);
   HandleValue typedArray = args.get(0);
   HandleValue index = args.get(1);
 
@@ -406,6 +434,7 @@ static bool atomics_load(JSContext* cx, unsigned argc, Value* vp) {
 // 24.4.9 Atomics.store ( typedArray, index, value )
 static bool atomics_store(JSContext* cx, unsigned argc, Value* vp) {
   CallArgs args = CallArgsFromVp(argc, vp);
+  AutoChromiumBuiltin builtin(cx, args);
   HandleValue typedArray = args.get(0);
   HandleValue index = args.get(1);
 
@@ -466,6 +495,7 @@ static bool AtomicReadModifyWrite(JSContext* cx, const CallArgs& args,
 // 24.4.5 Atomics.exchange ( typedArray, index, value )
 static bool atomics_exchange(JSContext* cx, unsigned argc, Value* vp) {
   CallArgs args = CallArgsFromVp(argc, vp);
+  AutoChromiumBuiltin builtin(cx, args);
 
   return AtomicReadModifyWrite(cx, args, [](auto addr, auto val) {
     return jit::AtomicOperations::exchangeSeqCst(addr, val);
@@ -476,6 +506,7 @@ static bool atomics_exchange(JSContext* cx, unsigned argc, Value* vp) {
 // 24.4.2 Atomics.add ( typedArray, index, value )
 static bool atomics_add(JSContext* cx, unsigned argc, Value* vp) {
   CallArgs args = CallArgsFromVp(argc, vp);
+  AutoChromiumBuiltin builtin(cx, args);
 
   return AtomicReadModifyWrite(cx, args, [](auto addr, auto val) {
     return jit::AtomicOperations::fetchAddSeqCst(addr, val);
@@ -486,6 +517,7 @@ static bool atomics_add(JSContext* cx, unsigned argc, Value* vp) {
 // 24.4.10 Atomics.sub ( typedArray, index, value )
 static bool atomics_sub(JSContext* cx, unsigned argc, Value* vp) {
   CallArgs args = CallArgsFromVp(argc, vp);
+  AutoChromiumBuiltin builtin(cx, args);
 
   return AtomicReadModifyWrite(cx, args, [](auto addr, auto val) {
     return jit::AtomicOperations::fetchSubSeqCst(addr, val);
@@ -496,6 +528,7 @@ static bool atomics_sub(JSContext* cx, unsigned argc, Value* vp) {
 // 24.4.3 Atomics.and ( typedArray, index, value )
 static bool atomics_and(JSContext* cx, unsigned argc, Value* vp) {
   CallArgs args = CallArgsFromVp(argc, vp);
+  AutoChromiumBuiltin builtin(cx, args);
 
   return AtomicReadModifyWrite(cx, args, [](auto addr, auto val) {
     return jit::AtomicOperations::fetchAndSeqCst(addr, val);
@@ -506,6 +539,7 @@ static bool atomics_and(JSContext* cx, unsigned argc, Value* vp) {
 // 24.4.8 Atomics.or ( typedArray, index, value )
 static bool atomics_or(JSContext* cx, unsigned argc, Value* vp) {
   CallArgs args = CallArgsFromVp(argc, vp);
+  AutoChromiumBuiltin builtin(cx, args);
 
   return AtomicReadModifyWrite(cx, args, [](auto addr, auto val) {
     return jit::AtomicOperations::fetchOrSeqCst(addr, val);
@@ -516,6 +550,7 @@ static bool atomics_or(JSContext* cx, unsigned argc, Value* vp) {
 // 24.4.13 Atomics.xor ( typedArray, index, value )
 static bool atomics_xor(JSContext* cx, unsigned argc, Value* vp) {
   CallArgs args = CallArgsFromVp(argc, vp);
+  AutoChromiumBuiltin builtin(cx, args);
 
   return AtomicReadModifyWrite(cx, args, [](auto addr, auto val) {
     return jit::AtomicOperations::fetchXorSeqCst(addr, val);
@@ -1445,6 +1480,7 @@ static bool DoWait(JSContext* cx, bool isAsync, HandleValue objv,
 // https://tc39.es/ecma262/#sec-atomics.wait
 static bool atomics_wait(JSContext* cx, unsigned argc, Value* vp) {
   CallArgs args = CallArgsFromVp(argc, vp);
+  AutoChromiumBuiltin builtin(cx, args);
   HandleValue objv = args.get(0);
   HandleValue index = args.get(1);
   HandleValue valv = args.get(2);
@@ -1458,6 +1494,7 @@ static bool atomics_wait(JSContext* cx, unsigned argc, Value* vp) {
 // https://tc39.es/ecma262/#sec-atomics.waitasync
 static bool atomics_wait_async(JSContext* cx, unsigned argc, Value* vp) {
   CallArgs args = CallArgsFromVp(argc, vp);
+  AutoChromiumBuiltin builtin(cx, args);
   HandleValue objv = args.get(0);
   HandleValue index = args.get(1);
   HandleValue valv = args.get(2);
@@ -1561,6 +1598,7 @@ bool js::atomics_notify_impl(JSContext* cx, SharedArrayRawBuffer* sarb,
 // 24.4.12 Atomics.notify ( typedArray, index, count )
 static bool atomics_notify(JSContext* cx, unsigned argc, Value* vp) {
   CallArgs args = CallArgsFromVp(argc, vp);
+  AutoChromiumBuiltin builtin(cx, args);
   HandleValue objv = args.get(0);
   HandleValue index = args.get(1);
   HandleValue countv = args.get(2);

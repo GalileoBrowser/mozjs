@@ -25,6 +25,7 @@
 
 #include "builtin/Number.h"
 #include "builtin/temporal/Calendar.h"
+#include "builtin/temporal/ChromiumTemporal.h"
 #include "builtin/temporal/Duration.h"
 #include "builtin/temporal/PlainDate.h"
 #include "builtin/temporal/PlainTime.h"
@@ -41,6 +42,7 @@
 #include "vm/JSAtomState.h"
 #include "vm/JSContext.h"
 #include "vm/StringType.h"
+#include "vm/ChromiumErrors.h"
 
 using namespace js;
 using namespace js::temporal;
@@ -1541,6 +1543,10 @@ bool js::temporal::ParseTemporalInstantString(JSContext* cx,
   if (!linear) {
     return false;
   }
+  if (UsesChromiumErrors(cx) &&
+      !CheckChromiumTemporalString(cx, ChromiumTemporalGoal::Instant, &linear)) {
+    return false;
+  }
 
   // Step 1.
   auto parseResult = ::ParseTemporalInstantString(linear);
@@ -1673,6 +1679,10 @@ bool js::temporal::ParseTemporalTimeZoneString(
   if (!linear) {
     return false;
   }
+  if (UsesChromiumErrors(cx)) {
+    Rooted<JSString*> identifier(cx, FindChromiumTemporalTimeZone(cx, linear));
+    return identifier && ParseTimeZoneIdentifier(cx, identifier, result);
+  }
 
   // Steps 1-4.
   auto parseResult = ::ParseTemporalTimeZoneString(linear);
@@ -1765,6 +1775,10 @@ bool js::temporal::ParseTimeZoneIdentifier(
   if (!linear) {
     return false;
   }
+  if (UsesChromiumErrors(cx) &&
+      !CheckChromiumTemporalString(cx, ChromiumTemporalGoal::TimeZoneIdentifier, &linear)) {
+    return false;
+  }
 
   // Steps 1-2.
   auto parseResult = ::ParseTimeZoneIdentifier(linear);
@@ -1813,6 +1827,10 @@ bool js::temporal::ParseDateTimeUTCOffset(JSContext* cx, Handle<JSString*> str,
                                           int64_t* result) {
   Rooted<JSLinearString*> linear(cx, str->ensureLinear(cx));
   if (!linear) {
+    return false;
+  }
+  if (UsesChromiumErrors(cx) &&
+      !CheckChromiumTemporalString(cx, ChromiumTemporalGoal::UTCOffset, &linear)) {
     return false;
   }
 
@@ -2026,6 +2044,10 @@ bool js::temporal::ParseTemporalDurationString(JSContext* cx,
                                                Duration* result) {
   Rooted<JSLinearString*> linear(cx, str->ensureLinear(cx));
   if (!linear) {
+    return false;
+  }
+  if (UsesChromiumErrors(cx) &&
+      !CheckChromiumTemporalString(cx, ChromiumTemporalGoal::Duration, &linear)) {
     return false;
   }
 
@@ -2550,6 +2572,9 @@ JSLinearString* js::temporal::ParseTemporalCalendarString(
   if (!linear) {
     return nullptr;
   }
+  if (UsesChromiumErrors(cx)) {
+    return FindChromiumTemporalCalendar(cx, linear);
+  }
 
   // Steps 1 and 3.a.
   auto parseResult = ::ParseTemporalCalendarString(linear);
@@ -2634,6 +2659,10 @@ bool js::temporal::ParseTemporalTimeString(JSContext* cx, Handle<JSString*> str,
                                            Time* result) {
   Rooted<JSLinearString*> linear(cx, str->ensureLinear(cx));
   if (!linear) {
+    return false;
+  }
+  if (UsesChromiumErrors(cx) &&
+      !CheckChromiumTemporalString(cx, ChromiumTemporalGoal::Time, &linear)) {
     return false;
   }
 
@@ -2728,6 +2757,10 @@ bool js::temporal::ParseTemporalMonthDayString(
     MutableHandle<JSString*> calendar) {
   Rooted<JSLinearString*> linear(cx, str->ensureLinear(cx));
   if (!linear) {
+    return false;
+  }
+  if (UsesChromiumErrors(cx) &&
+      !CheckChromiumTemporalString(cx, ChromiumTemporalGoal::MonthDay, &linear)) {
     return false;
   }
 
@@ -2832,6 +2865,10 @@ bool js::temporal::ParseTemporalYearMonthString(
   if (!linear) {
     return false;
   }
+  if (UsesChromiumErrors(cx) &&
+      !CheckChromiumTemporalString(cx, ChromiumTemporalGoal::YearMonth, &linear)) {
+    return false;
+  }
 
   // Steps 1-2.
   auto parseResult = ::ParseTemporalYearMonthString(linear);
@@ -2898,6 +2935,10 @@ bool js::temporal::ParseTemporalDateTimeString(
     MutableHandle<JSString*> calendar) {
   Rooted<JSLinearString*> linear(cx, str->ensureLinear(cx));
   if (!linear) {
+    return false;
+  }
+  if (UsesChromiumErrors(cx) &&
+      !CheckChromiumTemporalString(cx, ChromiumTemporalGoal::DateTime, &linear)) {
     return false;
   }
 
@@ -2980,6 +3021,10 @@ bool js::temporal::ParseTemporalZonedDateTimeString(
     JS::MutableHandle<ParsedZonedDateTime> result) {
   Rooted<JSLinearString*> linear(cx, str->ensureLinear(cx));
   if (!linear) {
+    return false;
+  }
+  if (UsesChromiumErrors(cx) &&
+      !CheckChromiumTemporalString(cx, ChromiumTemporalGoal::ZonedDateTime, &linear)) {
     return false;
   }
 
@@ -3116,6 +3161,10 @@ bool js::temporal::ParseTemporalRelativeToString(
     MutableHandle<ParsedZonedDateTime> result) {
   Rooted<JSLinearString*> linear(cx, str->ensureLinear(cx));
   if (!linear) {
+    return false;
+  }
+  if (UsesChromiumErrors(cx) &&
+      !CheckChromiumTemporalString(cx, ChromiumTemporalGoal::RelativeTo, &linear)) {
     return false;
   }
 

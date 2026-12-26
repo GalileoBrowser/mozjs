@@ -14,6 +14,7 @@
 
 #include "builtin/Date.h"
 #include "builtin/temporal/Calendar.h"
+#include "builtin/temporal/ChromiumTemporal.h"
 #include "builtin/temporal/Instant.h"
 #include "builtin/temporal/PlainDate.h"
 #include "builtin/temporal/PlainDateTime.h"
@@ -36,6 +37,7 @@
 #include "vm/StringType.h"
 
 #include "vm/JSObject-inl.h"
+#include "vm/ChromiumErrors.h"
 
 using namespace js;
 using namespace js::temporal;
@@ -105,6 +107,7 @@ static bool SystemDateTime(JSContext* cx, Handle<Value> temporalTimeZoneLike,
  */
 static bool Temporal_Now_timeZoneId(JSContext* cx, unsigned argc, Value* vp) {
   CallArgs args = CallArgsFromVp(argc, vp);
+  AutoChromiumBuiltin builtin(cx, args);
 
   // Step 1.
   auto* result = SystemTimeZoneIdentifier(cx);
@@ -121,6 +124,7 @@ static bool Temporal_Now_timeZoneId(JSContext* cx, unsigned argc, Value* vp) {
  */
 static bool Temporal_Now_instant(JSContext* cx, unsigned argc, Value* vp) {
   CallArgs args = CallArgsFromVp(argc, vp);
+  AutoChromiumBuiltin builtin(cx, args);
 
   // Step 1.
   auto epochNs = SystemUTCEpochNanoseconds(cx);
@@ -141,6 +145,7 @@ static bool Temporal_Now_instant(JSContext* cx, unsigned argc, Value* vp) {
 static bool Temporal_Now_plainDateTimeISO(JSContext* cx, unsigned argc,
                                           Value* vp) {
   CallArgs args = CallArgsFromVp(argc, vp);
+  AutoChromiumBuiltin builtin(cx, args);
 
   // Step 1.
   ISODateTime dateTime;
@@ -165,6 +170,7 @@ static bool Temporal_Now_plainDateTimeISO(JSContext* cx, unsigned argc,
 static bool Temporal_Now_zonedDateTimeISO(JSContext* cx, unsigned argc,
                                           Value* vp) {
   CallArgs args = CallArgsFromVp(argc, vp);
+  AutoChromiumBuiltin builtin(cx, args);
 
   // Steps 1-2.
   Rooted<TimeZoneValue> timeZone(cx);
@@ -197,6 +203,7 @@ static bool Temporal_Now_zonedDateTimeISO(JSContext* cx, unsigned argc,
  */
 static bool Temporal_Now_plainDateISO(JSContext* cx, unsigned argc, Value* vp) {
   CallArgs args = CallArgsFromVp(argc, vp);
+  AutoChromiumBuiltin builtin(cx, args);
 
   // Step 1.
   ISODateTime dateTime;
@@ -220,6 +227,7 @@ static bool Temporal_Now_plainDateISO(JSContext* cx, unsigned argc, Value* vp) {
  */
 static bool Temporal_Now_plainTimeISO(JSContext* cx, unsigned argc, Value* vp) {
   CallArgs args = CallArgsFromVp(argc, vp);
+  AutoChromiumBuiltin builtin(cx, args);
 
   // Step 1.
   ISODateTime dateTime;

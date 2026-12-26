@@ -6,6 +6,7 @@
 
 #include "builtin/Array.h"
 #include "vm/ArrayObject.h"
+#include "vm/ChromiumErrors.h"
 #include "vm/Interpreter.h"
 
 #include "vm/DisposableRecord-inl.h"
@@ -36,10 +37,28 @@ bool js::AdoptClosure(JSContext* cx, unsigned argc, JS::Value* vp) {
   return Call(cx, onDispose, JS::UndefinedHandleValue, value, args.rval());
 }
 
+void js::ReportDisposableStackDisposed(JSContext* cx, const CallArgs& args) {
+  if (UsesChromiumErrors(cx)) {
+    AutoChromiumBuiltin builtin(cx, args);
+    UniqueChars name = ChromiumRunningBuiltinName(cx);
+    ReportChromiumError(
+        cx, JSEXN_REFERENCEERR,
+        "Cannot call % on an already-disposed DisposableStack", {name.get()});
+    return;
+  }
+  JS_ReportErrorNumberASCII(cx, GetErrorMessage, nullptr,
+                            JSMSG_DISPOSABLE_STACK_DISPOSED);
+}
+
 bool js::ThrowIfOnDisposeNotCallable(JSContext* cx,
                                      JS::Handle<JS::Value> onDispose) {
   if (IsCallable(onDispose)) {
     return true;
+  }
+
+  if (UsesChromiumErrors(cx)) {
+    return ReportChromiumValueError(cx, JSEXN_TYPEERR, "% is not a function",
+                                    onDispose);
   }
 
   JS::UniqueChars bytes =
@@ -75,7 +94,7 @@ bool js::CreateDisposableResource(JSContext* cx, JS::Handle<JS::Value> objVal,
     // Step 1.b. Else,
     // Step 1.b.i. If V is not an Object, throw a TypeError exception.
     if (!objVal.isObject()) {
-      return ThrowCheckIsObject(cx, CheckIsObjectKind::Disposable);
+      return ThrowCheckIsObject(cx, objVal, CheckIsObjectKind::Disposable);
     }
 
     // Step 1.b.ii. Set method to ? GetDisposeMethod(V, hint).
@@ -264,6 +283,11 @@ bool js::GetDisposeMethod(JSContext* cx, JS::Handle<JS::Value> objVal,
   //
   // Step 1.b.iii. If method is undefined, throw a TypeError exception.
   if (disposeMethod.isNullOrUndefined() || !IsCallable(disposeMethod)) {
+    if (hint == UsingHint::Async && !disposeMethod.isNullOrUndefined() &&
+        UsesChromiumErrors(cx)) {
+      return ReportChromiumError(
+          cx, JSEXN_TYPEERR, "Symbol(Symbol.asyncDispose) is not a function");
+    }
     JS_ReportErrorNumberASCII(cx, GetErrorMessage, nullptr,
                               JSMSG_DISPOSE_NOT_CALLABLE);
     return false;

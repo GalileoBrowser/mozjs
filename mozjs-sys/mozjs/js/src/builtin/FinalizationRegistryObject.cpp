@@ -11,6 +11,7 @@
 #include "jsapi.h"
 
 #include "js/friend/ErrorMessages.h"  // js::GetErrorMessage, JSMSG_*
+#include "vm/ChromiumErrors.h"
 #include "vm/GlobalObject.h"
 #include "vm/Interpreter.h"
 
@@ -180,6 +181,10 @@ bool FinalizationRegistryObject::construct(JSContext* cx, unsigned argc,
     return false;
   }
 
+  if (!IsCallable(args.get(0)) && UsesChromiumErrors(cx)) {
+    return ReportChromiumError(
+        cx, JSEXN_TYPEERR, "FinalizationRegistry: cleanup must be callable");
+  }
   RootedObject cleanupCallback(
       cx, ValueToCallable(cx, args.get(0), 1, NO_CONSTRUCT));
   if (!cleanupCallback) {
@@ -342,6 +347,10 @@ bool FinalizationRegistryObject::register_(JSContext* cx, unsigned argc,
   // 2. Perform ? RequireInternalSlot(finalizationRegistry, [[Cells]]).
   if (!args.thisv().isObject() ||
       !args.thisv().toObject().is<FinalizationRegistryObject>()) {
+    if (UsesChromiumErrors(cx)) {
+      RootedFunction callee(cx, &args.callee().as<JSFunction>());
+      return ReportChromiumIncompatibleReceiver(cx, callee, args.thisv());
+    }
     JS_ReportErrorNumberASCII(cx, GetErrorMessage, nullptr,
                               JSMSG_NOT_A_FINALIZATION_REGISTRY,
                               "Receiver of FinalizationRegistry.register call");
@@ -354,6 +363,11 @@ bool FinalizationRegistryObject::register_(JSContext* cx, unsigned argc,
   // 3. If CanBeHeldWeakly(target) is false, throw a TypeError exception.
   RootedValue target(cx, args.get(0));
   if (!CanBeHeldWeakly(target)) {
+    if (UsesChromiumErrors(cx)) {
+      return ReportChromiumError(
+          cx, JSEXN_TYPEERR,
+          "FinalizationRegistry.prototype.register: invalid target");
+    }
     JS_ReportErrorNumberASCII(cx, GetErrorMessage, nullptr,
                               JSMSG_BAD_FINALIZATION_REGISTRY_TARGET);
     return false;
@@ -362,6 +376,12 @@ bool FinalizationRegistryObject::register_(JSContext* cx, unsigned argc,
   // 4. If SameValue(target, heldValue) is true, throw a TypeError exception.
   HandleValue heldValue = args.get(1);
   if (heldValue == target) {
+    if (UsesChromiumErrors(cx)) {
+      return ReportChromiumError(
+          cx, JSEXN_TYPEERR,
+          "FinalizationRegistry.prototype.register: target and holdings must "
+          "not be same");
+    }
     JS_ReportErrorNumberASCII(cx, GetErrorMessage, nullptr,
                               JSMSG_BAD_HELD_VALUE);
     return false;
@@ -372,6 +392,11 @@ bool FinalizationRegistryObject::register_(JSContext* cx, unsigned argc,
   //    b. Set unregisterToken to empty.
   RootedValue unregisterToken(cx, args.get(2));
   if (!CanBeHeldWeakly(unregisterToken) && !unregisterToken.isUndefined()) {
+    if (UsesChromiumErrors(cx)) {
+      return ReportChromiumValueError(cx, JSEXN_TYPEERR,
+                                      "Invalid unregisterToken ('%')",
+                                      unregisterToken);
+    }
     JS_ReportErrorNumberASCII(cx, GetErrorMessage, nullptr,
                               JSMSG_BAD_UNREGISTER_TOKEN,
                               "FinalizationRegistry.register");
@@ -523,6 +548,10 @@ bool FinalizationRegistryObject::unregister(JSContext* cx, unsigned argc,
   //    TypeError exception.
   if (!args.thisv().isObject() ||
       !args.thisv().toObject().is<FinalizationRegistryObject>()) {
+    if (UsesChromiumErrors(cx)) {
+      RootedFunction callee(cx, &args.callee().as<JSFunction>());
+      return ReportChromiumIncompatibleReceiver(cx, callee, args.thisv());
+    }
     JS_ReportErrorNumberASCII(
         cx, GetErrorMessage, nullptr, JSMSG_NOT_A_FINALIZATION_REGISTRY,
         "Receiver of FinalizationRegistry.unregister call");
@@ -535,6 +564,11 @@ bool FinalizationRegistryObject::unregister(JSContext* cx, unsigned argc,
   // 4. If Type(unregisterToken) is not Object, throw a TypeError exception.
   RootedValue unregisterToken(cx, args.get(0));
   if (!CanBeHeldWeakly(unregisterToken)) {
+    if (UsesChromiumErrors(cx)) {
+      return ReportChromiumValueError(cx, JSEXN_TYPEERR,
+                                      "Invalid unregisterToken ('%')",
+                                      unregisterToken);
+    }
     JS_ReportErrorNumberASCII(cx, GetErrorMessage, nullptr,
                               JSMSG_BAD_UNREGISTER_TOKEN,
                               "FinalizationRegistry.unregister");
@@ -597,6 +631,10 @@ bool FinalizationRegistryObject::cleanupSome(JSContext* cx, unsigned argc,
   // 2. Perform ? RequireInternalSlot(finalizationRegistry, [[Cells]]).
   if (!args.thisv().isObject() ||
       !args.thisv().toObject().is<FinalizationRegistryObject>()) {
+    if (UsesChromiumErrors(cx)) {
+      RootedFunction callee(cx, &args.callee().as<JSFunction>());
+      return ReportChromiumIncompatibleReceiver(cx, callee, args.thisv());
+    }
     JS_ReportErrorNumberASCII(
         cx, GetErrorMessage, nullptr, JSMSG_NOT_A_FINALIZATION_REGISTRY,
         "Receiver of FinalizationRegistry.cleanupSome call");

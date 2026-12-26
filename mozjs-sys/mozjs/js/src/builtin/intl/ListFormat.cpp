@@ -27,6 +27,7 @@
 #include "vm/JSObject-inl.h"
 #include "vm/NativeObject-inl.h"
 #include "vm/ObjectOperations-inl.h"
+#include "vm/ChromiumErrors.h"
 
 using namespace js;
 using namespace js::intl;
@@ -563,6 +564,13 @@ static bool StringListFromIterable(JSContext* cx, Handle<JS::Value> iterable,
     // Step 4.c.
     if (!value.isString()) {
       // Step 4.c.i.
+      if (UsesChromiumErrors(cx)) {
+        ReportChromiumValueError(cx, JSEXN_TYPEERR,
+                                 "Iterable yielded % which is not a string",
+                                 value);
+        iterator.closeThrow();
+        return false;
+      }
       JS_ReportErrorNumberASCII(cx, GetErrorMessage, nullptr,
                                 JSMSG_NOT_EXPECTED_TYPE, methodName, "string",
                                 JS::InformalValueTypeName(value));
@@ -708,6 +716,7 @@ static bool listFormat_resolvedOptions(JSContext* cx, unsigned argc,
  */
 static bool listFormat_supportedLocalesOf(JSContext* cx, unsigned argc,
                                           Value* vp) {
+  AutoIntlServiceName serviceName(cx, "Intl.ListFormat.supportedLocalesOf");
   CallArgs args = CallArgsFromVp(argc, vp);
 
   // Steps 1-3.

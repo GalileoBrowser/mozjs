@@ -63,6 +63,8 @@
 #include "vm/BigIntType.h"
 #include "vm/Compression.h"
 #include "vm/DateObject.h"
+#include "vm/ChromiumCallSite.h"
+#include "vm/ChromiumErrors.h"
 #include "vm/ErrorReporting.h"  // js::MaybePrintAndClearPendingException
 #include "vm/Float16.h"
 #include "vm/FrameIter.h"  // js::ScriptFrameIter
@@ -98,11 +100,31 @@ using JS::CompileOptions;
 
 static bool intrinsic_ToObject(JSContext* cx, unsigned argc, Value* vp) {
   CallArgs args = CallArgsFromVp(argc, vp);
+  if (args[0].isNullOrUndefined() && UsesChromiumErrors(cx)) {
+    // A builtin converts its receiver.
+    ScriptFrameIter iter(cx);
+    if (!iter.done() && iter.isFunctionFrame() &&
+        iter.thisArgument(cx).isNullOrUndefined()) {
+      RootedFunction callee(cx, iter.callee(cx));
+      bool reported;
+      if (!ReportChromiumNullReceiver(cx, callee, &reported) || reported) {
+        return false;
+      }
+    }
+  }
   JSObject* obj = ToObject(cx, args[0]);
   if (!obj) {
     return false;
   }
   args.rval().setObject(*obj);
+  return true;
+}
+
+// Whether the realm presents itself as Chromium, for the few places where that
+// changes what a builtin does.
+static bool intrinsic_IsChromiumRealm(JSContext* cx, unsigned argc, Value* vp) {
+  CallArgs args = CallArgsFromVp(argc, vp);
+  args.rval().setBoolean(UsesChromiumErrors(cx));
   return true;
 }
 
@@ -297,24 +319,26 @@ static bool intrinsic_SubstringKernel(JSContext* cx, unsigned argc, Value* vp) {
 static bool PrepareErrorArguments(JSContext* cx, JSExnType type,
                                   const CallArgs& args,
                                   UniqueChars (&errorArgs)[3]) {
-#ifdef DEBUG
   MOZ_ASSERT(args[0].isInt32());
   uint32_t errorNumber = args[0].toInt32();
 
   const JSErrorFormatString* efs = GetErrorMessage(nullptr, errorNumber);
-  MOZ_ASSERT(efs->argCount == args.length() - 1);
+  // More arguments are for ReportChromiumSelfHostedError. They aren't
+  // formatted, because that can run script.
+  MOZ_ASSERT(efs->argCount <= args.length() - 1);
   MOZ_ASSERT(efs->exnType == type,
              "error-throwing intrinsic and error number are inconsistent");
-#endif
 
-  for (unsigned i = 1; i < 4 && i < args.length(); i++) {
+  for (unsigned i = 1; i < 4 && i <= efs->argCount && i < args.length(); i++) {
     HandleValue val = args[i];
     if (val.isInt32() || val.isString()) {
       JSString* str = ToString<CanGC>(cx, val);
       if (!str) {
         return false;
       }
-      errorArgs[i - 1] = QuoteString(cx, str);
+      errorArgs[i - 1] = cx->realm()->creationOptions().chromiumProfile()
+                             ? EncodeChromiumMessage(cx, str)
+                             : QuoteString(cx, str);
     } else {
       errorArgs[i - 1] =
           DecompileValueGenerator(cx, JSDVG_SEARCH_STACK, val, nullptr);
@@ -330,6 +354,14 @@ static void ThrowErrorWithType(JSContext* cx, JSExnType type,
                                const CallArgs& args) {
   MOZ_RELEASE_ASSERT(args[0].isInt32());
   uint32_t errorNumber = args[0].toInt32();
+
+  if (UsesChromiumErrors(cx)) {
+    bool handled = false;
+    if (!ReportChromiumSelfHostedError(cx, errorNumber, args, &handled) ||
+        handled) {
+      return;
+    }
+  }
 
   UniqueChars errorArgs[3];
   if (!PrepareErrorArguments(cx, type, args, errorArgs)) {
@@ -349,6 +381,10 @@ static bool intrinsic_ThrowInvalidStringRepeatCount(JSContext* cx,
   CallArgs args = CallArgsFromVp(argc, vp);
   MOZ_ASSERT(args.length() == 2 && args[1].isNumber());
   const double count = args[1].toNumber();
+  if (UsesChromiumErrors(cx)) {
+    return ReportChromiumValueError(cx, JSEXN_RANGEERR,
+                                    "Invalid count value: %", args[0]);
+  }
   if (cx->realm()->creationOptions().compactNativeFunctionSource()) {
     ToCStringBuf buffer;
     UniqueChars originalString;
@@ -406,6 +442,15 @@ static bool intrinsic_ThrowChromiumApplyNonFunction(JSContext* cx,
   }
   args.rval().setUndefined();
   return true;
+}
+
+// ThrowChromiumIteratorMethod(object, method): the Symbol.iterator property of
+// |object| is |method|, which is not a function.
+static bool intrinsic_ThrowChromiumIteratorMethod(JSContext* cx, unsigned argc,
+                                                  Value* vp) {
+  CallArgs args = CallArgsFromVp(argc, vp);
+  MOZ_ASSERT(args.length() == 2);
+  return ReportChromiumIteratorMethod(cx, args[0], args[1]);
 }
 
 // ToPropertyDescriptor failures. |kind| is 0 for a `get` field that is not a
@@ -554,7 +599,20 @@ static bool intrinsic_DecompileArg(JSContext* cx, unsigned argc, Value* vp) {
   MOZ_RELEASE_ASSERT(args[0].isInt32());
 
   HandleValue value = args[1];
-  JSString* str = DecompileArgument(cx, args[0].toInt32(), value);
+  RootedString str(cx);
+  if (cx->realm()->creationOptions().chromiumProfile()) {
+    // V8 has no expression for what a builtin was given.
+    UniqueChars description = ChromiumValueDescription(cx, value);
+    if (!description || !DecodeChromiumMessage(cx, description.get(), &str)) {
+      return false;
+    }
+    if (!str) {
+      str = NewStringCopyUTF8Z(
+          cx, JS::ConstUTF8CharsZ(description.get(), strlen(description.get())));
+    }
+  } else {
+    str = DecompileArgument(cx, args[0].toInt32(), value);
+  }
   if (!str) {
     return false;
   }
@@ -966,6 +1024,9 @@ static bool intrinsic_TypedArrayLength(JSContext* cx, unsigned argc,
       return true;
     }
 
+    if (UsesChromiumErrors(cx)) {
+      return ReportChromiumDetachedBuffer(cx);
+    }
     JS_ReportErrorNumberASCII(cx, GetErrorMessage, nullptr,
                               JSMSG_TYPED_ARRAY_RESIZED_BOUNDS);
     return false;
@@ -996,6 +1057,9 @@ static bool intrinsic_PossiblyWrappedTypedArrayLength(JSContext* cx,
       return true;
     }
 
+    if (UsesChromiumErrors(cx)) {
+      return ReportChromiumDetachedBuffer(cx);
+    }
     JS_ReportErrorNumberASCII(cx, GetErrorMessage, nullptr,
                               JSMSG_TYPED_ARRAY_RESIZED_BOUNDS);
     return false;
@@ -1329,6 +1393,20 @@ bool js::ReportIncompatibleSelfHostedMethod(
   ScriptFrameIter iter(cx);
   MOZ_ASSERT(iter.isFunctionFrame());
 
+  if (UsesChromiumErrors(cx)) {
+    // The builtin that was called, past the functions that implement it.
+    RootedFunction callee(cx, iter.callee(cx));
+    while (!IsChromiumBuiltin(cx, callee)) {
+      ++iter;
+      if (iter.done() || !iter.isFunctionFrame() ||
+          !iter.callee(cx)->isSelfHostedOrIntrinsic()) {
+        break;
+      }
+      callee = iter.callee(cx);
+    }
+    return ReportChromiumIncompatibleReceiver(cx, callee, thisValue);
+  }
+
   while (!iter.done()) {
     MOZ_ASSERT(iter.callee(cx)->isSelfHostedOrIntrinsic());
     UniqueChars funNameBytes;
@@ -1593,6 +1671,18 @@ static bool intrinsic_NoPrivateGetter(JSContext* cx, unsigned argc, Value* vp) {
   CallArgs args = CallArgsFromVp(argc, vp);
   MOZ_ASSERT(args.length() == 0);
 
+  if (UsesChromiumErrors(cx)) {
+    FrameIter iter(cx);
+    if (!iter.done() && iter.hasScript() && !iter.isIon() &&
+        iter.numFrameSlots()) {
+      RootedValue name(cx, iter.frameSlotValue(iter.numFrameSlots() - 1));
+      if (name.isSymbol()) {
+        return ReportChromiumValueError(
+            cx, JSEXN_TYPEERR, "'%' was defined without a getter", name);
+      }
+    }
+  }
+
   JS_ReportErrorNumberASCII(cx, GetErrorMessage, nullptr,
                             JSMSG_PRIVATE_SETTER_ONLY);
 
@@ -1765,6 +1855,7 @@ static const JSFunctionSpec intrinsic_functions[] = {
           intrinsic_IsInstanceOfBuiltin<AsyncGeneratorObject>, 1, 0),
     JS_INLINABLE_FN("IsCallable", intrinsic_IsCallable, 1, 0,
                     IntrinsicIsCallable),
+    JS_FN("IsChromiumRealm", intrinsic_IsChromiumRealm, 0, 0),
     JS_INLINABLE_FN("IsConstructing", intrinsic_IsConstructing, 0, 0,
                     IntrinsicIsConstructing),
     JS_INLINABLE_FN("IsConstructor", intrinsic_IsConstructor, 1, 0,
@@ -1855,6 +1946,8 @@ static const JSFunctionSpec intrinsic_functions[] = {
           2, 0),
     JS_FN("ThrowChromiumApplyNonFunction",
           intrinsic_ThrowChromiumApplyNonFunction, 1, 0),
+    JS_FN("ThrowChromiumIteratorMethod", intrinsic_ThrowChromiumIteratorMethod,
+          2, 0),
     JS_FN("ThrowInternalError", intrinsic_ThrowInternalError, 4, 0),
     JS_FN("ThrowInvalidDefinePropertyTarget",
           intrinsic_ThrowInvalidDefinePropertyTarget, 2, 0),

@@ -37,6 +37,7 @@
 #include "vm/PlainObject.h"
 #include "vm/RegExpShared.h"
 #include "vm/Realm.h"
+#include "vm/ChromiumErrors.h"
 
 namespace js {
 namespace irregexp {
@@ -234,6 +235,7 @@ static void ReportSyntaxError(TokenStreamAnyChars& ts,
   // added, but we entirely ignore that here because we create a
   // a line of context based on the expression source.
   uint32_t location = ts.currentToken().pos.begin;
+  const bool isChromium = ts.options().chromiumProfile();
   if (ts.fillExceptingContext(&err, location)) {
     JS::ColumnNumberOffset columnOffset =
         ComputeColumnOffset(start, start + offset);
@@ -245,7 +247,8 @@ static void ReportSyntaxError(TokenStreamAnyChars& ts,
       // We adjust the columnNumber to point to the actual syntax error
       // inside the literal.
       err.lineNumber = *line;
-      err.columnNumber = *column + columnOffset;
+      // V8 is content with the literal.
+      err.columnNumber = isChromium ? *column : *column + columnOffset;
     } else {
       // Line breaks are not significant in pattern text in the same way as
       // in source text, so act as though pattern text is a single line, then
@@ -297,11 +300,21 @@ static void ReportSyntaxError(TokenStreamAnyChars& ts,
   err.tokenOffset = offset - (windowStart - start);
 
   if (JSContext* cx = ts.context()->maybeCurrentJSContext();
-      cx && cx->realm() &&
-      cx->realm()->creationOptions().compactNativeFunctionSource()) {
-    UniqueChars pattern(JS::CharsToNewUTF8CharsZ(
-                            ts.context()->getAllocator(), mozilla::Range<CharT>(start, length))
-                            .c_str());
+      isChromium ||
+      (cx && cx->realm() &&
+       cx->realm()->creationOptions().compactNativeFunctionSource())) {
+    UniqueChars pattern;
+    if (isChromium) {
+      pattern = EncodeChromiumMessage(mozilla::Range<const CharT>(start, length));
+      if (!pattern) {
+        ReportOutOfMemory(ts.context());
+      }
+    } else {
+      pattern.reset(
+          JS::CharsToNewUTF8CharsZ(ts.context()->getAllocator(),
+                                   mozilla::Range<CharT>(start, length))
+              .c_str());
+    }
     if (!pattern) {
       return;
     }

@@ -39,6 +39,17 @@ constexpr auto MapOptions(auto... args) {
   return std::pair{std::array{(args)...}, std::array{F(args)...}};
 }
 
+/**
+ * What reads options on this thread: a constructor or a function, as V8 names
+ * it in errors. Null if AutoIntlServiceName doesn't say.
+ */
+const char* IntlServiceName();
+
+/**
+ * ToObject for the options argument of a constructor or function.
+ */
+JSObject* OptionsToObject(JSContext* cx, JS::Handle<JS::Value> options);
+
 namespace detail {
 /**
  * GetOption ( options, property, type, values, default )

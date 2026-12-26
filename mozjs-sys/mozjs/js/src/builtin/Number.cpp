@@ -1017,6 +1017,7 @@ static bool num_toString(JSContext* cx, unsigned argc, Value* vp) {
  * ES2025 Intl draft rev 6827e6e40b45fb313472595be31352451a2d85fa
  */
 static bool num_toLocaleString(JSContext* cx, unsigned argc, Value* vp) {
+  AutoIntlServiceName serviceName(cx, "Number.prototype.toLocaleString");
   AutoJSMethodProfilerEntry pseudoFrame(cx, "Number.prototype",
                                         "toLocaleString");
   CallArgs args = CallArgsFromVp(argc, vp);

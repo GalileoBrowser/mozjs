@@ -27,6 +27,7 @@
 #include "util/StringBuilder.h"
 #include "util/Text.h"
 #include "vm/BooleanObject.h"
+#include "vm/ChromiumErrors.h"
 #include "vm/DateObject.h"
 #include "vm/EqualityOperations.h"  // js::SameValue
 #include "vm/ErrorObject.h"
@@ -777,6 +778,10 @@ static bool obj_setPrototypeOf(JSContext* cx, unsigned argc, Value* vp) {
 
   /* Step 1-2. */
   if (args[0].isNullOrUndefined()) {
+    if (UsesChromiumErrors(cx)) {
+      return ReportChromiumError(
+          cx, JSEXN_TYPEERR, "Object.setPrototypeOf called on null or undefined");
+    }
     JS_ReportErrorNumberASCII(
         cx, GetErrorMessage, nullptr, JSMSG_CANT_CONVERT_TO,
         args[0].isNull() ? "null" : "undefined", "object");
@@ -785,6 +790,12 @@ static bool obj_setPrototypeOf(JSContext* cx, unsigned argc, Value* vp) {
 
   /* Step 3. */
   if (!args[1].isObjectOrNull()) {
+    if (UsesChromiumErrors(cx)) {
+      UniqueChars value = ChromiumReceiverDescription(cx, args[1]);
+      return ReportChromiumError(
+          cx, JSEXN_TYPEERR,
+          "Object prototype may only be an Object or null: %", {value.get()});
+    }
     JS_ReportErrorNumberASCII(cx, GetErrorMessage, nullptr,
                               JSMSG_NOT_EXPECTED_TYPE, "Object.setPrototypeOf",
                               "an object or null",
@@ -1355,6 +1366,12 @@ bool js::obj_create(JSContext* cx, unsigned argc, Value* vp) {
   }
 
   if (!args[0].isObjectOrNull()) {
+    if (UsesChromiumErrors(cx)) {
+      UniqueChars value = ChromiumReceiverDescription(cx, args[0]);
+      return ReportChromiumError(
+          cx, JSEXN_TYPEERR,
+          "Object prototype may only be an Object or null: %", {value.get()});
+    }
     UniqueChars bytes =
         DecompileValueGenerator(cx, JSDVG_SEARCH_STACK, args[0], nullptr);
     if (!bytes) {
@@ -2098,6 +2115,10 @@ static bool obj_defineProperties(JSContext* cx, unsigned argc, Value* vp) {
   }
 
   /* Step 2. */
+  if (args.length() < 2 && UsesChromiumErrors(cx)) {
+    return ReportChromiumError(cx, JSEXN_TYPEERR,
+                               "Cannot convert undefined or null to object");
+  }
   if (!args.requireAtLeast(cx, "Object.defineProperties", 2)) {
     return false;
   }
@@ -2204,6 +2225,11 @@ bool js::obj_setProto(JSContext* cx, unsigned argc, Value* vp) {
 
   HandleValue thisv = args.thisv();
   if (thisv.isNullOrUndefined()) {
+    if (UsesChromiumErrors(cx)) {
+      return ReportChromiumError(
+          cx, JSEXN_TYPEERR,
+          "set Object.prototype.__proto__ called on null or undefined");
+    }
     ReportIncompatible(cx, args);
     return false;
   }

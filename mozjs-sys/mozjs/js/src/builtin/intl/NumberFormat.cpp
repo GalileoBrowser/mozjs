@@ -42,6 +42,7 @@
 #include "js/TypeDecls.h"
 #include "util/Text.h"
 #include "vm/BigIntType.h"
+#include "vm/ChromiumErrors.h"
 #include "vm/GlobalObject.h"
 #include "vm/JSContext.h"
 #include "vm/PlainObject.h"  // js::PlainObject
@@ -264,6 +265,11 @@ static bool ToWellFormedCurrencyCode(
     }
   }
 
+  if (UsesChromiumErrors(cx)) {
+    UniqueChars chars = EncodeChromiumMessage(cx, currency);
+    return ReportChromiumError(cx, JSEXN_RANGEERR,
+                               "Invalid currency code : %", {chars.get()});
+  }
   if (auto chars = QuoteString(cx, currency)) {
     JS_ReportErrorNumberASCII(cx, GetErrorMessage, nullptr,
                               JSMSG_INVALID_CURRENCY_CODE, chars.get());
@@ -463,6 +469,12 @@ static bool ToWellFormedUnitIdentifier(JSContext* cx,
   }
 
   // Throw a RangeError for invalid or unavailable units.
+  if (UsesChromiumErrors(cx) && IntlServiceName()) {
+    UniqueChars unit = EncodeChromiumMessage(cx, unitIdentifier);
+    return ReportChromiumError(cx, JSEXN_RANGEERR,
+                               "Invalid unit argument for %() '%'",
+                               {IntlServiceName(), unit.get()});
+  }
   if (auto chars = QuoteString(cx, unitIdentifier)) {
     JS_ReportErrorNumberASCII(cx, GetErrorMessage, nullptr,
                               JSMSG_INVALID_UNIT_IDENTIFIER, chars.get());
@@ -781,6 +793,10 @@ bool js::intl::SetNumberFormatDigitOptions(
     case 5000:
       break;
     default: {
+      if (UsesChromiumErrors(cx)) {
+        return ReportChromiumError(cx, JSEXN_RANGEERR,
+                                   "roundingIncrement value is out of range.");
+      }
       Int32ToCStringBuf cbuf;
       const char* str = Int32ToCString(&cbuf, roundingIncrement);
       MOZ_ASSERT(str);
@@ -839,7 +855,9 @@ bool js::intl::SetNumberFormatDigitOptions(
   // Step 12. (This step is a note.)
 
   // Step 13.
-  if (roundingIncrement != 1) {
+  //
+  // V8 leaves the default as it is, so most increments need fraction digits.
+  if (roundingIncrement != 1 && !UsesChromiumErrors(cx)) {
     mxfdDefault = mnfdDefault;
   }
 
@@ -948,6 +966,11 @@ bool js::intl::SetNumberFormatDigitOptions(
 
       // Step 23.a.v.
       else if (*minFracDigits > *maxFracDigits) {
+        if (UsesChromiumErrors(cx)) {
+          return ReportChromiumError(
+              cx, JSEXN_RANGEERR,
+              "maximumFractionDigits value is out of range.");
+        }
         Int32ToCStringBuf cbuf;
         const char* str = Int32ToCString(&cbuf, roundingIncrement);
         MOZ_ASSERT(str);
@@ -1006,6 +1029,10 @@ bool js::intl::SetNumberFormatDigitOptions(
     // "auto" and |hasSd| is false.
     if (roundingPriority != NumberFormatDigitOptions::RoundingPriority::Auto ||
         hasSd) {
+      if (UsesChromiumErrors(cx)) {
+        return ReportChromiumError(cx, JSEXN_TYPEERR,
+                                   "RoundingType is not fractionDigits");
+      }
       const char* conflictingOption =
           !mnsd.isUndefined()   ? "minimumSignificantDigits"
           : !mxsd.isUndefined() ? "maximumSignificantDigits"
@@ -1020,6 +1047,10 @@ bool js::intl::SetNumberFormatDigitOptions(
     //
     // Minimum and maximum fraction digits must be equal.
     if (obj.minimumFractionDigits != obj.maximumFractionDigits) {
+      if (UsesChromiumErrors(cx)) {
+        return ReportChromiumError(
+            cx, JSEXN_RANGEERR, "maximumFractionDigits value is out of range.");
+      }
       JS_ReportErrorNumberASCII(cx, GetErrorMessage, nullptr,
                                 JSMSG_UNEQUAL_FRACTION_DIGITS);
       return false;
@@ -1105,6 +1136,11 @@ static bool SetNumberFormatUnitOptions(JSContext* cx,
   if (!unit) {
     // Step 9.a.
     if (style == NumberFormatUnitOptions::Style::Unit) {
+      if (UsesChromiumErrors(cx) && IntlServiceName()) {
+        return ReportChromiumError(cx, JSEXN_TYPEERR,
+                                   "Invalid unit argument for %() ''",
+                                   {IntlServiceName()});
+      }
       JS_ReportErrorNumberASCII(cx, GetErrorMessage, nullptr,
                                 JSMSG_UNDEFINED_UNIT);
       return false;
@@ -1155,7 +1191,7 @@ static bool InitializeNumberFormat(JSContext* cx,
 
   if (!optionsValue.isUndefined()) {
     // ResolveOptions, steps 2-3.
-    Rooted<JSObject*> options(cx, JS::ToObject(cx, optionsValue));
+    Rooted<JSObject*> options(cx, OptionsToObject(cx, optionsValue));
     if (!options) {
       return false;
     }
@@ -2508,6 +2544,12 @@ static bool numberFormat_formatRange(JSContext* cx, const CallArgs& args) {
 
   // Step 3.
   if (!args.hasDefined(0) || !args.hasDefined(1)) {
+    if (UsesChromiumErrors(cx)) {
+      return ReportChromiumError(cx, JSEXN_TYPEERR,
+                                 args.hasDefined(0)
+                                     ? "Invalid end : undefined"
+                                     : "Invalid start : undefined");
+    }
     JS_ReportErrorNumberASCII(
         cx, GetErrorMessage, nullptr, JSMSG_UNDEFINED_NUMBER,
         !args.hasDefined(0) ? "start" : "end", "NumberFormat", "formatRange");
@@ -2524,6 +2566,12 @@ static bool numberFormat_formatRange(JSContext* cx, const CallArgs& args) {
   Rooted<IntlMathematicalValue> end(cx);
   if (!ToIntlMathematicalValue(cx, args[1], &end)) {
     return false;
+  }
+  if ((start.isNaN() || end.isNaN()) && UsesChromiumErrors(cx)) {
+    return ReportChromiumValueError(
+        cx, JSEXN_RANGEERR,
+        start.isNaN() ? "Invalid start : %" : "Invalid end : %",
+        args[start.isNaN() ? 0 : 1]);
   }
 
   // Step 6.
@@ -2555,6 +2603,12 @@ static bool numberFormat_formatRangeToParts(JSContext* cx,
 
   // Step 3.
   if (!args.hasDefined(0) || !args.hasDefined(1)) {
+    if (UsesChromiumErrors(cx)) {
+      return ReportChromiumError(cx, JSEXN_TYPEERR,
+                                 args.hasDefined(0)
+                                     ? "Invalid end : undefined"
+                                     : "Invalid start : undefined");
+    }
     JS_ReportErrorNumberASCII(cx, GetErrorMessage, nullptr,
                               JSMSG_UNDEFINED_NUMBER,
                               !args.hasDefined(0) ? "start" : "end",
@@ -2572,6 +2626,12 @@ static bool numberFormat_formatRangeToParts(JSContext* cx,
   Rooted<IntlMathematicalValue> end(cx);
   if (!ToIntlMathematicalValue(cx, args[1], &end)) {
     return false;
+  }
+  if ((start.isNaN() || end.isNaN()) && UsesChromiumErrors(cx)) {
+    return ReportChromiumValueError(
+        cx, JSEXN_RANGEERR,
+        start.isNaN() ? "Invalid start : %" : "Invalid end : %",
+        args[start.isNaN() ? 0 : 1]);
   }
 
   // Step 6.
@@ -2772,6 +2832,7 @@ static bool numberFormat_resolvedOptions(JSContext* cx, unsigned argc,
  */
 static bool numberFormat_supportedLocalesOf(JSContext* cx, unsigned argc,
                                             Value* vp) {
+  AutoIntlServiceName serviceName(cx, "Intl.NumberFormat.supportedLocalesOf");
   CallArgs args = CallArgsFromVp(argc, vp);
 
   // Steps 1-3.

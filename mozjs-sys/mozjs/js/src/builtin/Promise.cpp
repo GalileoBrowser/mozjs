@@ -21,6 +21,7 @@
 #include "vm/ArrayObject.h"
 #include "vm/AsyncFunction.h"
 #include "vm/AsyncIteration.h"
+#include "vm/ChromiumErrors.h"
 #include "vm/CompletionKind.h"
 #include "vm/ErrorObject.h"
 #include "vm/ErrorReporting.h"
@@ -2258,6 +2259,10 @@ enum GetCapabilitiesExecutorSlots {
   // Step 2. NOTE: C is assumed to be a constructor function that supports the
   // parameter conventions of the Promise constructor (see 27.2.3.1).
   if (!IsConstructor(C)) {
+    if (UsesChromiumErrors(cx)) {
+      return ReportChromiumValueError(cx, JSEXN_TYPEERR,
+                                      "% is not a constructor", cVal);
+    }
     ReportValueError(cx, JSMSG_NOT_CONSTRUCTOR, JSDVG_SEARCH_STACK, cVal,
                      nullptr);
     return false;
@@ -3381,6 +3386,13 @@ static bool PromiseConstructor(JSContext* cx, unsigned argc, Value* vp) {
   // Step 2. If IsCallable(executor) is false, throw a TypeError exception.
   HandleValue executorVal = args.get(0);
   if (!IsCallable(executorVal)) {
+    if (cx->realm()->creationOptions().chromiumProfile()) {
+      if (UniqueChars value = ChromiumReceiverDescription(cx, executorVal)) {
+        JS_ReportErrorNumberUTF8(cx, GetErrorMessage, nullptr,
+                                 JSMSG_CHROMIUM_PROMISE_RESOLVER, value.get());
+      }
+      return false;
+    }
     return ReportIsNotFunction(cx, executorVal);
   }
   RootedObject executor(cx, &executorVal.toObject());
@@ -3638,6 +3650,14 @@ template <typename IterT, typename PerformFuncT, typename InitIterFuncT,
   // (moved from NewPromiseCapability, step 1).
   HandleValue CVal = args.thisv();
   if (!CVal.isObject()) {
+    if (UsesChromiumErrors(cx)) {
+      // "Receiver of Promise.all call"
+      const char* function = nonObjectThisErrorMessage + strlen("Receiver of ");
+      UniqueChars name = DuplicateString(
+          cx, function, strlen(function) - strlen(" call"));
+      return ReportChromiumError(cx, JSEXN_TYPEERR, "% called on non-object",
+                                 {name.get()});
+    }
     JS_ReportErrorNumberASCII(cx, GetErrorMessage, nullptr,
                               JSMSG_OBJECT_REQUIRED, nonObjectThisErrorMessage);
     return false;
@@ -3676,7 +3696,11 @@ template <typename IterT, typename PerformFuncT, typename InitIterFuncT,
       // Step 2. If IsCallable(promiseResolve) is false,
       //         throw a TypeError exception.
       if (!IsCallable(promiseResolve)) {
-        ReportIsNotFunction(cx, promiseResolve);
+        if (UsesChromiumErrors(cx)) {
+          ReportChromiumError(cx, JSEXN_TYPEERR, "resolve is not a function");
+        } else {
+          ReportIsNotFunction(cx, promiseResolve);
+        }
 
         // Step 4. IfAbruptRejectPromise(promiseResolve, promiseCapability).
         return AbruptRejectPromise(cx, args, promiseCapability);
@@ -6190,6 +6214,9 @@ static bool Promise_reject(JSContext* cx, unsigned argc, Value* vp) {
   // Promise.reject => NewPromiseCapability
   // Step 1. If IsConstructor(C) is false, throw a TypeError exception.
   if (!thisVal.isObject()) {
+    if (UsesChromiumErrors(cx)) {
+      return ReportChromiumError(cx, JSEXN_TYPEERR, "PromiseReject called on non-object");
+    }
     const char* msg = "Receiver of Promise.reject call";
     JS_ReportErrorNumberASCII(cx, GetErrorMessage, nullptr,
                               JSMSG_OBJECT_REQUIRED, msg);
@@ -6267,6 +6294,9 @@ bool js::Promise_static_resolve(JSContext* cx, unsigned argc, Value* vp) {
 
   // Step 2. If Type(C) is not Object, throw a TypeError exception
   if (!Cval.isObject()) {
+    if (UsesChromiumErrors(cx)) {
+      return ReportChromiumError(cx, JSEXN_TYPEERR, "PromiseResolve called on non-object");
+    }
     const char* msg = "Receiver of Promise.resolve call";
     JS_ReportErrorNumberASCII(cx, GetErrorMessage, nullptr,
                               JSMSG_OBJECT_REQUIRED, msg);
@@ -6369,6 +6399,9 @@ static bool Promise_static_try(JSContext* cx, unsigned argc, Value* vp) {
   CallArgs args = CallArgsFromVp(argc, vp);
   RootedValue cVal(cx, args.thisv());
   if (!cVal.isObject()) {
+    if (UsesChromiumErrors(cx)) {
+      return ReportChromiumError(cx, JSEXN_TYPEERR, "Promise.try called on non-object");
+    }
     JS_ReportErrorNumberASCII(cx, GetErrorMessage, nullptr,
                               JSMSG_OBJECT_REQUIRED,
                               "Receiver of Promise.try call");
@@ -6429,6 +6462,10 @@ static bool Promise_static_withResolvers(JSContext* cx, unsigned argc,
 
   // Step 2. Let promiseCapability be ? NewPromiseCapability(C).
   if (!cVal.isObject()) {
+    if (UsesChromiumErrors(cx)) {
+      return ReportChromiumError(cx, JSEXN_TYPEERR,
+                                 "Promise.withResolvers called on non-object");
+    }
     ReportValueError(cx, JSMSG_NOT_CONSTRUCTOR, JSDVG_SEARCH_STACK, cVal,
                      nullptr);
     return false;
@@ -7333,7 +7370,7 @@ bool js::AsyncFromSyncIteratorMethod(JSContext* cx, CallArgs& args,
         kind = CheckIsObjectKind::IteratorReturn;
         break;
     }
-    MOZ_ALWAYS_FALSE(ThrowCheckIsObject(cx, kind));
+    MOZ_ALWAYS_FALSE(ThrowCheckIsObject(cx, resultVal, kind));
     return AbruptRejectPromise(cx, args, resultPromise, nullptr);
   }
 
@@ -7527,6 +7564,12 @@ static bool Promise_then_impl(JSContext* cx, HandleValue promiseVal,
 
   // Step 2. If IsPromise(promise) is false, throw a TypeError exception.
   if (!promiseVal.isObject()) {
+    if (UsesChromiumErrors(cx)) {
+      return ReportChromiumValueError(
+          cx, JSEXN_TYPEERR,
+          "Method Promise.prototype.then called on incompatible receiver %",
+          promiseVal);
+    }
     JS_ReportErrorNumberASCII(cx, GetErrorMessage, nullptr,
                               JSMSG_OBJECT_REQUIRED,
                               "Receiver of Promise.prototype.then call");
@@ -7544,6 +7587,13 @@ static bool Promise_then_impl(JSContext* cx, HandleValue promiseVal,
   Rooted<PromiseObject*> unwrappedPromise(
       cx,
       UnwrapAndTypeCheckValue<PromiseObject>(cx, promiseVal, [cx, &promiseVal] {
+        if (UsesChromiumErrors(cx)) {
+          ReportChromiumValueError(
+              cx, JSEXN_TYPEERR,
+              "Method Promise.prototype.then called on incompatible receiver %",
+              promiseVal);
+          return;
+        }
         JS_ReportErrorNumberLatin1(cx, GetErrorMessage, nullptr,
                                    JSMSG_INCOMPATIBLE_PROTO, "Promise", "then",
                                    InformalValueTypeName(promiseVal));

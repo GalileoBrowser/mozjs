@@ -26,6 +26,7 @@
 
 #include "vm/JSObject-inl.h"
 #include "vm/ObjectOperations-inl.h"
+#include "vm/ChromiumErrors.h"
 
 using namespace js;
 using namespace js::intl;
@@ -42,19 +43,51 @@ js::AutoIntlServiceName::~AutoIntlServiceName() {
   sIntlServiceName = previous_;
 }
 
+const char* js::intl::IntlServiceName() { return sIntlServiceName; }
+
+JSObject* js::intl::OptionsToObject(JSContext* cx,
+                                    Handle<JS::Value> options) {
+  if (options.isNull() && sIntlServiceName && UsesChromiumErrors(cx)) {
+    ReportChromiumError(cx, JSEXN_TYPEERR, "% called on null or undefined",
+                        {sIntlServiceName});
+    return nullptr;
+  }
+  return JS::ToObject(cx, options);
+}
+
+// What errors of an option are about: a value that isn't one of a list, or that
+// can't be the type of a Unicode extension.
+enum class OptionKind { Listed, UnicodeExtension };
+
 static void ReportInvalidOptionValue(
     JSContext* cx, PropertyName* property, JSLinearString* value,
-    JSErrNum errorNumber = JSMSG_INVALID_OPTION_VALUE) {
-  if (errorNumber == JSMSG_INVALID_OPTION_VALUE && sIntlServiceName &&
-      cx->realm()->creationOptions().chromiumProfile()) {
-    // V8 names the service and prints the value as written.
+    JSErrNum errorNumber = JSMSG_INVALID_OPTION_VALUE,
+    OptionKind kind = OptionKind::Listed) {
+  if (errorNumber == JSMSG_INVALID_OPTION_VALUE && UsesChromiumErrors(cx)) {
+    // V8 names the function and prints the value as written.
+    UniqueChars functionChars;
+    const char* function = sIntlServiceName;
+    const bool isLocale = function && strcmp(function, "Intl.Locale") == 0;
+    if (!function) {
+      functionChars = ChromiumRunningBuiltinName(cx);
+      if (!functionChars) {
+        return;
+      }
+      function = functionChars.get();
+    }
     auto propertyChars = EncodeAscii(cx, property);
-    UniqueChars valueChars = StringToNewUTF8CharsZ(cx, *value);
-    if (propertyChars && valueChars) {
-      JS_ReportErrorNumberUTF8(cx, GetErrorMessage, nullptr,
-                               JSMSG_CHROMIUM_INTL_OPTION_VALUE,
-                               valueChars.get(), sIntlServiceName,
-                               propertyChars.get());
+    UniqueChars valueChars = EncodeChromiumMessage(cx, value);
+    if (kind == OptionKind::Listed) {
+      ReportChromiumError(cx, JSEXN_RANGEERR,
+                          "Value % out of range for % options property %",
+                          {valueChars.get(), isLocale ? "locale" : function,
+                           propertyChars.get()});
+    } else if (isLocale) {
+      ReportChromiumError(cx, JSEXN_RANGEERR,
+                          "Incorrect locale information provided");
+    } else {
+      ReportChromiumError(cx, JSEXN_RANGEERR, "Invalid % : %",
+                          {propertyChars.get(), valueChars.get()});
     }
     return;
   }
@@ -426,7 +459,9 @@ static JSLinearString* ValidateAndCanonicalizeUnicodeExtensionType(
   // Empty strings or non-ASCII strings can never match the "type" Unicode
   // locale nonterminal.
   if (unicodeType->empty() || !StringIsAscii(unicodeType)) {
-    ReportInvalidOptionValue(cx, ToPropertyName(cx, key), unicodeType);
+    ReportInvalidOptionValue(cx, ToPropertyName(cx, key), unicodeType,
+                             JSMSG_INVALID_OPTION_VALUE,
+                             OptionKind::UnicodeExtension);
     return nullptr;
   }
 
@@ -480,7 +515,9 @@ static JSLinearString* ValidateAndCanonicalizeUnicodeExtensionType(
   } while (false);
 
   if (!isValid) {
-    ReportInvalidOptionValue(cx, ToPropertyName(cx, key), unicodeType);
+    ReportInvalidOptionValue(cx, ToPropertyName(cx, key), unicodeType,
+                             JSMSG_INVALID_OPTION_VALUE,
+                             OptionKind::UnicodeExtension);
     return nullptr;
   }
   if (replacement) {

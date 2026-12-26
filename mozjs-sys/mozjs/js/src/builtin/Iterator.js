@@ -88,7 +88,7 @@ function GetIteratorFlattenable(obj, rejectStrings) {
   if (!IsObject(obj)) {
     // Steps 1.a-c.
     if (rejectStrings || typeof obj !== "string") {
-      ThrowTypeError(JSMSG_OBJECT_REQUIRED, obj === null ? "null" : typeof obj);
+      ThrowTypeError(JSMSG_OBJECT_REQUIRED, obj === null ? "null" : typeof obj, obj);
     }
   }
 
@@ -100,12 +100,19 @@ function GetIteratorFlattenable(obj, rejectStrings) {
   if (IsNullOrUndefined(method)) {
     iterator = obj;
   } else {
+    if (!IsCallable(method) && IsChromiumRealm()) {
+      ThrowChromiumIteratorMethod(obj, method);
+    }
     iterator = callContentFunction(method, obj);
   }
 
   // Step 5.
   if (!IsObject(iterator)) {
-    ThrowTypeError(JSMSG_OBJECT_REQUIRED, iterator === null ? "null" : typeof iterator);
+    ThrowTypeError(
+      JSMSG_OBJECT_REQUIRED,
+      iterator === null ? "null" : typeof iterator,
+      obj
+    );
   }
 
   // Step 6. (Caller must call GetIteratorDirect.)
@@ -501,6 +508,15 @@ function* IteratorFilterGenerator(iterator, nextMethod, predicate) {
   }
 }
 
+// V8 only takes safe integers and Infinity as the limit of `take` and `drop`.
+function IsUnsafeChromiumLimit(integerLimit) {
+  return (
+    integerLimit > MAX_NUMERIC_INDEX &&
+    Number_isFinite(integerLimit) &&
+    IsChromiumRealm()
+  );
+}
+
 /**
  * Iterator.prototype.take ( limit )
  *
@@ -529,7 +545,7 @@ function IteratorTake(limit) {
 
   // Steps 6-8.
   var integerLimit = std_Math_trunc(numLimit);
-  if (!(integerLimit >= 0)) {
+  if (!(integerLimit >= 0) || IsUnsafeChromiumLimit(integerLimit)) {
     try {
       IteratorClose(iterator);
     } catch {}
@@ -619,7 +635,7 @@ function IteratorDrop(limit) {
 
   // Steps 6-8.
   var integerLimit = std_Math_trunc(numLimit);
-  if (!(integerLimit >= 0)) {
+  if (!(integerLimit >= 0) || IsUnsafeChromiumLimit(integerLimit)) {
     try {
       IteratorClose(iterator);
     } catch {}
@@ -1040,7 +1056,10 @@ function IteratorConcat() {
 
     // Step 2.c.
     if (!IsCallable(method)) {
-      ThrowTypeError(JSMSG_NOT_ITERABLE, ToSource(item));
+      if (!IsNullOrUndefined(method) && IsChromiumRealm()) {
+        ThrowChromiumIteratorMethod(item, method);
+      }
+      ThrowTypeError(JSMSG_NOT_ITERABLE, ToSource(item), item);
     }
 
     // Step 2.d.
@@ -1476,7 +1495,7 @@ function* IteratorZipGenerator(iters, nextMethods, mode, padding, keys) {
           // Step 3.b.iii.3.a.
           var iterResult = callContentFunction(nextMethod, iter);
           if (!IsObject(iterResult)) {
-            ThrowTypeError(JSMSG_ITER_METHOD_RETURNED_PRIMITIVE, "next");
+            ThrowTypeError(JSMSG_ITER_METHOD_RETURNED_PRIMITIVE, "next", iterResult);
           }
           var done = !!iterResult.done;
           if (!done) {
@@ -1510,7 +1529,7 @@ function* IteratorZipGenerator(iters, nextMethods, mode, padding, keys) {
             // Step 3.b.iii.3.d.iii.i.
             if (i !== 0) {
               IteratorCloseAllForException(iters);
-              ThrowTypeError(JSMSG_ITERATOR_ZIP_STRICT_OPEN_ITERATOR);
+              ThrowTypeError(JSMSG_ITERATOR_ZIP_STRICT_OPEN_ITERATOR, keys !== undefined);
             }
 
             // Step 3.b.iii.3.d.iii.ii.
@@ -1524,7 +1543,7 @@ function* IteratorZipGenerator(iters, nextMethods, mode, padding, keys) {
                 // Step 3.b.iii.3.d.iii.ii.ii.
                 var iterResult = callContentFunction(nextMethods[k], iters[k]);
                 if (!IsObject(iterResult)) {
-                  ThrowTypeError(JSMSG_ITER_METHOD_RETURNED_PRIMITIVE, "next");
+                  ThrowTypeError(JSMSG_ITER_METHOD_RETURNED_PRIMITIVE, "next", iterResult);
                 }
                 done = !!iterResult.done;
               } catch (e) {
@@ -1543,7 +1562,7 @@ function* IteratorZipGenerator(iters, nextMethods, mode, padding, keys) {
               } else {
                 // Steps 3.b.iii.3.d.iii.ii.vi.i.
                 IteratorCloseAllForException(iters);
-                ThrowTypeError(JSMSG_ITERATOR_ZIP_STRICT_OPEN_ITERATOR);
+                ThrowTypeError(JSMSG_ITERATOR_ZIP_STRICT_OPEN_ITERATOR, keys !== undefined);
               }
             }
 

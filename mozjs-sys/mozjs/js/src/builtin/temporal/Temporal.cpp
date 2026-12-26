@@ -26,6 +26,7 @@
 #include "NamespaceImports.h"
 
 #include "builtin/Number.h"
+#include "builtin/temporal/ChromiumTemporal.h"
 #include "builtin/temporal/PlainDate.h"
 #include "builtin/temporal/PlainDateTime.h"
 #include "builtin/temporal/PlainMonthDay.h"
@@ -47,6 +48,7 @@
 #include "js/String.h"
 #include "js/Value.h"
 #include "vm/BytecodeUtil.h"
+#include "vm/ChromiumErrors.h"
 #include "vm/GlobalObject.h"
 #include "vm/Int128.h"
 #include "vm/JSAtomState.h"
@@ -124,6 +126,10 @@ bool js::temporal::GetRoundingIncrementOption(JSContext* cx,
 
   // Step 4.
   if (number < 1 || number > 1'000'000'000) {
+    if (UsesChromiumErrors(cx)) {
+      return ReportChromiumTemporalError(cx, JSEXN_RANGEERR,
+                                         "Integer out of range.");
+    }
     ToCStringBuf cbuf;
     const char* numStr = NumberToCString(&cbuf, number);
 
@@ -153,6 +159,13 @@ bool js::temporal::ValidateTemporalRoundingIncrement(JSContext* cx,
 
   // Steps 3-4.
   if (increment.value() > maximum || dividend % increment.value() != 0) {
+    if (UsesChromiumErrors(cx)) {
+      return ReportChromiumTemporalError(
+          cx, JSEXN_RANGEERR,
+          increment.value() > maximum
+              ? "roundingIncrement exceeds maximum"
+              : "dividend is not divisible by roundingIncrement");
+    }
     Int32ToCStringBuf cbuf;
     const char* numStr = Int32ToCString(&cbuf, int32_t(increment.value()));
 
@@ -248,12 +261,7 @@ static bool ToTemporalUnit(JSContext* cx, JSLinearString* str,
     }
   }
 
-  if (auto chars = QuoteString(cx, str, '"')) {
-    JS_ReportErrorNumberUTF8(cx, GetErrorMessage, nullptr,
-                             JSMSG_INVALID_OPTION_VALUE, ToCString(key),
-                             chars.get());
-  }
-  return false;
+  return ReportInvalidTemporalOption(cx, ToCString(key), str);
 }
 
 static std::pair<TemporalUnit, TemporalUnit> AllowedValues(
@@ -341,10 +349,47 @@ bool js::temporal::ValidateTemporalUnitValue(JSContext* cx, TemporalUnitKey key,
   }
 
   // Step 6.
+  if (UsesChromiumErrors(cx)) {
+    return ReportChromiumTemporalError(
+        cx, JSEXN_RANGEERR,
+        unit == TemporalUnit::Auto ? "Auto unit not allowed here"
+                                   : "Found date unit, expect time unit");
+  }
   JS_ReportErrorNumberASCII(cx, GetErrorMessage, nullptr,
                             JSMSG_INVALID_OPTION_VALUE, ToCString(key),
                             TemporalUnitToString(unit));
   return false;
+}
+
+/**
+ * ValidateTemporalUnitValue, for the settings of a difference in a Chromium
+ * realm.
+ */
+static bool ValidateChromiumDifferenceUnit(JSContext* cx, TemporalUnitKey key,
+                                           TemporalUnit unit,
+                                           TemporalUnitGroup unitGroup) {
+  if (unit == TemporalUnit::Unset ||
+      (key == TemporalUnitKey::LargestUnit && unit == TemporalUnit::Auto)) {
+    return true;
+  }
+  auto allowedValues = AllowedValues(unitGroup);
+  if (allowedValues.first <= unit && unit <= allowedValues.second) {
+    return true;
+  }
+  switch (unitGroup) {
+    case TemporalUnitGroup::Date:
+      return ReportChromiumTemporalError(
+          cx, JSEXN_RANGEERR, "Unit was not part of the date unit group.");
+    case TemporalUnitGroup::Time:
+      return ReportChromiumTemporalError(
+          cx, JSEXN_RANGEERR, "Unit was not part of the time unit group.");
+    case TemporalUnitGroup::DateTime:
+    case TemporalUnitGroup::DayTime:
+      return ReportChromiumTemporalError(
+          cx, JSEXN_RANGEERR,
+          "'auto' units are not allowed during comparison");
+  }
+  MOZ_CRASH("invalid temporal unit group");
 }
 
 /**
@@ -388,12 +433,7 @@ bool js::temporal::GetRoundingModeOption(JSContext* cx,
   } else if (StringEqualsLiteral(linear, "halfEven")) {
     *mode = TemporalRoundingMode::HalfEven;
   } else {
-    if (auto chars = QuoteString(cx, linear, '"')) {
-      JS_ReportErrorNumberUTF8(cx, GetErrorMessage, nullptr,
-                               JSMSG_INVALID_OPTION_VALUE, "roundingMode",
-                               chars.get());
-    }
-    return false;
+    return ReportInvalidTemporalOption(cx, "roundingMode", linear);
   }
   return true;
 }
@@ -738,12 +778,7 @@ bool js::temporal::GetTemporalShowCalendarNameOption(JSContext* cx,
   } else if (StringEqualsLiteral(linear, "critical")) {
     *result = ShowCalendar::Critical;
   } else {
-    if (auto chars = QuoteString(cx, linear, '"')) {
-      JS_ReportErrorNumberUTF8(cx, GetErrorMessage, nullptr,
-                               JSMSG_INVALID_OPTION_VALUE, "calendarName",
-                               chars.get());
-    }
-    return false;
+    return ReportInvalidTemporalOption(cx, "calendarName", linear);
   }
   return true;
 }
@@ -780,6 +815,11 @@ bool js::temporal::GetTemporalFractionalSecondDigitsOption(
     }
 
     if (!StringEqualsLiteral(linear, "auto")) {
+      if (UsesChromiumErrors(cx)) {
+        return ReportChromiumError(
+            cx, JSEXN_RANGEERR,
+            "fractionalSecondDigits value is out of range.");
+      }
       if (auto chars = QuoteString(cx, linear, '"')) {
         JS_ReportErrorNumberUTF8(cx, GetErrorMessage, nullptr,
                                  JSMSG_INVALID_OPTION_VALUE,
@@ -796,6 +836,10 @@ bool js::temporal::GetTemporalFractionalSecondDigitsOption(
   // Step 4.
   double digitCount = digitsValue.toNumber();
   if (!std::isfinite(digitCount)) {
+    if (UsesChromiumErrors(cx)) {
+      return ReportChromiumError(
+          cx, JSEXN_RANGEERR, "fractionalSecondDigits value is out of range.");
+    }
     ToCStringBuf cbuf;
     const char* numStr = NumberToCString(&cbuf, digitCount);
 
@@ -810,6 +854,10 @@ bool js::temporal::GetTemporalFractionalSecondDigitsOption(
 
   // Step 6.
   if (digitCount < 0 || digitCount > 9) {
+    if (UsesChromiumErrors(cx)) {
+      return ReportChromiumError(
+          cx, JSEXN_RANGEERR, "fractionalSecondDigits value is out of range.");
+    }
     ToCStringBuf cbuf;
     const char* numStr = NumberToCString(&cbuf, digitCount);
 
@@ -935,12 +983,7 @@ bool js::temporal::GetTemporalOverflowOption(JSContext* cx,
   } else if (StringEqualsLiteral(linear, "reject")) {
     *result = TemporalOverflow::Reject;
   } else {
-    if (auto chars = QuoteString(cx, linear, '"')) {
-      JS_ReportErrorNumberUTF8(cx, GetErrorMessage, nullptr,
-                               JSMSG_INVALID_OPTION_VALUE, "overflow",
-                               chars.get());
-    }
-    return false;
+    return ReportInvalidTemporalOption(cx, "overflow", linear);
   }
   return true;
 }
@@ -978,12 +1021,7 @@ bool js::temporal::GetTemporalDisambiguationOption(
   } else if (StringEqualsLiteral(linear, "reject")) {
     *disambiguation = TemporalDisambiguation::Reject;
   } else {
-    if (auto chars = QuoteString(cx, linear, '"')) {
-      JS_ReportErrorNumberUTF8(cx, GetErrorMessage, nullptr,
-                               JSMSG_INVALID_OPTION_VALUE, "disambiguation",
-                               chars.get());
-    }
-    return false;
+    return ReportInvalidTemporalOption(cx, "disambiguation", linear);
   }
   return true;
 }
@@ -1021,12 +1059,7 @@ bool js::temporal::GetTemporalOffsetOption(JSContext* cx,
   } else if (StringEqualsLiteral(linear, "reject")) {
     *offset = TemporalOffset::Reject;
   } else {
-    if (auto chars = QuoteString(cx, linear, '"')) {
-      JS_ReportErrorNumberUTF8(cx, GetErrorMessage, nullptr,
-                               JSMSG_INVALID_OPTION_VALUE, "offset",
-                               chars.get());
-    }
-    return false;
+    return ReportInvalidTemporalOption(cx, "offset", linear);
   }
   return true;
 }
@@ -1060,12 +1093,7 @@ bool js::temporal::GetTemporalShowTimeZoneNameOption(JSContext* cx,
   } else if (StringEqualsLiteral(linear, "critical")) {
     *result = ShowTimeZoneName::Critical;
   } else {
-    if (auto chars = QuoteString(cx, linear, '"')) {
-      JS_ReportErrorNumberUTF8(cx, GetErrorMessage, nullptr,
-                               JSMSG_INVALID_OPTION_VALUE, "timeZoneName",
-                               chars.get());
-    }
-    return false;
+    return ReportInvalidTemporalOption(cx, "timeZoneName", linear);
   }
   return true;
 }
@@ -1097,12 +1125,7 @@ bool js::temporal::GetTemporalShowOffsetOption(JSContext* cx,
   } else if (StringEqualsLiteral(linear, "never")) {
     *result = ShowOffset::Never;
   } else {
-    if (auto chars = QuoteString(cx, linear, '"')) {
-      JS_ReportErrorNumberUTF8(cx, GetErrorMessage, nullptr,
-                               JSMSG_INVALID_OPTION_VALUE, "offset",
-                               chars.get());
-    }
-    return false;
+    return ReportInvalidTemporalOption(cx, "offset", linear);
   }
   return true;
 }
@@ -1123,12 +1146,7 @@ bool js::temporal::GetDirectionOption(JSContext* cx,
   } else if (StringEqualsLiteral(linear, "previous")) {
     *result = Direction::Previous;
   } else {
-    if (auto chars = QuoteString(cx, linear, '"')) {
-      JS_ReportErrorNumberUTF8(cx, GetErrorMessage, nullptr,
-                               JSMSG_INVALID_OPTION_VALUE, "direction",
-                               chars.get());
-    }
-    return false;
+    return ReportInvalidTemporalOption(cx, "direction", linear);
   }
   return true;
 }
@@ -1145,6 +1163,9 @@ bool js::temporal::GetDirectionOption(JSContext* cx, Handle<JSObject*> options,
   }
 
   if (!direction) {
+    if (UsesChromiumErrors(cx)) {
+      return ReportMissingChromiumTemporalOption(cx, "direction");
+    }
     JS_ReportErrorNumberASCII(cx, GetErrorMessage, nullptr,
                               JSMSG_TEMPORAL_MISSING_OPTION, "direction");
     return false;
@@ -1176,6 +1197,11 @@ bool js::temporal::ThrowIfTemporalLikeObject(JSContext* cx,
           MaybeUnwrapIf<PlainDateObject, PlainDateTimeObject,
                         PlainMonthDayObject, PlainTimeObject,
                         PlainYearMonthObject, ZonedDateTimeObject>(object)) {
+    if (UsesChromiumErrors(cx)) {
+      return ReportChromiumTemporalError(
+          cx, JSEXN_TYPEERR,
+          "Argument to with() must contain some date/time fields.");
+    }
     Rooted<Value> value(cx, ObjectValue(*object));
     ReportValueError(cx, JSMSG_UNEXPECTED_TYPE, JSDVG_IGNORE_STACK, value,
                      nullptr, unwrapped->getClass()->name);
@@ -1301,6 +1327,25 @@ bool js::temporal::GetDifferenceSettings(
   }
 
   // Step 6.
+  if (UsesChromiumErrors(cx)) {
+    // Only the difference of year and month has units that aren't allowed for a
+    // date, and V8 checks that first.
+    auto isWeekOrDay = [](TemporalUnit unit) {
+      return unit == TemporalUnit::Week || unit == TemporalUnit::Day;
+    };
+    if (smallestAllowedUnit == TemporalUnit::Month &&
+        (isWeekOrDay(smallestUnit) || isWeekOrDay(largestUnit))) {
+      return ReportChromiumTemporalError(
+          cx, JSEXN_RANGEERR,
+          "Weeks and days are not allowed in this operation.");
+    }
+    if (!ValidateChromiumDifferenceUnit(cx, TemporalUnitKey::LargestUnit,
+                                        largestUnit, unitGroup) ||
+        !ValidateChromiumDifferenceUnit(cx, TemporalUnitKey::SmallestUnit,
+                                        smallestUnit, unitGroup)) {
+      return false;
+    }
+  }
   if (!ValidateTemporalUnitValue(cx, TemporalUnitKey::LargestUnit, largestUnit,
                                  unitGroup)) {
     return false;

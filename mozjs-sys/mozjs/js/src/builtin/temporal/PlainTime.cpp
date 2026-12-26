@@ -15,6 +15,7 @@
 
 #include "builtin/intl/DateTimeFormat.h"
 #include "builtin/Number.h"
+#include "builtin/temporal/ChromiumTemporal.h"
 #include "builtin/temporal/Duration.h"
 #include "builtin/temporal/PlainDateTime.h"
 #include "builtin/temporal/Temporal.h"
@@ -37,6 +38,7 @@
 #include "js/RootingAPI.h"
 #include "js/Value.h"
 #include "vm/BytecodeUtil.h"
+#include "vm/ChromiumErrors.h"
 #include "vm/GlobalObject.h"
 #include "vm/JSAtomState.h"
 #include "vm/JSContext.h"
@@ -127,6 +129,14 @@ bool js::temporal::IsValidTime(double hour, double minute, double second,
 
 static void ReportInvalidTimeValue(JSContext* cx, const char* name, int32_t min,
                                    int32_t max, double num) {
+  if (UsesChromiumErrors(cx)) {
+    ReportChromiumTemporalError(cx, JSEXN_RANGEERR,
+                                IsRunningChromiumTemporalConstructor(cx)
+                                    ? "Invalid time"
+                                    : "Invalid time provided");
+    return;
+  }
+
   Int32ToCStringBuf minCbuf;
   const char* minStr = Int32ToCString(&minCbuf, min);
 
@@ -547,7 +557,7 @@ static bool ToTemporalTimeOptions(JSContext* cx, Handle<Value> options,
   // NOTE: |options| are only passed from `Temporal.PlainTime.from`.
 
   Rooted<JSObject*> resolvedOptions(
-      cx, RequireObjectArg(cx, "options", "from", options));
+      cx, RequireTemporalObjectArg(cx, "options", "from", options));
   if (!resolvedOptions) {
     return false;
   }
@@ -654,6 +664,10 @@ static bool ToTemporalTime(JSContext* cx, Handle<Value> item,
 
   // Step 3.a.
   if (!item.isString()) {
+    if (UsesChromiumErrors(cx)) {
+      return ReportChromiumTemporalError(cx, JSEXN_TYPEERR,
+          "Time-like argument must be object or string");
+    }
     ReportValueError(cx, JSMSG_UNEXPECTED_TYPE, JSDVG_IGNORE_STACK, item,
                      nullptr, "not a string");
     return false;
@@ -871,7 +885,7 @@ static bool DifferenceTemporalPlainTime(JSContext* cx,
   if (args.hasDefined(1)) {
     // Step 2.
     Rooted<JSObject*> options(
-        cx, RequireObjectArg(cx, "options", ToName(operation), args[1]));
+        cx, RequireTemporalObjectArg(cx, "options", ToName(operation), args[1]));
     if (!options) {
       return false;
     }
@@ -964,6 +978,7 @@ static bool AddDurationToTime(JSContext* cx, TemporalAddDuration operation,
  */
 static bool PlainTimeConstructor(JSContext* cx, unsigned argc, Value* vp) {
   CallArgs args = CallArgsFromVp(argc, vp);
+  AutoChromiumBuiltin builtin(cx, args);
 
   // Step 1.
   if (!ThrowIfNotConstructing(cx, args, "Temporal.PlainTime")) {
@@ -1048,6 +1063,7 @@ static bool PlainTimeConstructor(JSContext* cx, unsigned argc, Value* vp) {
  */
 static bool PlainTime_from(JSContext* cx, unsigned argc, Value* vp) {
   CallArgs args = CallArgsFromVp(argc, vp);
+  AutoChromiumBuiltin builtin(cx, args);
 
   // Step 1.
   Time result;
@@ -1070,6 +1086,7 @@ static bool PlainTime_from(JSContext* cx, unsigned argc, Value* vp) {
  */
 static bool PlainTime_compare(JSContext* cx, unsigned argc, Value* vp) {
   CallArgs args = CallArgsFromVp(argc, vp);
+  AutoChromiumBuiltin builtin(cx, args);
 
   // Step 1.
   Time one;
@@ -1104,6 +1121,7 @@ static bool PlainTime_hour(JSContext* cx, const CallArgs& args) {
 static bool PlainTime_hour(JSContext* cx, unsigned argc, Value* vp) {
   // Steps 1-2.
   CallArgs args = CallArgsFromVp(argc, vp);
+  AutoChromiumBuiltin builtin(cx, args);
   return CallNonGenericMethod<IsPlainTime, PlainTime_hour>(cx, args);
 }
 
@@ -1123,6 +1141,7 @@ static bool PlainTime_minute(JSContext* cx, const CallArgs& args) {
 static bool PlainTime_minute(JSContext* cx, unsigned argc, Value* vp) {
   // Steps 1-2.
   CallArgs args = CallArgsFromVp(argc, vp);
+  AutoChromiumBuiltin builtin(cx, args);
   return CallNonGenericMethod<IsPlainTime, PlainTime_minute>(cx, args);
 }
 
@@ -1142,6 +1161,7 @@ static bool PlainTime_second(JSContext* cx, const CallArgs& args) {
 static bool PlainTime_second(JSContext* cx, unsigned argc, Value* vp) {
   // Steps 1-2.
   CallArgs args = CallArgsFromVp(argc, vp);
+  AutoChromiumBuiltin builtin(cx, args);
   return CallNonGenericMethod<IsPlainTime, PlainTime_second>(cx, args);
 }
 
@@ -1161,6 +1181,7 @@ static bool PlainTime_millisecond(JSContext* cx, const CallArgs& args) {
 static bool PlainTime_millisecond(JSContext* cx, unsigned argc, Value* vp) {
   // Steps 1-2.
   CallArgs args = CallArgsFromVp(argc, vp);
+  AutoChromiumBuiltin builtin(cx, args);
   return CallNonGenericMethod<IsPlainTime, PlainTime_millisecond>(cx, args);
 }
 
@@ -1180,6 +1201,7 @@ static bool PlainTime_microsecond(JSContext* cx, const CallArgs& args) {
 static bool PlainTime_microsecond(JSContext* cx, unsigned argc, Value* vp) {
   // Steps 1-2.
   CallArgs args = CallArgsFromVp(argc, vp);
+  AutoChromiumBuiltin builtin(cx, args);
   return CallNonGenericMethod<IsPlainTime, PlainTime_microsecond>(cx, args);
 }
 
@@ -1199,6 +1221,7 @@ static bool PlainTime_nanosecond(JSContext* cx, const CallArgs& args) {
 static bool PlainTime_nanosecond(JSContext* cx, unsigned argc, Value* vp) {
   // Steps 1-2.
   CallArgs args = CallArgsFromVp(argc, vp);
+  AutoChromiumBuiltin builtin(cx, args);
   return CallNonGenericMethod<IsPlainTime, PlainTime_nanosecond>(cx, args);
 }
 
@@ -1216,6 +1239,7 @@ static bool PlainTime_add(JSContext* cx, const CallArgs& args) {
 static bool PlainTime_add(JSContext* cx, unsigned argc, Value* vp) {
   // Steps 1-2.
   CallArgs args = CallArgsFromVp(argc, vp);
+  AutoChromiumBuiltin builtin(cx, args);
   return CallNonGenericMethod<IsPlainTime, PlainTime_add>(cx, args);
 }
 
@@ -1233,6 +1257,7 @@ static bool PlainTime_subtract(JSContext* cx, const CallArgs& args) {
 static bool PlainTime_subtract(JSContext* cx, unsigned argc, Value* vp) {
   // Steps 1-2.
   CallArgs args = CallArgsFromVp(argc, vp);
+  AutoChromiumBuiltin builtin(cx, args);
   return CallNonGenericMethod<IsPlainTime, PlainTime_subtract>(cx, args);
 }
 
@@ -1245,7 +1270,7 @@ static bool PlainTime_with(JSContext* cx, const CallArgs& args) {
 
   // Step 3.
   Rooted<JSObject*> temporalTimeLike(
-      cx, RequireObjectArg(cx, "temporalTimeLike", "with", args.get(0)));
+      cx, RequireTemporalObjectArg(cx, "temporalTimeLike", "with", args.get(0)));
   if (!temporalTimeLike) {
     return false;
   }
@@ -1268,7 +1293,7 @@ static bool PlainTime_with(JSContext* cx, const CallArgs& args) {
   if (args.hasDefined(1)) {
     // Step 17.
     Rooted<JSObject*> options(cx,
-                              RequireObjectArg(cx, "options", "with", args[1]));
+                              RequireTemporalObjectArg(cx, "options", "with", args[1]));
     if (!options) {
       return false;
     }
@@ -1301,6 +1326,7 @@ static bool PlainTime_with(JSContext* cx, const CallArgs& args) {
 static bool PlainTime_with(JSContext* cx, unsigned argc, Value* vp) {
   // Steps 1-2.
   CallArgs args = CallArgsFromVp(argc, vp);
+  AutoChromiumBuiltin builtin(cx, args);
   return CallNonGenericMethod<IsPlainTime, PlainTime_with>(cx, args);
 }
 
@@ -1318,6 +1344,7 @@ static bool PlainTime_until(JSContext* cx, const CallArgs& args) {
 static bool PlainTime_until(JSContext* cx, unsigned argc, Value* vp) {
   // Steps 1-2.
   CallArgs args = CallArgsFromVp(argc, vp);
+  AutoChromiumBuiltin builtin(cx, args);
   return CallNonGenericMethod<IsPlainTime, PlainTime_until>(cx, args);
 }
 
@@ -1335,6 +1362,7 @@ static bool PlainTime_since(JSContext* cx, const CallArgs& args) {
 static bool PlainTime_since(JSContext* cx, unsigned argc, Value* vp) {
   // Steps 1-2.
   CallArgs args = CallArgsFromVp(argc, vp);
+  AutoChromiumBuiltin builtin(cx, args);
   return CallNonGenericMethod<IsPlainTime, PlainTime_since>(cx, args);
 }
 
@@ -1369,7 +1397,7 @@ static bool PlainTime_round(JSContext* cx, const CallArgs& args) {
   } else {
     // Steps 3 and 5.
     Rooted<JSObject*> options(
-        cx, RequireObjectArg(cx, "roundTo", "round", args.get(0)));
+        cx, RequireTemporalObjectArg(cx, "roundTo", "round", args.get(0)));
     if (!options) {
       return false;
     }
@@ -1391,6 +1419,9 @@ static bool PlainTime_round(JSContext* cx, const CallArgs& args) {
     }
 
     if (smallestUnit == TemporalUnit::Unset) {
+      if (UsesChromiumErrors(cx)) {
+        return ReportMissingChromiumTemporalOption(cx, "smallestUnit");
+      }
       JS_ReportErrorNumberASCII(cx, GetErrorMessage, nullptr,
                                 JSMSG_TEMPORAL_MISSING_OPTION, "smallestUnit");
       return false;
@@ -1431,6 +1462,7 @@ static bool PlainTime_round(JSContext* cx, const CallArgs& args) {
 static bool PlainTime_round(JSContext* cx, unsigned argc, Value* vp) {
   // Steps 1-2.
   CallArgs args = CallArgsFromVp(argc, vp);
+  AutoChromiumBuiltin builtin(cx, args);
   return CallNonGenericMethod<IsPlainTime, PlainTime_round>(cx, args);
 }
 
@@ -1457,6 +1489,7 @@ static bool PlainTime_equals(JSContext* cx, const CallArgs& args) {
 static bool PlainTime_equals(JSContext* cx, unsigned argc, Value* vp) {
   // Steps 1-2.
   CallArgs args = CallArgsFromVp(argc, vp);
+  AutoChromiumBuiltin builtin(cx, args);
   return CallNonGenericMethod<IsPlainTime, PlainTime_equals>(cx, args);
 }
 
@@ -1473,7 +1506,7 @@ static bool PlainTime_toString(JSContext* cx, const CallArgs& args) {
   if (args.hasDefined(0)) {
     // Step 3.
     Rooted<JSObject*> options(
-        cx, RequireObjectArg(cx, "options", "toString", args[0]));
+        cx, RequireTemporalObjectArg(cx, "options", "toString", args[0]));
     if (!options) {
       return false;
     }
@@ -1504,6 +1537,10 @@ static bool PlainTime_toString(JSContext* cx, const CallArgs& args) {
 
     // Step 9.
     if (smallestUnit == TemporalUnit::Hour) {
+      if (UsesChromiumErrors(cx)) {
+        return ReportChromiumTemporalError(
+            cx, JSEXN_RANGEERR, "smallestUnit must be a valid time unit.");
+      }
       JS_ReportErrorNumberASCII(cx, GetErrorMessage, nullptr,
                                 JSMSG_TEMPORAL_INVALID_UNIT_OPTION, "hour",
                                 "smallestUnit");
@@ -1534,6 +1571,7 @@ static bool PlainTime_toString(JSContext* cx, const CallArgs& args) {
 static bool PlainTime_toString(JSContext* cx, unsigned argc, Value* vp) {
   // Steps 1-2.
   CallArgs args = CallArgsFromVp(argc, vp);
+  AutoChromiumBuiltin builtin(cx, args);
   return CallNonGenericMethod<IsPlainTime, PlainTime_toString>(cx, args);
 }
 
@@ -1552,6 +1590,7 @@ static bool PlainTime_toLocaleString(JSContext* cx, const CallArgs& args) {
 static bool PlainTime_toLocaleString(JSContext* cx, unsigned argc, Value* vp) {
   // Steps 1-2.
   CallArgs args = CallArgsFromVp(argc, vp);
+  AutoChromiumBuiltin builtin(cx, args);
   return CallNonGenericMethod<IsPlainTime, PlainTime_toLocaleString>(cx, args);
 }
 
@@ -1578,6 +1617,7 @@ static bool PlainTime_toJSON(JSContext* cx, const CallArgs& args) {
 static bool PlainTime_toJSON(JSContext* cx, unsigned argc, Value* vp) {
   // Steps 1-2.
   CallArgs args = CallArgsFromVp(argc, vp);
+  AutoChromiumBuiltin builtin(cx, args);
   return CallNonGenericMethod<IsPlainTime, PlainTime_toJSON>(cx, args);
 }
 
@@ -1585,6 +1625,12 @@ static bool PlainTime_toJSON(JSContext* cx, unsigned argc, Value* vp) {
  * Temporal.PlainTime.prototype.valueOf ( )
  */
 static bool PlainTime_valueOf(JSContext* cx, unsigned argc, Value* vp) {
+  if (UsesChromiumErrors(cx)) {
+    return ReportChromiumError(
+        cx, JSEXN_TYPEERR,
+        "Do not use %.valueOf; use %.compare for comparison.",
+        {"Temporal.PlainTime.prototype", "Temporal.PlainTime.prototype"});
+  }
   JS_ReportErrorNumberASCII(cx, GetErrorMessage, nullptr, JSMSG_CANT_CONVERT_TO,
                             "PlainTime", "primitive type");
   return false;

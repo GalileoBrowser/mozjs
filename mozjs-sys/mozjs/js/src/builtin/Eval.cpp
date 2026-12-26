@@ -17,6 +17,7 @@
 #include "js/SourceText.h"
 #include "js/StableStringChars.h"
 #include "vm/EnvironmentObject.h"
+#include "vm/ErrorReporting.h"
 #include "vm/FrameIter.h"
 #include "vm/GlobalObject.h"
 #include "vm/Interpreter.h"
@@ -359,8 +360,13 @@ static bool EvalKernel(JSContext* cx, HandleValue v, EvalType evalType,
       return false;
     }
 
-    RootedScript script(
-        cx, frontend::CompileEvalScript(cx, options, srcBuf, enclosing, env));
+    RootedScript script(cx);
+    {
+      AutoCompilingDynamicCode compilingDynamicCode(
+          evalType == DIRECT_EVAL && caller.isFunctionFrame());
+      script =
+          frontend::CompileEvalScript(cx, options, srcBuf, enclosing, env);
+    }
     if (!script) {
       return false;
     }

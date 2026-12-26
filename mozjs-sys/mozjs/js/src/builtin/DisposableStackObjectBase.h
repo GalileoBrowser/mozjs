@@ -19,6 +19,9 @@ enum AdoptClosureSlots {
 bool ThrowIfOnDisposeNotCallable(JSContext* cx,
                                  JS::Handle<JS::Value> onDispose);
 
+// |args| is the call of a method of a stack that was disposed already.
+void ReportDisposableStackDisposed(JSContext* cx, const JS::CallArgs& args);
+
 bool AdoptClosure(JSContext* cx, unsigned argc, JS::Value* vp);
 
 bool AddDisposableResource(JSContext* cx,

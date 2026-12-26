@@ -43,6 +43,7 @@
 #include "vm/NativeObject-inl.h"
 #include "vm/PlainObject-inl.h"  // js::PlainObject::createWithTemplate
 #include "vm/Shape-inl.h"        // js::GetPropertyAttributes
+#include "vm/ChromiumErrors.h"
 
 using namespace js;
 
@@ -1985,6 +1986,23 @@ static bool SetterThatIgnoresPrototypeProperties(JSContext* cx,
                                                  Handle<PropertyKey> prop,
                                                  Handle<Value> value) {
   // Step 1.
+  if (!thisv.isObject() && UsesChromiumErrors(cx)) {
+    UniqueChars key = ChromiumKeyDescription(cx, prop);
+    if (!key) {
+      return false;
+    }
+    if (prop.isSymbol()) {
+      // Without the `Symbol(` around the name.
+      key[strlen(key.get()) - 1] = '\0';
+      return ReportChromiumError(
+          cx, JSEXN_TYPEERR,
+          "set Iterator.prototype[%] called on non-object",
+          {key.get() + strlen("Symbol(")});
+    }
+    return ReportChromiumError(cx, JSEXN_TYPEERR,
+                               "set Iterator.prototype.% called on non-object",
+                               {key.get()});
+  }
   Rooted<JSObject*> thisObj(cx,
                             RequireObject(cx, JSMSG_OBJECT_REQUIRED, thisv));
   if (!thisObj) {
@@ -2004,6 +2022,13 @@ static bool SetterThatIgnoresPrototypeProperties(JSContext* cx,
     }
 
     // Step 2.b.
+    if (UsesChromiumErrors(cx)) {
+      UniqueChars key = ChromiumKeyDescription(cx, prop);
+      return ReportChromiumError(cx, JSEXN_TYPEERR,
+                                 "Cannot assign to read only property '%' of "
+                                 "object '[object Object]'",
+                                 {key.get()});
+    }
     JS_ReportErrorNumberASCII(cx, GetErrorMessage, nullptr, JSMSG_READ_ONLY,
                               propName.get());
     return false;

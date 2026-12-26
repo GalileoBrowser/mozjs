@@ -30,6 +30,7 @@
 
 #include "builtin/Number.h"
 #include "builtin/temporal/CalendarFields.h"
+#include "builtin/temporal/ChromiumTemporal.h"
 #include "builtin/temporal/Duration.h"
 #include "builtin/temporal/Era.h"
 #include "builtin/temporal/MonthCode.h"
@@ -60,6 +61,7 @@
 #include "js/Vector.h"
 #include "util/Text.h"
 #include "vm/BytecodeUtil.h"
+#include "vm/ChromiumErrors.h"
 #include "vm/Compartment.h"
 #include "vm/JSAtomState.h"
 #include "vm/JSContext.h"
@@ -431,6 +433,16 @@ bool js::temporal::CanonicalizeCalendar(JSContext* cx, Handle<JSString*> id,
     }
   } while (false);
 
+  if (UsesChromiumErrors(cx)) {
+    if (!IsRunningChromiumTemporalConstructor(cx)) {
+      return ReportChromiumTemporalError(cx, JSEXN_RANGEERR,
+                                         "unknown calendar");
+    }
+    UniqueChars chars = EncodeChromiumMessage(cx, linear);
+    return ReportChromiumError(cx, JSEXN_RANGEERR,
+                               "Temporal error: Unknown calendar type %.",
+                               {chars.get()});
+  }
   if (auto chars = QuoteString(cx, linear)) {
     JS_ReportErrorNumberUTF8(cx, GetErrorMessage, nullptr,
                              JSMSG_TEMPORAL_CALENDAR_INVALID_ID, chars.get());
@@ -479,6 +491,10 @@ bool js::temporal::ToTemporalCalendar(JSContext* cx,
 
   // Step 2.
   if (!temporalCalendarLike.isString()) {
+    if (UsesChromiumErrors(cx)) {
+      return ReportChromiumTemporalError(cx, JSEXN_TYPEERR,
+          "Calendar must be string or calendared Temporal object.");
+    }
     ReportValueError(cx, JSMSG_UNEXPECTED_TYPE, JSDVG_IGNORE_STACK,
                      temporalCalendarLike, nullptr, "not a string");
     return false;
@@ -492,7 +508,11 @@ bool js::temporal::ToTemporalCalendar(JSContext* cx,
   }
 
   // Step 4.
-  return CanonicalizeCalendar(cx, id, result);
+  if (!CanonicalizeCalendar(cx, id, result)) {
+    return UsesChromiumErrors(cx) &&
+           ReplaceChromiumTemporalError(cx, "Invalid calendar string");
+  }
+  return true;
 }
 
 /**
@@ -623,8 +643,25 @@ static UniqueICU4XCalendar CreateICU4XCalendar(CalendarId id) {
 // handle large input years early.
 static constexpr uint32_t MaximumYear = 300'000;
 
+// Years that Chrome's version of ICU4X can compute with.
+static constexpr int32_t ChromiumMaximumYear = 1'040'000;
+
 static void ReportCalendarFieldOverflow(JSContext* cx, const char* name,
                                         double num) {
+  if (UsesChromiumErrors(cx)) {
+    // Fields are checked before, so this is an addition's result.
+    ReportChromiumTemporalError(cx, JSEXN_RANGEERR,
+                                name[0] == 'd'
+                                    ? "Day out of range"
+                                : name[0] == 'm'
+                                    ? "Month out of range"
+                                : std::abs(num) > ChromiumMaximumYear
+                                    ? "Overflow during addition."
+                                    : "Date is not within ISO date time "
+                                      "limits.");
+    return;
+  }
+
   ToCStringBuf numCbuf;
   const char* numStr = NumberToCString(&numCbuf, num);
 
@@ -917,6 +954,10 @@ static bool ConstrainMonthCode(JSContext* cx, CalendarId calendar,
     auto monthCodeView = std::string_view{monthCode};
     monthCodeView.copy(code, monthCodeView.length());
 
+    if (UsesChromiumErrors(cx)) {
+      return ReportChromiumTemporalError(cx, JSEXN_RANGEERR,
+                                         "Month code not in year.");
+    }
     JS_ReportErrorNumberUTF8(cx, GetErrorMessage, nullptr,
                              JSMSG_TEMPORAL_CALENDAR_INVALID_MONTHCODE, code);
     return false;
@@ -1579,6 +1620,10 @@ static bool CalendarFieldMonth(JSContext* cx, CalendarId calendar,
 
     // Ensure the month code is valid for this calendar.
     if (!IsValidMonthCodeForCalendar(calendar, fromMonthCode)) {
+      if (UsesChromiumErrors(cx)) {
+        return ReportChromiumTemporalError(cx, JSEXN_RANGEERR,
+                                           "Month code not in calendar.");
+      }
       JS_ReportErrorNumberUTF8(cx, GetErrorMessage, nullptr,
                                JSMSG_TEMPORAL_CALENDAR_INVALID_MONTHCODE,
                                MonthCodeString{monthCode}.toCString());
@@ -2150,14 +2195,19 @@ static bool NonISOMonthDayToISOReferenceDate(JSContext* cx, CalendarId calendar,
 
     // This operation throws a RangeError if the ISO 8601 year corresponding to
     // `fields.[[Year]]` is outside the valid limits.
+    //
+    // In V8 it is enough that some date of the year is within them, which was
+    // checked with the other fields.
+    const bool usesChromiumErrors = UsesChromiumErrors(cx);
     auto isoDate = ToISODate(date.get());
-    if (!ISODateWithinLimits(isoDate)) {
+    if (!usesChromiumErrors && !ISODateWithinLimits(isoDate)) {
       JS_ReportErrorNumberASCII(cx, GetErrorMessage, nullptr,
                                 JSMSG_TEMPORAL_PLAIN_DATE_INVALID);
       return false;
     }
 
-    if (!fields.has(CalendarField::MonthCode)) {
+    // A leap month that isn't in the year is another month from here on in V8.
+    if (!fields.has(CalendarField::MonthCode) || usesChromiumErrors) {
       monthCode = CalendarDateMonthCode(calendar, date.get());
     }
     MOZ_ASSERT(monthCode != MonthCode{});
@@ -2278,7 +2328,9 @@ static bool CalendarMonthDayToISOReferenceDate(JSContext* cx,
     int32_t intYear;
     if (!mozilla::NumberEqualsInt32(year, &intYear)) {
       // Calendar cycles repeat every 400 years in the Gregorian calendar.
-      intYear = int32_t(std::fmod(year, 400));
+      //
+      // V8 constrains the year to its type, which isn't a leap year.
+      intYear = UsesChromiumErrors(cx) ? 2023 : int32_t(std::fmod(year, 400));
     }
 
     // Step 1.d.
@@ -2299,6 +2351,348 @@ static bool CalendarMonthDayToISOReferenceDate(JSContext* cx,
 }
 
 enum class FieldType { Date, YearMonth, MonthDay };
+
+// Whether the crate icu_calendar has a date in |year| of |calendar|, which is
+// outside of what Temporal supports.
+static bool HasChromiumDatesInYear(CalendarId calendar, int32_t year) {
+  double isoYear = year;
+  switch (calendar) {
+    case CalendarId::IslamicCivil:
+    case CalendarId::IslamicTabular:
+    case CalendarId::IslamicUmmAlQura:
+      isoYear = year * (354.36667 / 365.2425) + 621.5;
+      break;
+    case CalendarId::Buddhist:
+      isoYear -= 543;
+      break;
+    case CalendarId::Coptic:
+      isoYear += 283;
+      break;
+    case CalendarId::Ethiopian:
+      isoYear += 7;
+      break;
+    case CalendarId::EthiopianAmeteAlem:
+      isoYear -= 5493;
+      break;
+    case CalendarId::Hebrew:
+      isoYear -= 3760;
+      break;
+    case CalendarId::Indian:
+      isoYear += 78;
+      break;
+    case CalendarId::Persian:
+      isoYear += 621;
+      break;
+    case CalendarId::ROC:
+      isoYear += 1911;
+      break;
+    case CalendarId::ISO8601:
+    case CalendarId::Chinese:
+    case CalendarId::Dangi:
+    case CalendarId::Gregorian:
+    case CalendarId::Japanese:
+      break;
+  }
+  return std::abs(isoYear) < 1'000'000;
+}
+
+// The checks V8 does before it converts |fields| to a date, in V8's order. What
+// they don't find is only a date outside of the limits.
+static bool CheckChromiumISOFields(JSContext* cx, Handle<CalendarFields> fields,
+                                   FieldType type, TemporalOverflow overflow) {
+  auto typeError = [&](const char* text) {
+    return ReportChromiumTemporalError(cx, JSEXN_TYPEERR, text);
+  };
+  auto rangeError = [&](const char* text) {
+    return ReportChromiumTemporalError(cx, JSEXN_RANGEERR, text);
+  };
+
+  const bool hasYear = fields.has(CalendarField::Year);
+  if (type != FieldType::MonthDay) {
+    if (hasYear && (fields.year() < -300'000 || fields.year() >= 300'000)) {
+      return rangeError("Date is not within ISO date time limits.");
+    }
+    if (!hasYear) {
+      return typeError("Required year field is empty.");
+    }
+  }
+  if (type != FieldType::YearMonth && !fields.has(CalendarField::Day)) {
+    return typeError("Required day field is empty.");
+  }
+
+  double month;
+  if (fields.has(CalendarField::MonthCode)) {
+    auto monthCode = fields.monthCode();
+    if (monthCode.isLeapMonth() || monthCode.ordinal() < 1 ||
+        monthCode.ordinal() > 12) {
+      return rangeError("MonthCode was not valid for the current calendar.");
+    }
+    month = monthCode.ordinal();
+    if (fields.has(CalendarField::Month) && fields.month() != month) {
+      return rangeError("Month does not match monthCode.");
+    }
+  } else if (fields.has(CalendarField::Month)) {
+    month = fields.month();
+  } else {
+    return typeError("Required month/monthCode field is empty.");
+  }
+
+  if (overflow == TemporalOverflow::Reject) {
+    if (month < 1 || month > 12) {
+      return rangeError("Month out of range.");
+    }
+    if (type != FieldType::YearMonth) {
+      const int32_t year = hasYear ? int32_t(fields.year()) : 1972;
+      if (fields.day() < 1 ||
+          fields.day() > ::ISODaysInMonth(year, int32_t(month))) {
+        return rangeError("day value is not in a valid range.");
+      }
+    }
+  }
+  return true;
+}
+
+static bool CheckChromiumNonISOFields(JSContext* cx, CalendarId calendar,
+                                      Handle<CalendarFields> fields,
+                                      FieldType type,
+                                      TemporalOverflow overflow) {
+  auto typeError = [&](const char* text) {
+    return ReportChromiumTemporalError(cx, JSEXN_TYPEERR, text);
+  };
+  auto rangeError = [&](const char* text) {
+    return ReportChromiumTemporalError(cx, JSEXN_RANGEERR, text);
+  };
+  static constexpr char Insufficient[] = "Insufficient fields.";
+
+  const bool hasYear = fields.has(CalendarField::Year);
+  const bool hasEra = fields.has(CalendarField::Era);
+  const bool hasEraYear = fields.has(CalendarField::EraYear);
+  const bool hasDay = fields.has(CalendarField::Day);
+  const bool hasMonth = fields.has(CalendarField::Month);
+  const bool hasMonthCode = fields.has(CalendarField::MonthCode);
+
+  if (type == FieldType::YearMonth && !hasYear && !hasEraYear) {
+    return typeError("Must specify year for YearMonth");
+  }
+  // First converted to a date of the year.
+  const bool isMonthDayOfYear =
+      type == FieldType::MonthDay && (hasYear || (hasEra && hasEraYear));
+  if (type == FieldType::MonthDay && !isMonthDayOfYear && !hasDay) {
+    return typeError("Must specify day for MonthDay");
+  }
+
+  auto hasDayAndMonth = [&]() {
+    return (hasDay || type == FieldType::YearMonth) &&
+           (hasMonth || hasMonthCode);
+  };
+  if (!isMonthDayOfYear && !hasDayAndMonth()) {
+    return typeError(Insufficient);
+  }
+
+  // The year.
+  mozilla::Maybe<int32_t> year;
+  auto cal = CreateICU4XCalendar(calendar);
+  if (hasEra != hasEraYear) {
+    return typeError(Insufficient);
+  }
+  if (hasEra) {
+    const double eraYear = fields.eraYear();
+    if (std::abs(eraYear) > ChromiumMaximumYear) {
+      return rangeError("Date error.");
+    }
+    auto* linearEra = fields.era()->ensureLinear(cx);
+    if (!linearEra) {
+      return false;
+    }
+    auto era = CanonicalizeEraInCalendar(calendar, linearEra);
+    if (!era) {
+      return rangeError("Unknown era.");
+    }
+    if (std::abs(eraYear) <= MaximumYear) {
+      auto newYear =
+          CreateDateFromCodes(calendar, cal.get(),
+                              EraYear{*era, int32_t(eraYear)}, MonthCode{1}, 1);
+      if (newYear.isErr()) {
+        return rangeError("Date error.");
+      }
+      year = mozilla::Some(CalendarDateYear(calendar, newYear.inspect().get()));
+    } else {
+      year = mozilla::Some(int32_t(eraYear));
+    }
+    if (hasYear && fields.year() != *year) {
+      return rangeError("Inconsistent year.");
+    }
+  } else if (hasYear) {
+    if (std::abs(fields.year()) > ChromiumMaximumYear) {
+      return rangeError("Date error.");
+    }
+    year = mozilla::Some(int32_t(fields.year()));
+  } else if (type != FieldType::MonthDay || hasMonth) {
+    return typeError(Insufficient);
+  }
+
+  if (year && mozilla::Abs(*year) > MaximumYear) {
+    // Too large for the engine, and certainly outside of the limits.
+    if (!HasChromiumDatesInYear(calendar, *year)) {
+      return rangeError("Date error.");
+    }
+    return rangeError(type == FieldType::YearMonth
+                          ? "Exceeded valid range."
+                          : "Date is not within ISO date time limits.");
+  }
+  if (isMonthDayOfYear) {
+    // One date of the year has to be within the limits.
+    auto newYear =
+        CreateDateFromCodes(calendar, cal.get(), *year, MonthCode{1}, 1);
+    if (newYear.isErr()) {
+      return rangeError("Date error.");
+    }
+    auto endOfYear = CreateDateFrom(cx, calendar, cal.get(), *year,
+                                    CalendarMonthsPerYear(calendar),
+                                    CalendarDaysInMonth(calendar).second,
+                                    TemporalOverflow::Constrain);
+    if (!endOfYear) {
+      return false;
+    }
+    if (!ISODateWithinLimits(ToISODate(newYear.inspect().get())) &&
+        !ISODateWithinLimits(ToISODate(endOfYear.get()))) {
+      return rangeError("Date is not within ISO date time limits.");
+    }
+    if (!hasDayAndMonth()) {
+      return typeError(Insufficient);
+    }
+  }
+
+  // The month.
+  MonthCode monthCode;
+  if (hasMonthCode) {
+    auto code = fields.monthCode();
+    if (code.ordinal() >= 1 && code.ordinal() <= 13 &&
+        (!code.isLeapMonth() || code.ordinal() <= 12)) {
+      monthCode = MonthCode{code.ordinal(), code.isLeapMonth()};
+    }
+    if (!IsValidMonthCodeForCalendar(calendar, monthCode)) {
+      return rangeError("Month code not in calendar.");
+    }
+  }
+  if (!year) {
+    // The year will be one that has this month and day, if there is any.
+    if (overflow == TemporalOverflow::Reject && monthCode.isLeapMonth() &&
+        (calendar == CalendarId::Chinese || calendar == CalendarId::Dangi) &&
+        EastAsianCalendarReferenceISOYear(
+            calendar, monthCode,
+            int32_t(std::clamp(fields.day(), 1.0, 30.0))) == 0) {
+      return rangeError("Month code not in year.");
+    }
+    if (overflow == TemporalOverflow::Reject &&
+        (fields.day() < 1 ||
+         fields.day() > CalendarDaysInMonth(calendar, monthCode).second)) {
+      return rangeError("Day out of range");
+    }
+    return true;
+  }
+
+  UniqueICU4XDate month;
+  if (hasMonthCode) {
+    auto result = CreateDateFromCodes(calendar, cal.get(), *year, monthCode, 1);
+    if (result.isErr()) {
+      MonthCode constrained;
+      if (!ConstrainMonthCode(cx, calendar, monthCode, overflow,
+                              &constrained)) {
+        return false;
+      }
+      result = CreateDateFromCodes(calendar, cal.get(), *year, constrained, 1);
+      if (result.isErr()) {
+        return rangeError("Date error.");
+      }
+    }
+    month = result.unwrap();
+    if (hasMonth && fields.month() != OrdinalMonth(month.get())) {
+      return rangeError("Inconsistent month/monthCode.");
+    }
+  } else {
+    auto newYear =
+        CreateDateFromCodes(calendar, cal.get(), *year, MonthCode{1}, 1);
+    if (newYear.isErr()) {
+      return rangeError("Date error.");
+    }
+    const int32_t monthsInYear = MonthsInYear(newYear.inspect().get());
+    if (overflow == TemporalOverflow::Reject &&
+        (fields.month() < 1 || fields.month() > monthsInYear)) {
+      return rangeError("Month out of range");
+    }
+    const auto ordinal =
+        int32_t(std::clamp(fields.month(), 1.0, double(monthsInYear)));
+    month = CreateDateFrom(cx, calendar, cal.get(), *year, ordinal, 1,
+                           TemporalOverflow::Constrain);
+    if (!month) {
+      return false;
+    }
+  }
+
+  // The day.
+  if (type != FieldType::YearMonth && overflow == TemporalOverflow::Reject &&
+      (fields.day() < 1 || fields.day() > DaysInMonth(month.get()))) {
+    return rangeError("Day out of range");
+  }
+  return true;
+}
+
+static bool CheckChromiumFields(JSContext* cx, CalendarId calendar,
+                                Handle<CalendarFields> fields, FieldType type,
+                                TemporalOverflow overflow) {
+  if (overflow == TemporalOverflow::Reject &&
+      !CheckChromiumTemporalFieldRanges(cx, fields)) {
+    return false;
+  }
+
+  auto typeError = [&](const char* text) {
+    return ReportChromiumTemporalError(cx, JSEXN_TYPEERR, text);
+  };
+  const bool hasYear = fields.has(CalendarField::Year) ||
+                       (fields.has(CalendarField::Era) &&
+                        fields.has(CalendarField::EraYear));
+  if (type == FieldType::Date) {
+    switch (RunningChromiumTemporalClass(cx)) {
+      case ChromiumTemporalClass::PlainYearMonth:
+        if (!fields.has(CalendarField::Day)) {
+          return typeError("CalendarFields must contain a day field");
+        }
+        break;
+      case ChromiumTemporalClass::PlainMonthDay:
+        if (!hasYear) {
+          return typeError(
+              "PartialDate must contain a year or era/era_year fields");
+        }
+        break;
+      case ChromiumTemporalClass::PlainDateTime:
+        if (!fields.hasExplicit() && !hasYear &&
+            !fields.has(CalendarField::Month) &&
+            !fields.has(CalendarField::MonthCode) &&
+            !fields.has(CalendarField::Day)) {
+          return typeError("PartialDateTime cannot be empty.");
+        }
+        break;
+      case ChromiumTemporalClass::PlainDate:
+        if (IsRunningChromiumTemporalFunction(cx, "PlainDate.prototype.with")) {
+          break;
+        }
+        [[fallthrough]];
+      case ChromiumTemporalClass::Duration:
+        if (!hasYear || !fields.has(CalendarField::Day) ||
+            (!fields.has(CalendarField::Month) &&
+             !fields.has(CalendarField::MonthCode))) {
+          return typeError("Invalid PlainDate fields provided.");
+        }
+        break;
+      default:
+        break;
+    }
+  }
+  return calendar == CalendarId::ISO8601
+             ? CheckChromiumISOFields(cx, fields, type, overflow)
+             : CheckChromiumNonISOFields(cx, calendar, fields, type, overflow);
+}
 
 /**
  * NonISOResolveFields ( calendar, fields, type )
@@ -3059,6 +3453,11 @@ bool js::temporal::CalendarDateFromFields(JSContext* cx,
   auto calendarId = calendar.identifier();
 
   // Step 1.
+  if (UsesChromiumErrors(cx) &&
+      !CheckChromiumFields(cx, calendarId, fields, FieldType::Date,
+                           overflow)) {
+    return false;
+  }
   if (!CalendarResolveFields(cx, calendarId, fields, FieldType::Date)) {
     return false;
   }
@@ -3083,6 +3482,11 @@ bool js::temporal::CalendarYearMonthFromFields(
   auto calendarId = calendar.identifier();
 
   // Step 2.
+  if (UsesChromiumErrors(cx) &&
+      !CheckChromiumFields(cx, calendarId, fields, FieldType::YearMonth,
+                           overflow)) {
+    return false;
+  }
   if (!CalendarResolveFields(cx, calendarId, fields, FieldType::YearMonth)) {
     return false;
   }
@@ -3111,6 +3515,11 @@ bool js::temporal::CalendarMonthDayFromFields(
   auto calendarId = calendar.identifier();
 
   // Step 1.
+  if (UsesChromiumErrors(cx) &&
+      !CheckChromiumFields(cx, calendarId, fields, FieldType::MonthDay,
+                           overflow)) {
+    return false;
+  }
   if (!CalendarResolveFields(cx, calendarId, fields, FieldType::MonthDay)) {
     return false;
   }
@@ -3227,11 +3636,13 @@ static BalancedYearMonth BalanceYearMonth(int64_t year, int64_t month,
 /**
  * CalendarDateAdd ( calendar, isoDate, duration, overflow )
  */
-static bool AddISODate(JSContext* cx, const ISODate& isoDate,
-                       const DateDuration& duration, TemporalOverflow overflow,
-                       ISODate* result) {
+static bool AddISODate(JSContext* cx, CalendarId calendarId,
+                       const ISODate& isoDate, const DateDuration& duration,
+                       TemporalOverflow overflow, ISODate* result) {
   MOZ_ASSERT(ISODateWithinLimits(isoDate));
   MOZ_ASSERT(IsValidDuration(duration));
+
+  const bool usesChromiumErrors = UsesChromiumErrors(cx);
 
   // Step 1.a.
   auto yearMonth = BalanceISOYearMonth(isoDate.year + duration.years,
@@ -3246,6 +3657,13 @@ static bool AddISODate(JSContext* cx, const ISODate& isoDate,
   }
 
   // Step 1.b.
+  if (usesChromiumErrors && overflow == TemporalOverflow::Reject &&
+      isoDate.day > ::ISODaysInMonth(balancedYear.value(), yearMonth.month)) {
+    return ReportChromiumTemporalError(cx, JSEXN_RANGEERR,
+                                       calendarId == CalendarId::ISO8601
+                                           ? "not a valid ISO date."
+                                           : "Day out of range");
+  }
   ISODate regulated;
   if (!RegulateISODate(cx, {balancedYear.value(), yearMonth.month, isoDate.day},
                        overflow, &regulated)) {
@@ -3261,6 +3679,11 @@ static bool AddISODate(JSContext* cx, const ISODate& isoDate,
   int64_t days = duration.days + duration.weeks * 7;
 
   // Step 1.d.
+  if (usesChromiumErrors && calendarId == CalendarId::ISO8601 &&
+      std::abs(MakeDay(regulated) + days) > 100'000'001) {
+    return ReportChromiumTemporalError(cx, JSEXN_RANGEERR,
+                                       "epoch days exceed maximum range.");
+  }
   ISODate balanced;
   if (!BalanceISODate(cx, regulated, days, &balanced)) {
     return false;
@@ -3529,12 +3952,83 @@ static bool AddNonISODate(JSContext* cx, CalendarId calendarId,
   return true;
 }
 
+// The checks V8 does before it adds |duration| to a date that is not in the ISO
+// 8601 calendar.
+static bool CheckChromiumDuration(JSContext* cx, CalendarId calendarId,
+                                  const ISODate& isoDate,
+                                  const DateDuration& duration) {
+  auto rangeError = [&](const char* text) {
+    return ReportChromiumTemporalError(cx, JSEXN_RANGEERR, text);
+  };
+  auto exceeds = [&](int64_t years, int64_t months, int64_t weeks,
+                     int64_t days) {
+    return std::abs(duration.years) > years ||
+           std::abs(duration.months) > months ||
+           std::abs(duration.weeks) > weeks || std::abs(duration.days) > days;
+  };
+  if (exceeds(UINT32_MAX, UINT32_MAX, UINT32_MAX, UINT32_MAX)) {
+    return rangeError("Duration was not valid.");
+  }
+
+  // Twice the ISO years of the limits, with the most months and days a year can
+  // have.
+  constexpr int64_t maxYears = 2 * (275'760 + 271'821);
+  constexpr int64_t maxDays = maxYears * 390;
+  if (exceeds(maxYears, maxYears * 13, maxDays / 7, maxDays)) {
+    return rangeError(
+        "Intermediate ISO datetime was not within a valid range.");
+  }
+  if (std::abs(duration.weeks * 7 + duration.days) >
+      int64_t(2 * ChromiumMaximumYear) * 13 * 31) {
+    return rangeError("Overflow during addition.");
+  }
+
+  // There are no dates more than a million years away. The mean lengths of year
+  // and month are enough to find these.
+  double daysInYear = 365.2425;
+  double daysInMonth = daysInYear / 12;
+  switch (calendarId) {
+    case CalendarId::IslamicCivil:
+    case CalendarId::IslamicTabular:
+    case CalendarId::IslamicUmmAlQura:
+      daysInYear = 354.36667;
+      daysInMonth = daysInYear / 12;
+      break;
+    case CalendarId::Chinese:
+    case CalendarId::Dangi:
+    case CalendarId::Hebrew:
+      daysInMonth = 29.530589;
+      break;
+    case CalendarId::Coptic:
+    case CalendarId::Ethiopian:
+    case CalendarId::EthiopianAmeteAlem:
+      daysInMonth = daysInYear / 13;
+      break;
+    default:
+      break;
+  }
+  const double isoYear =
+      isoDate.year +
+      (duration.years * daysInYear + duration.months * daysInMonth +
+       duration.weeks * 7 + duration.days) /
+          365.2425;
+  if (std::abs(isoYear) >= 1'000'000) {
+    return rangeError("Overflow during addition.");
+  }
+  return true;
+}
+
 /**
  * NonISODateAdd ( calendar, isoDate, duration, overflow )
  */
 static bool NonISODateAdd(JSContext* cx, CalendarId calendarId,
                           const ISODate& isoDate, const DateDuration& duration,
                           TemporalOverflow overflow, ISODate* result) {
+  if (UsesChromiumErrors(cx) &&
+      !CheckChromiumDuration(cx, calendarId, isoDate, duration)) {
+    return false;
+  }
+
   // ICU4X doesn't yet provide a public API for CalendarDateAdd.
   //
   // https://github.com/unicode-org/icu4x/issues/3964
@@ -3543,7 +4037,7 @@ static bool NonISODateAdd(JSContext* cx, CalendarId calendarId,
   // calendar version. This works because all supported calendars use a 7-days
   // week.
   if (duration.years == 0 && duration.months == 0) {
-    return AddISODate(cx, isoDate, duration, overflow, result);
+    return AddISODate(cx, calendarId, isoDate, duration, overflow, result);
   }
 
   switch (calendarId) {
@@ -3555,7 +4049,7 @@ static bool NonISODateAdd(JSContext* cx, CalendarId calendarId,
       // Use the ISO 8601 calendar if the calendar system starts its year at the
       // same time as the ISO 8601 calendar and all months exactly match the
       // ISO 8601 calendar months.
-      return AddISODate(cx, isoDate, duration, overflow, result);
+      return AddISODate(cx, calendarId, isoDate, duration, overflow, result);
 
     case CalendarId::Chinese:
     case CalendarId::Coptic:
@@ -3588,7 +4082,7 @@ bool js::temporal::CalendarDateAdd(JSContext* cx,
 
   // Steps 1-2.
   if (calendarId == CalendarId::ISO8601) {
-    if (!AddISODate(cx, isoDate, duration, overflow, result)) {
+    if (!AddISODate(cx, calendarId, isoDate, duration, overflow, result)) {
       return false;
     }
   } else {

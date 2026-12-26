@@ -46,6 +46,7 @@
 
 #include "vm/JSObject-inl.h"
 #include "vm/NativeObject-inl.h"
+#include "vm/ChromiumErrors.h"
 
 using namespace js;
 using namespace js::intl;
@@ -391,6 +392,13 @@ static inline bool IsFractionalSecondUnitName(TemporalUnit unit) {
   return TemporalUnit::Millisecond <= unit && unit <= TemporalUnit::Nanosecond;
 }
 
+// The options of a unit contradict each other. V8 names all options.
+static bool ReportInvalidUnitOptions(JSContext* cx, Handle<JSObject*> options) {
+  Rooted<JS::Value> value(cx, JS::ObjectValue(*options));
+  return ReportChromiumValueError(cx, JSEXN_RANGEERR, "Invalid object : %",
+                                  value);
+}
+
 /**
  * GetDurationUnitOptions ( unit, options, baseStyle, stylesList, digitalBase,
  * prevStyle, twoDigitHours )
@@ -514,6 +522,9 @@ static bool GetDurationUnitOptions(
     MOZ_ASSERT(styleOption.isSome() || displayOption.isSome(),
                "no error is thrown when both 'style' and 'display' are absent");
 
+    if (UsesChromiumErrors(cx)) {
+      return ReportInvalidUnitOptions(cx, options);
+    }
     JSErrNum errorNumber =
         styleOption.isSome() && displayOption.isSome()
             ? JSMSG_INTL_DURATION_INVALID_DISPLAY_OPTION
@@ -529,6 +540,9 @@ static bool GetDurationUnitOptions(
   if ((prevStyle == DurationStyle::Numeric ||
        prevStyle == DurationStyle::TwoDigit) &&
       !(style == DurationStyle::Numeric || style == DurationStyle::TwoDigit)) {
+    if (UsesChromiumErrors(cx)) {
+      return ReportInvalidUnitOptions(cx, options);
+    }
     JS_ReportErrorNumberASCII(cx, GetErrorMessage, nullptr,
                               JSMSG_INTL_DURATION_INVALID_NON_NUMERIC_OPTION,
                               PluralUnitName(unit).data(),
@@ -569,6 +583,9 @@ static bool InitializeDurationFormat(
 
   if (args.hasDefined(1)) {
     // ResolveOptions, steps 2-3.
+    if (!args[1].isObject() && UsesChromiumErrors(cx)) {
+      return ReportChromiumError(cx, JSEXN_TYPEERR, "invalid_argument");
+    }
     Rooted<JSObject*> options(cx, JS::ToObject(cx, args[1]));
     if (!options) {
       return false;
@@ -2205,6 +2222,7 @@ static bool durationFormat_resolvedOptions(JSContext* cx, unsigned argc,
  */
 static bool durationFormat_supportedLocalesOf(JSContext* cx, unsigned argc,
                                               Value* vp) {
+  AutoIntlServiceName serviceName(cx, "Intl.DurationFormat.supportedLocalesOf");
   CallArgs args = CallArgsFromVp(argc, vp);
 
   // Steps 1-3.

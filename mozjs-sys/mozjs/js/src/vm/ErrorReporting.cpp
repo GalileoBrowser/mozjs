@@ -23,11 +23,14 @@
 #include "js/friend/ErrorMessages.h"  // js::GetErrorMessage, JSMSG_*
 #include "js/Printf.h"                // JS_vsmprintf
 #include "js/Utility.h"               // js_pod_malloc, JS::UniqueChars
+#include "js/Vector.h"
 #include "js/Warnings.h"              // JS::WarningReporter
 #include "vm/ErrorObject.h"
 #include "vm/FrameIter.h"
 #include "vm/GlobalObject.h"
 #include "vm/JSContext.h"
+#include "frontend/ChromiumSyntaxError.h"
+#include "util/Unicode.h"
 
 using namespace js;
 
@@ -95,1030 +98,33 @@ static const JSErrorFormatString* ChromiumProfileErrorMessage(void* userRef,
                                                               unsigned number);
 
 // ---------------------------------------------------------------------------
-// Chromium-compatible realm policy for parser diagnostics.
-//
-// V8 names the token it could not accept ("Unexpected identifier 'b'",
-// "Unexpected end of input") where this parser names the construct it was
-// expecting ("missing ) in parenthetical"). For the diagnostics listed in
-// IsUnexpectedTokenDiagnostic the message is rebuilt from the source text at
-// the error position, which is the token the parser stopped at.
+// Syntax errors as V8 reports them. What its parser says about a program can't
+// be told from this engine's error: it goes on after an error, and it finds
+// some errors in another order. So the program is parsed again.
 
-// Diagnostics that become "Unexpected ..." with the token at the error
-// position.
-static bool IsUnexpectedTokenDiagnostic(unsigned errorNumber) {
-  switch (errorNumber) {
-    case JSMSG_UNEXPECTED_TOKEN:
-    case JSMSG_UNEXPECTED_TOKEN_NO_EXPECT:
-    case JSMSG_PAREN_IN_PAREN:
-    case JSMSG_BAD_PROP_ID:
-    case JSMSG_NAME_AFTER_DOT:
-    case JSMSG_CURLY_AFTER_BODY:
-    case JSMSG_CURLY_AFTER_CATCH:
-    case JSMSG_CURLY_AFTER_FINALLY:
-    case JSMSG_CURLY_AFTER_LIST:
-    case JSMSG_CURLY_AFTER_TRY:
-    case JSMSG_CURLY_BEFORE_BODY:
-    case JSMSG_CURLY_BEFORE_CATCH:
-    case JSMSG_CURLY_BEFORE_CLASS:
-    case JSMSG_CURLY_BEFORE_FINALLY:
-    case JSMSG_CURLY_BEFORE_SWITCH:
-    case JSMSG_CURLY_BEFORE_TRY:
-    case JSMSG_CURLY_IN_COMPOUND:
-    case JSMSG_COLON_IN_COND:
-    case JSMSG_COLON_AFTER_ID:
-    case JSMSG_UNNAMED_CLASS_STMT:
-    case JSMSG_UNNAMED_FUNCTION_STMT:
-    case JSMSG_CATCH_WITHOUT_TRY:
-    case JSMSG_CATCH_IDENTIFIER:
-    case JSMSG_EXPORT_DECL_AT_TOP_LEVEL:
-    case JSMSG_PAREN_AFTER_FOR:
-    case JSMSG_PAREN_AFTER_FOR_CTRL:
-    case JSMSG_PAREN_AFTER_FORMAL:
-    case JSMSG_PAREN_AFTER_COND:
-    case JSMSG_PAREN_BEFORE_CATCH:
-    case JSMSG_PAREN_BEFORE_COND:
-    case JSMSG_PAREN_BEFORE_WITH:
-    case JSMSG_PAREN_BEFORE_FORMAL:
-    case JSMSG_BRACKET_AFTER_LIST:
-    case JSMSG_BRACKET_IN_INDEX:
-    case JSMSG_COMP_PROP_UNTERM_EXPR:
-    case JSMSG_MISSING_FORMAL:
-    case JSMSG_NO_REST_NAME:
-    case JSMSG_NO_VARIABLE_NAME:
-    case JSMSG_SEMI_AFTER_FOR_INIT:
-    case JSMSG_BAD_CLASS_MEMBER_DEF:
-    case JSMSG_BAD_COALESCE_MIXING:
-    case JSMSG_BAD_SWITCH:
-    case JSMSG_WHILE_AFTER_DO:
-    case JSMSG_FOR_AWAIT_NOT_OF:
-    case JSMSG_MISSING_EXPR_AFTER_THROW:
-    case JSMSG_DUPLICATE_LABEL:
-    case JSMSG_EOF_BEFORE_END_OF_LITERAL:
-    case JSMSG_GARBAGE_AFTER_INPUT:
-    case JSMSG_UNTERMINATED_STATIC_CLASS_BLOCK:
-    case JSMSG_YIELD_OUTSIDE_GENERATOR:
-      return true;
-    default:
-      return false;
-  }
+static thread_local AutoCompilingDynamicCode::Kind sDynamicCodeKind =
+    AutoCompilingDynamicCode::Kind::None;
+static thread_local uint32_t sDynamicCodeParametersEnd = 0;
+
+js::AutoCompilingDynamicCode::AutoCompilingDynamicCode(Kind kind,
+                                                       uint32_t parametersEnd)
+    : previousKind_(sDynamicCodeKind),
+      previousParametersEnd_(sDynamicCodeParametersEnd) {
+  sDynamicCodeKind = kind;
+  sDynamicCodeParametersEnd = parametersEnd;
 }
 
-// Diagnostics whose V8 counterpart depends on the source around the error, on
-// the engine's own operands or on strictness.
-static bool IsContextualDiagnostic(unsigned errorNumber) {
-  switch (errorNumber) {
-    case JSMSG_ACCESSOR_WRONG_ARGS:
-    case JSMSG_BAD_CONSTRUCTOR_DEF:
-    case JSMSG_BAD_CONTINUE:
-    case JSMSG_BAD_DESTRUCT_TARGET:
-    case JSMSG_BAD_INCOP_OPERAND:
-    case JSMSG_BAD_STARTING_FOROF_LHS:
-    case JSMSG_DEPRECATED_EIGHT_OR_NINE_ESCAPE:
-    case JSMSG_DEPRECATED_OCTAL_ESCAPE:
-    case JSMSG_DEPRECATED_OCTAL_LITERAL:
-    case JSMSG_FORBIDDEN_AS_STATEMENT:
-    case JSMSG_BAD_ESCAPE:
-    case JSMSG_ILLEGAL_PRIVATE_NAME:
-    case JSMSG_INVALID_ID:
-    case JSMSG_LABEL_NOT_FOUND:
-    case JSMSG_OF_AFTER_FOR_LOOP_DECL:
-    case JSMSG_PAREN_AFTER_ARGS:
-    case JSMSG_RESERVED_ID:
-    case JSMSG_SEPARATOR_IN_ZERO_PREFIXED_NUMBER:
-      return true;
-    default:
-      return IsUnexpectedTokenDiagnostic(errorNumber);
-  }
+js::AutoCompilingDynamicCode::~AutoCompilingDynamicCode() {
+  sDynamicCodeKind = previousKind_;
+  sDynamicCodeParametersEnd = previousParametersEnd_;
 }
 
-bool js::SyntaxErrorDependsOnStrictMode(unsigned errorNumber) {
-  return errorNumber == JSMSG_RESERVED_ID ||
-         errorNumber == JSMSG_FORBIDDEN_AS_STATEMENT;
+AutoCompilingDynamicCode::Kind js::AutoCompilingDynamicCode::currentKind() {
+  return sDynamicCodeKind;
 }
 
-static thread_local bool sCompilingDynamicFunction = false;
-
-js::AutoCompilingDynamicFunction::AutoCompilingDynamicFunction()
-    : previous_(sCompilingDynamicFunction) {
-  sCompilingDynamicFunction = true;
-}
-
-js::AutoCompilingDynamicFunction::~AutoCompilingDynamicFunction() {
-  sCompilingDynamicFunction = previous_;
-}
-
-static bool IsSourceIdentifierPart(char16_t ch) {
-  return mozilla::IsAsciiAlphanumeric(ch) || ch == '$' || ch == '_' ||
-         (ch >= 0x80 && ch != 0x2028 && ch != 0x2029 && ch != 0xA0 &&
-          ch != 0xFEFF);
-}
-
-static bool IsSourceWhitespace(char16_t ch) {
-  return ch == ' ' || ch == '\t' || ch == '\n' || ch == '\r' || ch == 0x0B ||
-         ch == 0x0C || ch == 0xA0 || ch == 0x2028 || ch == 0x2029 ||
-         ch == 0xFEFF;
-}
-
-// The part of the source line around a syntax error that the reporter keeps.
-// Brackets inside strings, comments and regular expressions are not told apart
-// from others: what is derived from them only selects between two wordings.
-class MOZ_STACK_CLASS SyntaxErrorSource {
-  const char16_t* text_;
-  size_t length_;
-
- public:
-  static constexpr size_t NotFound = SIZE_MAX;
-
-  SyntaxErrorSource(const char16_t* text, size_t length)
-      : text_(text), length_(text ? length : 0) {}
-
-  char16_t at(size_t index) const { return index < length_ ? text_[index] : 0; }
-
-  bool startsWith(size_t index, const char* literal) const {
-    for (; *literal; literal++, index++) {
-      if (at(index) != char16_t(*literal)) {
-        return false;
-      }
-    }
-    return true;
-  }
-
-  bool endsWith(size_t end, const char* literal) const {
-    size_t n = strlen(literal);
-    return end >= n && startsWith(end - n, literal);
-  }
-
-  bool contains(const char* literal, size_t from, size_t end) const {
-    size_t n = strlen(literal);
-    for (size_t i = from; i + n <= end; i++) {
-      if (startsWith(i, literal)) {
-        return true;
-      }
-    }
-    return false;
-  }
-  bool contains(const char* literal) const {
-    return contains(literal, 0, length_);
-  }
-
-  // One past the last unit before |end| that is not white space.
-  size_t trimmedEnd(size_t end) const {
-    while (end > 0 && IsSourceWhitespace(at(end - 1))) {
-      end--;
-    }
-    return end;
-  }
-
-  size_t skipWhitespace(size_t index) const {
-    while (index < length_ && IsSourceWhitespace(text_[index])) {
-      index++;
-    }
-    return index;
-  }
-
-  size_t wordStart(size_t end) const {
-    while (end > 0 && IsSourceIdentifierPart(at(end - 1))) {
-      end--;
-    }
-    return end;
-  }
-
-  size_t wordEnd(size_t index) const {
-    while (index < length_ && IsSourceIdentifierPart(text_[index])) {
-      index++;
-    }
-    return index;
-  }
-
-  // Whether the word that ends at |end| is |word|.
-  bool isWord(size_t end, const char* word) const {
-    return wordStart(end) + strlen(word) == end && endsWith(end, word);
-  }
-
-  // The bracket that is open at |index|.
-  size_t opener(size_t index) const {
-    size_t depth = 0;
-    while (index-- > 0) {
-      switch (at(index)) {
-        case ')':
-        case ']':
-        case '}':
-          depth++;
-          break;
-        case '(':
-        case '[':
-        case '{':
-          if (depth == 0) {
-            return index;
-          }
-          depth--;
-          break;
-        default:
-          break;
-      }
-    }
-    return NotFound;
-  }
-
-  // Whether the parenthesis at |paren| starts an expression or the parameters
-  // of an arrow function, rather than following the name of what it calls or
-  // declares.
-  bool startsExpression(size_t paren) const {
-    size_t end = trimmedEnd(paren);
-    if (end == 0) {
-      return true;
-    }
-    char16_t last = at(end - 1);
-    if (IsSourceIdentifierPart(last)) {
-      static constexpr const char* operators[] = {
-          "async", "await", "case",   "default", "delete", "do",    "else",
-          "in",    "new",   "of",     "return",  "throw",  "typeof", "void",
-          "yield", "instanceof",
-      };
-      for (const char* word : operators) {
-        if (isWord(end, word)) {
-          return true;
-        }
-      }
-      return false;
-    }
-    if (last == '*') {
-      return !isWord(trimmedEnd(end - 1), "function");
-    }
-    return last != ')' && last != ']' && last != '"' && last != '\'';
-  }
-
-  // Whether |index| is inside parentheses that start an expression, possibly
-  // within patterns.
-  bool inArrowParameters(size_t index) const {
-    while ((index = opener(index)) != NotFound) {
-      if (at(index) == '(') {
-        return startsExpression(index);
-      }
-    }
-    return false;
-  }
-
-  // The parenthesis of a `for (` head that is open at |index|, if it is.
-  size_t forHead(size_t index) const {
-    size_t paren = opener(index);
-    if (paren == NotFound || at(paren) != '(') {
-      return NotFound;
-    }
-    size_t end = trimmedEnd(paren);
-    if (isWord(end, "await")) {
-      end = trimmedEnd(end - 5);
-    }
-    return isWord(end, "for") ? paren : NotFound;
-  }
-
-  // Whether |unit| occurs between |from| and |end| outside nested brackets.
-  bool containsAtTopLevel(char16_t unit, size_t from, size_t end) const {
-    size_t depth = 0;
-    for (size_t i = from; i < end; i++) {
-      char16_t c = at(i);
-      if (c == '(' || c == '[' || c == '{') {
-        depth++;
-      } else if (c == ')' || c == ']' || c == '}') {
-        depth -= depth ? 1 : 0;
-      } else if (depth == 0 && c == unit) {
-        return true;
-      }
-    }
-    return false;
-  }
-
-  // Whether the block or body open at |index| belongs to the statement that
-  // |label| labels, with no function in between.
-  bool isInLabelledStatement(size_t index, size_t labelStart,
-                             size_t labelEnd) const {
-    while ((index = opener(index)) != NotFound) {
-      if (at(index) != '{') {
-        continue;
-      }
-      size_t end = trimmedEnd(index);
-      if (endsWith(end, "=>")) {
-        return false;
-      }
-      if (end > 0 && at(end - 1) == ')') {
-        size_t paren = opener(end - 1);
-        if (paren == NotFound) {
-          return false;
-        }
-        size_t name = trimmedEnd(paren);
-        if (isWord(name, "function") ||
-            isWord(trimmedEnd(wordStart(name)), "function")) {
-          return false;
-        }
-        continue;
-      }
-      if (end > 0 && at(end - 1) == ':') {
-        size_t wordEnd = trimmedEnd(end - 1);
-        size_t start = wordStart(wordEnd);
-        if (wordEnd - start == labelEnd - labelStart) {
-          bool same = true;
-          for (size_t i = 0; i < wordEnd - start; i++) {
-            same = same && at(start + i) == at(labelStart + i);
-          }
-          if (same) {
-            return true;
-          }
-        }
-      }
-    }
-    return false;
-  }
-
-  // Whether a malformed `\u` escape starts at |index|.
-  bool isBadUnicodeEscape(size_t index) const {
-    if (!startsWith(index, "\\u")) {
-      return false;
-    }
-    index += 2;
-    if (at(index) == '{') {
-      size_t digits = 0;
-      for (index++; mozilla::IsAsciiHexDigit(at(index)); index++) {
-        digits++;
-      }
-      return digits == 0 || at(index) != '}';
-    }
-    for (size_t i = 0; i < 4; i++) {
-      if (!mozilla::IsAsciiHexDigit(at(index + i))) {
-        return true;
-      }
-    }
-    return false;
-  }
-};
-
-static bool SetDiagnosticArgument(JS::UniqueChars* argument, const char* text) {
-  size_t size = strlen(text) + 1;
-  argument->reset(js_pod_malloc<char>(size));
-  if (!*argument) {
-    return false;
-  }
-  memcpy(argument->get(), text, size);
-  return true;
-}
-
-static bool SetDiagnosticArgument(JS::UniqueChars* argument,
-                                  const char16_t* units, size_t count) {
-  // Operands are short; anything outside ASCII is transcoded as UTF-8.
-  size_t capacity = count * 3 + 1;
-  argument->reset(js_pod_malloc<char>(capacity));
-  if (!*argument) {
-    return false;
-  }
-  size_t written = mozilla::ConvertUtf16toUtf8(
-      mozilla::Span<const char16_t>(units, count),
-      mozilla::Span<char>(argument->get(), capacity - 1));
-  (*argument)[written] = 0;
-  return true;
-}
-
-// Selects V8's diagnostic for an error whose counterpart is not simply the
-// token at |*tokenOffset|. Returns JSMSG_NOT_AN_ERROR to leave the choice to
-// the token, which may be a later one than the engine's, and sets |*settled|
-// when the engine's error keeps its fixed wording.
-static unsigned ChromiumContextualDiagnostic(
-    unsigned errorNumber, const char* firstArgument, bool strictMode,
-    const char16_t* line, size_t length, size_t* tokenOffset,
-    JS::UniqueChars* argument, bool* settled) {
-  SyntaxErrorSource source(line, length);
-  const size_t offset = source.skipWhitespace(*tokenOffset);
-  const char16_t ch = source.at(offset);
-  const size_t before = source.trimmedEnd(offset);
-  const auto word = [&](unsigned number, size_t start, size_t end) -> unsigned {
-    return start < end &&
-                   SetDiagnosticArgument(argument, line + start, end - start)
-               ? number
-               : unsigned(JSMSG_NOT_AN_ERROR);
-  };
-  const auto text = [&](unsigned number, const char* operand) -> unsigned {
-    return SetDiagnosticArgument(argument, operand)
-               ? number
-               : unsigned(JSMSG_NOT_AN_ERROR);
-  };
-
-  switch (errorNumber) {
-    case JSMSG_RESERVED_ID:
-      if (!firstArgument) {
-        break;
-      }
-      if (strcmp(firstArgument, "await") == 0 ||
-          strcmp(firstArgument, "enum") == 0) {
-        return JSMSG_CHROMIUM_UNEXPECTED_RESERVED;
-      }
-      return strictMode
-                 ? unsigned(JSMSG_CHROMIUM_STRICT_RESERVED)
-                 : text(JSMSG_CHROMIUM_UNEXPECTED_IDENTIFIER, firstArgument);
-
-    case JSMSG_INVALID_ID: {
-      for (size_t i = offset; i < length && (IsSourceIdentifierPart(line[i]) ||
-                                             line[i] == '\\' ||
-                                             line[i] == '{' || line[i] == '}');
-           i++) {
-        if (line[i] == '\\') {
-          return JSMSG_CHROMIUM_ESCAPED_KEYWORD;
-        }
-      }
-      return firstArgument
-                 ? text(JSMSG_CHROMIUM_UNEXPECTED_TOKEN, firstArgument)
-                 : unsigned(JSMSG_NOT_AN_ERROR);
-    }
-
-    case JSMSG_FORBIDDEN_AS_STATEMENT:
-      if (!firstArgument) {
-        break;
-      }
-      if (strcmp(firstArgument, "lexical declarations") == 0) {
-        return JSMSG_CHROMIUM_LEXICAL_STATEMENT;
-      }
-      if (strcmp(firstArgument, "classes") == 0) {
-        return text(JSMSG_CHROMIUM_UNEXPECTED_TOKEN, "class");
-      }
-      if (strcmp(firstArgument, "generator declarations") == 0) {
-        return JSMSG_CHROMIUM_GENERATOR_STATEMENT;
-      }
-      if (strcmp(firstArgument, "async function declarations") == 0) {
-        return JSMSG_CHROMIUM_ASYNC_STATEMENT;
-      }
-      return strictMode ? JSMSG_CHROMIUM_STRICT_FUNCTION
-                        : JSMSG_CHROMIUM_SLOPPY_FUNCTION;
-
-    case JSMSG_ACCESSOR_WRONG_ARGS:
-      if (firstArgument && strcmp(firstArgument, "getter") == 0) {
-        return JSMSG_CHROMIUM_GETTER_PARAMETERS;
-      }
-      return source.contains("...") ? JSMSG_CHROMIUM_SETTER_REST
-                                    : JSMSG_CHROMIUM_SETTER_PARAMETERS;
-
-    case JSMSG_BAD_INCOP_OPERAND:
-      return source.endsWith(before, "++") || source.endsWith(before, "--") ||
-                     source.startsWith(offset, "++") ||
-                     source.startsWith(offset, "--")
-                 ? JSMSG_CHROMIUM_PREFIX_TARGET
-                 : JSMSG_CHROMIUM_POSTFIX_TARGET;
-
-    case JSMSG_LABEL_NOT_FOUND:
-    case JSMSG_BAD_CONTINUE: {
-      size_t start = offset;
-      for (const char* keyword : {"break", "continue"}) {
-        size_t end = offset + strlen(keyword);
-        if (source.isWord(end, keyword) && source.wordEnd(offset) == end) {
-          start = source.skipWhitespace(end);
-        }
-      }
-      size_t end = source.wordEnd(start);
-      if (start == end) {
-        break;
-      }
-      return word(source.isInLabelledStatement(offset, start, end)
-                      ? JSMSG_CHROMIUM_CONTINUE_LABEL
-                      : JSMSG_CHROMIUM_UNDEFINED_LABEL,
-                  start, end);
-    }
-
-    case JSMSG_BAD_CONSTRUCTOR_DEF: {
-      // The position is somewhere in the member; find its name.
-      static constexpr char name[] = "constructor";
-      constexpr size_t nameLength = sizeof(name) - 1;
-      size_t start = std::min(offset, length);
-      while (start < length && !source.startsWith(start, name)) {
-        start++;
-      }
-      if (start == length) {
-        start = std::min(offset, length);
-        while (!source.startsWith(start, name)) {
-          if (start == 0) {
-            return JSMSG_NOT_AN_ERROR;
-          }
-          start--;
-        }
-      }
-      size_t after = start + nameLength;
-      if (source.at(after) == '"' || source.at(after) == '\'') {
-        after++;
-        start -= start ? 1 : 0;
-      }
-      const bool isMethod = source.at(source.skipWhitespace(after)) == '(';
-      if (start > 0 && source.at(start - 1) == '#') {
-        return isMethod ? JSMSG_CHROMIUM_CONSTRUCTOR_PRIVATE
-                        : JSMSG_CHROMIUM_CONSTRUCTOR_FIELD;
-      }
-      if (!isMethod) {
-        return JSMSG_CHROMIUM_CONSTRUCTOR_FIELD;
-      }
-      size_t end = source.trimmedEnd(start);
-      if (end > 0 && source.at(end - 1) == '*') {
-        return JSMSG_CHROMIUM_CONSTRUCTOR_GENERATOR;
-      }
-      return source.isWord(end, "async") ? JSMSG_CHROMIUM_CONSTRUCTOR_ASYNC
-                                         : JSMSG_CHROMIUM_CONSTRUCTOR_ACCESSOR;
-    }
-
-    case JSMSG_SEPARATOR_IN_ZERO_PREFIXED_NUMBER:
-    case JSMSG_DEPRECATED_OCTAL_LITERAL: {
-      size_t start = std::min(offset, length);
-      while (start > 0 && IsSourceIdentifierPart(source.at(start - 1))) {
-        start--;
-      }
-      if (errorNumber == JSMSG_SEPARATOR_IN_ZERO_PREFIXED_NUMBER) {
-        return source.startsWith(start, "0_")
-                   ? JSMSG_CHROMIUM_LEADING_ZERO_SEPARATOR
-                   : JSMSG_CHROMIUM_INVALID_TOKEN;
-      }
-      for (size_t i = start; mozilla::IsAsciiDigit(source.at(i)); i++) {
-        if (source.at(i) >= '8') {
-          return JSMSG_CHROMIUM_LEADING_ZERO_DECIMAL;
-        }
-      }
-      break;
-    }
-
-    case JSMSG_DEPRECATED_OCTAL_ESCAPE:
-    case JSMSG_DEPRECATED_EIGHT_OR_NINE_ESCAPE: {
-      // The delimiter of the literal the escape is in.
-      size_t i = std::min(offset, length);
-      while (i > 0 && source.at(i - 1) != '`' && source.at(i - 1) != '"' &&
-             source.at(i - 1) != '\'') {
-        i--;
-      }
-      const bool inTemplate = i > 0 && source.at(i - 1) == '`';
-      if (errorNumber == JSMSG_DEPRECATED_OCTAL_ESCAPE) {
-        return inTemplate ? JSMSG_CHROMIUM_OCTAL_ESCAPE_TEMPLATE
-                          : JSMSG_CHROMIUM_OCTAL_ESCAPE_STRICT;
-      }
-      return inTemplate ? JSMSG_CHROMIUM_EIGHT_NINE_TEMPLATE
-                        : JSMSG_CHROMIUM_EIGHT_NINE_STRICT;
-    }
-
-    case JSMSG_BAD_DESTRUCT_TARGET:
-      if (source.endsWith(before, "...")) {
-        size_t open = source.opener(before - 3);
-        if (open != SyntaxErrorSource::NotFound && source.at(open) == '{') {
-          return JSMSG_CHROMIUM_REST_ASSIGNMENT;
-        }
-      }
-      break;
-
-    case JSMSG_BAD_STARTING_FOROF_LHS:
-      return firstArgument && strncmp(firstArgument, "async", 5) == 0
-                 ? JSMSG_CHROMIUM_FOR_OF_ASYNC
-                 : JSMSG_CHROMIUM_FOR_OF_LET;
-
-    case JSMSG_OF_AFTER_FOR_LOOP_DECL:
-      return text(JSMSG_CHROMIUM_FOR_INITIALIZER,
-                  source.contains("for await") ? "for-await-of" : "for-of");
-
-    case JSMSG_PAREN_AFTER_ARGS: {
-      size_t paren = source.opener(offset);
-      if (paren != SyntaxErrorSource::NotFound &&
-          source.isWord(source.trimmedEnd(paren), "import")) {
-        return JSMSG_NOT_AN_ERROR;
-      }
-      break;
-    }
-
-    case JSMSG_ILLEGAL_PRIVATE_NAME: {
-      // The position is that of the name or of what follows it.
-      size_t start = offset;
-      if (ch != '#') {
-        start = source.wordStart(before);
-        if (start == 0 || source.at(start - 1) != '#') {
-          break;
-        }
-        start--;
-      }
-      const size_t end = source.wordEnd(start + 1);
-      const size_t nameLength = end - start;
-      // A name that a class around it declares is only out of place.
-      bool declared = false;
-      for (size_t i = 0; i + nameLength <= start && !declared; i++) {
-        declared = !IsSourceIdentifierPart(source.at(i + nameLength));
-        for (size_t j = 0; declared && j < nameLength; j++) {
-          declared = source.at(i + j) == source.at(start + j);
-        }
-      }
-      return word(declared ? JSMSG_CHROMIUM_UNEXPECTED_IDENTIFIER
-                           : JSMSG_CHROMIUM_PRIVATE_FIELD,
-                  start, end);
-    }
-
-    case JSMSG_BAD_ESCAPE:
-      if (source.isBadUnicodeEscape(offset)) {
-        return JSMSG_CHROMIUM_INVALID_UNICODE_ESCAPE;
-      }
-      break;
-
-    case JSMSG_UNTERMINATED_STATIC_CLASS_BLOCK:
-      return JSMSG_CHROMIUM_UNEXPECTED_EOS;
-
-    case JSMSG_FOR_AWAIT_NOT_OF: {
-      // Reported for the whole loop; V8 stops where `of` should be.
-      size_t i = offset;
-      while (i < length && source.at(i) != '(') {
-        i++;
-      }
-      i = source.skipWhitespace(i + 1);
-      for (const char* keyword : {"let", "const", "var"}) {
-        if (source.isWord(source.wordEnd(i), keyword)) {
-          i = source.skipWhitespace(source.wordEnd(i));
-          break;
-        }
-      }
-      *tokenOffset = source.skipWhitespace(source.wordEnd(i));
-      return JSMSG_NOT_AN_ERROR;
-    }
-
-    case JSMSG_EOF_BEFORE_END_OF_LITERAL:
-      // The argument is the pair of delimiters of the unterminated literal.
-      if (!firstArgument || firstArgument[0] != '`') {
-        return JSMSG_CHROMIUM_INVALID_TOKEN;
-      }
-      for (size_t i = 0; i < length; i++) {
-        if (source.isBadUnicodeEscape(i)) {
-          return JSMSG_CHROMIUM_INVALID_UNICODE_ESCAPE;
-        }
-      }
-      return JSMSG_CHROMIUM_UNEXPECTED_EOS;
-
-    case JSMSG_MISSING_FORMAL:
-      return ch && source.inArrowParameters(offset)
-                 ? JSMSG_CHROMIUM_INVALID_DESTRUCTURING
-                 : JSMSG_NOT_AN_ERROR;
-
-    case JSMSG_PAREN_AFTER_FORMAL:
-      return ch && source.inArrowParameters(offset)
-                 ? JSMSG_CHROMIUM_INVALID_DESTRUCTURING
-                 : JSMSG_NOT_AN_ERROR;
-
-    case JSMSG_NO_VARIABLE_NAME: {
-      size_t open = source.opener(offset);
-      if (open == SyntaxErrorSource::NotFound || source.at(open) == '(') {
-        return JSMSG_NOT_AN_ERROR;
-      }
-      const char16_t last = before ? source.at(before - 1) : 0;
-      if (source.at(open) == '{' && source.endsWith(before, "...")) {
-        return JSMSG_CHROMIUM_REST_BINDING;
-      }
-      if (ch && (source.at(open) == '[' || last == ':')) {
-        return JSMSG_CHROMIUM_INVALID_DESTRUCTURING;
-      }
-      return JSMSG_NOT_AN_ERROR;
-    }
-
-    case JSMSG_BRACKET_AFTER_LIST:
-    case JSMSG_CURLY_AFTER_LIST:
-      return ch == '.' && source.inArrowParameters(offset)
-                 ? JSMSG_CHROMIUM_BINDING_PROPERTY
-                 : JSMSG_NOT_AN_ERROR;
-
-    case JSMSG_COLON_AFTER_ID: {
-      // V8 complains about a property name that cannot stand alone.
-      if (ch != '}' && ch != ',' && ch != '=') {
-        return JSMSG_NOT_AN_ERROR;
-      }
-      const char16_t last = before ? source.at(before - 1) : 0;
-      if (last == '"' || last == '\'') {
-        return JSMSG_CHROMIUM_UNEXPECTED_STRING;
-      }
-      if (last == ']') {
-        return text(JSMSG_CHROMIUM_UNEXPECTED_TOKEN, "[");
-      }
-      if (mozilla::IsAsciiDigit(source.at(source.wordStart(before)))) {
-        return JSMSG_CHROMIUM_UNEXPECTED_NUMBER;
-      }
-      return ch == '=' ? JSMSG_CHROMIUM_SHORTHAND_INITIALIZER
-                       : JSMSG_NOT_AN_ERROR;
-    }
-
-    case JSMSG_BAD_CLASS_MEMBER_DEF:
-      if (ch == ':') {
-        return word(JSMSG_CHROMIUM_UNEXPECTED_IDENTIFIER,
-                    source.wordStart(before), before);
-      }
-      return JSMSG_NOT_AN_ERROR;
-
-    case JSMSG_SEMI_AFTER_FOR_INIT: {
-      const char* kind = source.isWord(source.wordEnd(offset), "of") ? "for-of"
-                         : source.isWord(source.wordEnd(offset), "in")
-                             ? "for-in"
-                             : nullptr;
-      size_t head = source.forHead(offset);
-      if (!kind || head == SyntaxErrorSource::NotFound) {
-        return JSMSG_NOT_AN_ERROR;
-      }
-      if (source.containsAtTopLevel(',', head + 1, offset)) {
-        return text(JSMSG_CHROMIUM_FOR_BINDINGS, kind);
-      }
-      return source.containsAtTopLevel('=', head + 1, offset)
-                 ? text(JSMSG_CHROMIUM_FOR_INITIALIZER, kind)
-                 : unsigned(JSMSG_NOT_AN_ERROR);
-    }
-
-    case JSMSG_UNEXPECTED_TOKEN:
-    case JSMSG_UNEXPECTED_TOKEN_NO_EXPECT: {
-      if (ch == ')' && source.endsWith(before, "(") &&
-          source.isWord(source.trimmedEnd(before - 1), "import")) {
-        return JSMSG_CHROMIUM_IMPORT_SPECIFIER;
-      }
-      if (source.startsWith(offset, "++") || source.startsWith(offset, "--")) {
-        size_t operand = source.trimmedEnd(source.wordStart(before));
-        if (source.endsWith(operand, "++") || source.endsWith(operand, "--")) {
-          return JSMSG_CHROMIUM_PREFIX_TARGET;
-        }
-      }
-      return JSMSG_NOT_AN_ERROR;
-    }
-
-    default:
-      return JSMSG_NOT_AN_ERROR;
-  }
-  *settled = true;
-  return JSMSG_NOT_AN_ERROR;
-}
-
-// Selects V8's diagnostic for the token starting at |offset| of |line|.
-// |argument| receives the UTF-8 operand of one-argument messages. Returns
-// JSMSG_NOT_AN_ERROR when the position does not hold a recognizable token.
-static unsigned ChromiumUnexpectedTokenDiagnostic(unsigned errorNumber,
-                                                  const char* firstArgument,
-                                                  const char16_t* line,
-                                                  size_t length, size_t offset,
-                                                  JS::UniqueChars* argument) {
-  if (errorNumber == JSMSG_UNEXPECTED_TOKEN && firstArgument &&
-      strcmp(firstArgument, "'=>' after argument list") == 0) {
-    // A parenthesized rest element that no arrow follows: V8 stops at the
-    // rest punctuator.
-    argument->reset(js_pod_malloc<char>(4));
-    if (!*argument) {
-      return JSMSG_NOT_AN_ERROR;
-    }
-    memcpy(argument->get(), "...", 4);
-    return JSMSG_CHROMIUM_UNEXPECTED_TOKEN;
-  }
-  if (errorNumber == JSMSG_UNEXPECTED_TOKEN && firstArgument &&
-      strncmp(firstArgument, "'=>' on the same line", 21) == 0) {
-    // A line terminator before the arrow: V8 names the arrow.
-    argument->reset(js_pod_malloc<char>(3));
-    if (!*argument) {
-      return JSMSG_NOT_AN_ERROR;
-    }
-    memcpy(argument->get(), "=>", 3);
-    return JSMSG_CHROMIUM_UNEXPECTED_TOKEN;
-  }
-  if (!line) {
-    return JSMSG_NOT_AN_ERROR;
-  }
-  while (offset < length && IsSourceWhitespace(line[offset])) {
-    offset++;
-  }
-  // These are reported at a keyword V8 accepts; its complaint is about
-  // what follows.
-  auto skipKeyword = [&](const char* keyword) {
-    size_t n = strlen(keyword);
-    if (offset + n > length) {
-      return;
-    }
-    for (size_t i = 0; i < n; i++) {
-      if (line[offset + i] != char16_t(keyword[i])) {
-        return;
-      }
-    }
-    if (offset + n < length && IsSourceIdentifierPart(line[offset + n])) {
-      return;
-    }
-    offset += n;
-    while (offset < length && IsSourceWhitespace(line[offset])) {
-      offset++;
-    }
-  };
-  if (errorNumber == JSMSG_MISSING_EXPR_AFTER_THROW) {
-    skipKeyword("throw");
-  } else if (errorNumber == JSMSG_YIELD_OUTSIDE_GENERATOR) {
-    skipKeyword("yield");
-  }
-  if (errorNumber == JSMSG_NAME_AFTER_DOT && offset >= 2 && offset < length &&
-      line[offset] == '`' && line[offset - 1] == '.' &&
-      line[offset - 2] == '?') {
-    return JSMSG_CHROMIUM_OPTIONAL_TEMPLATE;
-  }
-  if (offset >= length) {
-    if (errorNumber == JSMSG_DUPLICATE_LABEL) {
-      return JSMSG_NOT_AN_ERROR;
-    }
-    // V8 parses `(function anonymous(...) {...})`, so a body that leaves a
-    // brace open runs into the closing parenthesis.
-    if (sCompilingDynamicFunction) {
-      return SetDiagnosticArgument(argument, ")")
-                 ? JSMSG_CHROMIUM_UNEXPECTED_TOKEN
-                 : JSMSG_NOT_AN_ERROR;
-    }
-    // A parenthesized rest element that is never closed.
-    SyntaxErrorSource source(line, length);
-    size_t open = source.opener(length);
-    if (open != SyntaxErrorSource::NotFound && source.at(open) == '(' &&
-        source.startsExpression(open) &&
-        source.contains("...", open + 1, length) &&
-        !source.containsAtTopLevel('=', open + 1, length)) {
-      return SetDiagnosticArgument(argument, "...")
-                 ? JSMSG_CHROMIUM_UNEXPECTED_TOKEN
-                 : JSMSG_NOT_AN_ERROR;
-    }
-    return JSMSG_CHROMIUM_UNEXPECTED_EOS;
-  }
-
-  const char16_t ch = line[offset];
-  if (errorNumber == JSMSG_UNEXPECTED_TOKEN && firstArgument && ch == ',' &&
-      strcmp(firstArgument, "closing parenthesis") == 0) {
-    // A comma after a parenthesized rest element.
-    return JSMSG_CHROMIUM_REST_PARAMETER_LAST;
-  }
-  auto copy = [&](size_t count) {
-    // Identifiers and punctuators are short; non-ASCII code units are
-    // transcoded as UTF-8.
-    mozilla::Span<const char16_t> units(line + offset, count);
-    size_t capacity = count * 3 + 1;
-    char* bytes = js_pod_malloc<char>(capacity);
-    if (!bytes) {
-      return false;
-    }
-    size_t written = mozilla::ConvertUtf16toUtf8(
-        units, mozilla::Span<char>(bytes, capacity - 1));
-    bytes[written] = 0;
-    argument->reset(bytes);
-    return true;
-  };
-
-  if (ch == '\\' && offset > 0 && line[offset - 1] == '/') {
-    // Regular expression flags cannot be written with escapes.
-    return JSMSG_CHROMIUM_REGEXP_LITERAL_FLAGS;
-  }
-  if (ch == '\\' && offset + 1 < length && line[offset + 1] == 'u') {
-    // An identifier written with Unicode escapes is named decoded. Only
-    // ASCII results are handled.
-    char decoded[64];
-    size_t out = 0;
-    size_t i = offset;
-    auto hex = [](char16_t c) -> int {
-      if (c >= '0' && c <= '9') return c - '0';
-      if (c >= 'a' && c <= 'f') return c - 'a' + 10;
-      if (c >= 'A' && c <= 'F') return c - 'A' + 10;
-      return -1;
-    };
-    bool ok = true;
-    while (i < length && out + 1 < sizeof(decoded)) {
-      if (line[i] == '\\' && i + 1 < length && line[i + 1] == 'u') {
-        i += 2;
-        uint32_t code = 0;
-        if (i < length && line[i] == '{') {
-          i++;
-          size_t digits = 0;
-          while (i < length && hex(line[i]) >= 0 && digits < 6) {
-            code = code * 16 + hex(line[i]);
-            i++;
-            digits++;
-          }
-          if (digits == 0 || i >= length || line[i] != '}') {
-            ok = false;
-            break;
-          }
-          i++;
-        } else {
-          if (i + 4 > length) {
-            ok = false;
-            break;
-          }
-          for (size_t d = 0; d < 4; d++) {
-            int h = hex(line[i + d]);
-            if (h < 0) {
-              ok = false;
-              break;
-            }
-            code = code * 16 + h;
-          }
-          if (!ok) {
-            break;
-          }
-          i += 4;
-        }
-        if (code >= 0x80 || !(mozilla::IsAsciiAlphanumeric(char(code)) ||
-                              code == '$' || code == '_')) {
-          ok = false;
-          break;
-        }
-        decoded[out++] = char(code);
-      } else if (line[i] < 0x80 && IsSourceIdentifierPart(line[i])) {
-        decoded[out++] = char(line[i]);
-        i++;
-      } else {
-        break;
-      }
-    }
-    if (ok && out > 0) {
-      char* bytes = js_pod_malloc<char>(out + 1);
-      if (!bytes) {
-        return JSMSG_NOT_AN_ERROR;
-      }
-      memcpy(bytes, decoded, out);
-      bytes[out] = 0;
-      argument->reset(bytes);
-      return JSMSG_CHROMIUM_UNEXPECTED_IDENTIFIER;
-    }
-  }
-  if (mozilla::IsAsciiAlpha(ch) || ch == '$' || ch == '_' || ch >= 0x80) {
-    size_t count = 1;
-    while (offset + count < length &&
-           IsSourceIdentifierPart(line[offset + count])) {
-      count++;
-    }
-    if (!copy(count)) {
-      return JSMSG_NOT_AN_ERROR;
-    }
-    if (errorNumber == JSMSG_DUPLICATE_LABEL) {
-      return JSMSG_CHROMIUM_LABEL_REDECLARED;
-    }
-    static constexpr const char* tokens[] = {
-        "break",    "case",   "catch",  "class",   "const",      "continue",
-        "debugger", "default", "delete", "do",     "else",       "export",
-        "extends",  "false",  "finally", "for",    "function",   "if",
-        "import",   "in",     "instanceof", "new", "null",       "of",
-        "return",   "super",  "switch", "this",    "throw",      "true",
-        "try",      "typeof", "var",    "void",    "while",      "with",
-    };
-    if (strcmp(argument->get(), "enum") == 0) {
-      return JSMSG_CHROMIUM_UNEXPECTED_RESERVED;
-    }
-    for (const char* token : tokens) {
-      if (strcmp(argument->get(), token) == 0) {
-        return JSMSG_CHROMIUM_UNEXPECTED_TOKEN;
-      }
-    }
-    return JSMSG_CHROMIUM_UNEXPECTED_IDENTIFIER;
-  }
-  if (errorNumber == JSMSG_DUPLICATE_LABEL) {
-    return JSMSG_NOT_AN_ERROR;
-  }
-  if (mozilla::IsAsciiDigit(ch) && offset > 0 &&
-      IsSourceIdentifierPart(line[offset - 1])) {
-    // Digits that continue a finished literal (`0b12`, `1n2`).
-    return JSMSG_CHROMIUM_INVALID_TOKEN;
-  }
-  if (mozilla::IsAsciiDigit(ch) ||
-      (ch == '.' && offset + 1 < length &&
-       mozilla::IsAsciiDigit(line[offset + 1]))) {
-    return JSMSG_CHROMIUM_UNEXPECTED_NUMBER;
-  }
-  if (ch == '#' && offset + 1 < length &&
-      IsSourceIdentifierPart(line[offset + 1])) {
-    size_t count = 2;
-    while (offset + count < length &&
-           IsSourceIdentifierPart(line[offset + count])) {
-      count++;
-    }
-    return copy(count) ? JSMSG_CHROMIUM_UNEXPECTED_IDENTIFIER
-                       : JSMSG_NOT_AN_ERROR;
-  }
-  if (ch == '"' || ch == '\'') {
-    return JSMSG_CHROMIUM_UNEXPECTED_STRING;
-  }
-  if (ch == '`') {
-    return JSMSG_CHROMIUM_UNEXPECTED_TEMPLATE;
-  }
-  if (errorNumber == JSMSG_UNNAMED_FUNCTION_STMT && ch == '(') {
-    return JSMSG_CHROMIUM_FUNCTION_NAME_REQUIRED;
-  }
-
-  // Longest punctuator first.
-  static constexpr const char* punctuators[] = {
-      ">>>=", "...", "===", "!==", "**=", "<<=", ">>=", ">>>", "&&=", "||=",
-      "??=",  "=>",  "==",  "!=",  "<=",  ">=",  "&&",  "||",  "??",  "?.",
-      "++",   "--",  "+=",  "-=",  "*=",  "/=",  "%=",  "&=",  "|=",  "^=",
-      "<<",   ">>",  "**",
-  };
-  size_t count = 1;
-  for (const char* punctuator : punctuators) {
-    size_t candidate = strlen(punctuator);
-    if (offset + candidate > length) {
-      continue;
-    }
-    bool matches = true;
-    for (size_t i = 0; i < candidate; i++) {
-      if (line[offset + i] != char16_t(punctuator[i])) {
-        matches = false;
-        break;
-      }
-    }
-    if (matches) {
-      count = candidate;
-      break;
-    }
-  }
-  if (ch < 0x21 || ch > 0x7E || !copy(count)) {
-    return JSMSG_NOT_AN_ERROR;
-  }
-  return JSMSG_CHROMIUM_UNEXPECTED_TOKEN;
+uint32_t js::AutoCompilingDynamicCode::currentParametersEnd() {
+  return sDynamicCodeParametersEnd;
 }
 
 static bool ExpandChromiumCompileError(FrontendContext* fc,
@@ -1132,6 +138,90 @@ static bool ExpandChromiumCompileError(FrontendContext* fc,
       js::ArgumentsAreUTF8, err, unused);
   va_end(unused);
   return expanded;
+}
+
+// V8's error for the program that |metadata| is about. Sets the position of
+// |err| as well.
+static bool FindChromiumCompileError(FrontendContext* fc,
+                                     const js::ErrorMetadata& metadata,
+                                     js::CompileError* err,
+                                     JS::UniqueChars* message) {
+  Vector<char16_t, 0, SystemAllocPolicy> buffer;
+  mozilla::Span<const char16_t> source = metadata.program;
+
+  using DynamicCode = js::AutoCompilingDynamicCode;
+  const DynamicCode::Kind dynamicKind = DynamicCode::currentKind();
+  const bool isFunction = dynamicKind == DynamicCode::Kind::Function;
+  if (isFunction || !metadata.utf8Program.empty()) {
+    // V8 has the text of a dynamic function in parentheses.
+    const size_t capacity =
+        metadata.utf8Program.size() + metadata.program.size() + 2;
+    if (!buffer.growByUninitialized(capacity)) {
+      return false;
+    }
+    size_t length = 0;
+    if (isFunction) {
+      buffer[length++] = '(';
+    }
+    if (!metadata.utf8Program.empty()) {
+      length += mozilla::ConvertUtf8toUtf16(
+          mozilla::Span(
+              reinterpret_cast<const char*>(metadata.utf8Program.data()),
+              metadata.utf8Program.size()),
+          mozilla::Span(buffer.begin() + length, buffer.end()));
+    } else {
+      std::copy_n(source.data(), source.size(), buffer.begin() + length);
+      length += source.size();
+    }
+    if (isFunction) {
+      buffer[length++] = ')';
+    }
+    source = mozilla::Span<const char16_t>(buffer.begin(), length);
+  }
+  if (source.empty()) {
+    return false;
+  }
+
+  using Program = js::frontend::ChromiumProgram;
+  Program program;
+  program.isStrict = metadata.isStrictProgram;
+  switch (dynamicKind) {
+    case DynamicCode::Kind::None:
+      program.kind = metadata.isModuleProgram ? Program::Kind::Module
+                                              : Program::Kind::Script;
+      break;
+    case DynamicCode::Kind::Eval:
+      program.kind = Program::Kind::Eval;
+      break;
+    case DynamicCode::Kind::FunctionEval:
+      program.kind = Program::Kind::FunctionEval;
+      break;
+    case DynamicCode::Kind::Function:
+      program.kind = Program::Kind::DynamicFunction;
+      program.parametersEnd = DynamicCode::currentParametersEnd() + 1;
+      break;
+  }
+
+  js::frontend::ChromiumSyntaxError error;
+  if (!js::frontend::FindChromiumSyntaxError(fc, source, program, &error)) {
+    return false;
+  }
+  *message = std::move(error.message);
+
+  uint32_t line = metadata.programLine;
+  uint32_t column = metadata.programColumn;
+  for (size_t i = 0; i < error.begin && i < source.size(); i++) {
+    const char16_t ch = source[i];
+    const bool endsLine =
+        ch == '\n' || ch == unicode::LINE_SEPARATOR ||
+        ch == unicode::PARA_SEPARATOR ||
+        (ch == '\r' && !(i + 1 < source.size() && source[i + 1] == '\n'));
+    line += endsLine;
+    column = endsLine ? 1 : column + 1;
+  }
+  err->lineno = line;
+  err->column = JS::ColumnNumberOneOrigin(column);
+  return true;
 }
 
 static void ReportCompileErrorImpl(FrontendContext* fc,
@@ -1158,44 +248,20 @@ static void ReportCompileErrorImpl(FrontendContext* fc,
   JSErrorCallback callback = GetErrorMessage;
   if (JSContext* cx = fc->maybeCurrentJSContext()) {
     SelectNativeErrorFormat(cx, &callback);
-    if (callback == ChromiumProfileErrorMessage &&
-        argumentsType != ArgumentsAreUnicode &&
-        IsContextualDiagnostic(errorNumber)) {
-      const char* firstArgument = nullptr;
-      if (js_ErrorFormatString[errorNumber].argCount > 0) {
-        va_list peek;
-        va_copy(peek, *args);
-        firstArgument = va_arg(peek, const char*);
-        va_end(peek);
-      }
-      JS::UniqueChars argument;
-      bool settled = false;
-      size_t tokenOffset = err.tokenOffset();
-      unsigned chromiumNumber = ChromiumContextualDiagnostic(
-          errorNumber, firstArgument, metadata.strictMode, err.linebuf(),
-          err.linebufLength(), &tokenOffset, &argument, &settled);
-      if (chromiumNumber == JSMSG_NOT_AN_ERROR && !settled) {
-        chromiumNumber = ChromiumUnexpectedTokenDiagnostic(
-            errorNumber, firstArgument, err.linebuf(), err.linebufLength(),
-            tokenOffset, &argument);
-      }
-      if (chromiumNumber != JSMSG_NOT_AN_ERROR) {
-        err.errorNumber = chromiumNumber;
-        const char* messageArgs[] = {argument.get(), nullptr};
-        // A message without operands must not be handed an argument array.
-        const bool takesArgument =
-            js_ErrorFormatString[chromiumNumber].argCount > 0;
-        if (takesArgument && !argument) {
-          return;
-        }
-        if (!ExpandChromiumCompileError(
-                fc, chromiumNumber, takesArgument ? messageArgs : nullptr,
-                &err)) {
-          return;
-        }
+  } else if (metadata.isChromium) {
+    callback = ChromiumProfileErrorMessage;
+  }
+  if (callback == ChromiumProfileErrorMessage &&
+      js_ErrorFormatString[errorNumber].exnType == JSEXN_SYNTAXERR) {
+    JS::UniqueChars message;
+    if (FindChromiumCompileError(fc, metadata, &err, &message)) {
+      err.errorNumber = JSMSG_CHROMIUM_SYNTAX_ERROR;
+      const char* messageArgs[] = {message.get(), nullptr};
+      if (ExpandChromiumCompileError(fc, JSMSG_CHROMIUM_SYNTAX_ERROR,
+                                     messageArgs, &err)) {
         fc->reportError(std::move(err));
-        return;
       }
+      return;
     }
   }
   if (!js::ExpandErrorArgumentsVA(fc, callback, nullptr, errorNumber,
@@ -1649,6 +715,337 @@ static const JSErrorFormatString* ChromiumProfileErrorMessage(void* userRef,
   switch (number) {
     // Same call-site arguments as the engine's own message, V8's wording.
     // A format may leave an argument unused.
+    case JSMSG_TEMPORAL_DURATION_INVALID_SIGN: {
+      static constexpr JSErrorFormatString format = {
+          "JSMSG_TEMPORAL_DURATION_INVALID_SIGN",
+          "Temporal error: Duration was not valid.", 2,
+          JSEXN_RANGEERR};
+      return &format;
+    }
+    case JSMSG_TEMPORAL_DURATION_INVALID_NON_FINITE: {
+      static constexpr JSErrorFormatString format = {
+          "JSMSG_TEMPORAL_DURATION_INVALID_NON_FINITE",
+          "Temporal error: Duration was not valid.", 2,
+          JSEXN_RANGEERR};
+      return &format;
+    }
+    case JSMSG_TEMPORAL_DURATION_INVALID_NORMALIZED_TIME: {
+      static constexpr JSErrorFormatString format = {
+          "JSMSG_TEMPORAL_DURATION_INVALID_NORMALIZED_TIME",
+          "Temporal error: Duration was not valid.", 0,
+          JSEXN_RANGEERR};
+      return &format;
+    }
+    case JSMSG_TEMPORAL_DURATION_MISSING_UNIT: {
+      static constexpr JSErrorFormatString format = {
+          "JSMSG_TEMPORAL_DURATION_MISSING_UNIT",
+          "Temporal error: Did not provide any valid Duration fields.", 0,
+          JSEXN_TYPEERR};
+      return &format;
+    }
+    case JSMSG_TEMPORAL_INSTANT_NONINTEGER: {
+      static constexpr JSErrorFormatString format = {
+          "JSMSG_TEMPORAL_INSTANT_NONINTEGER",
+          "Temporal error: Expected finite integer.", 1,
+          JSEXN_RANGEERR};
+      return &format;
+    }
+    case JSMSG_TEMPORAL_TIMEZONE_INSTANT_AMBIGUOUS: {
+      static constexpr JSErrorFormatString format = {
+          "JSMSG_TEMPORAL_TIMEZONE_INSTANT_AMBIGUOUS",
+          "Temporal error: Rejecting ambiguous time zones.", 0,
+          JSEXN_RANGEERR};
+      return &format;
+    }
+    case JSMSG_TEMPORAL_TIMEZONE_INSTANT_AMBIGUOUS_DATE_SKIPPED: {
+      static constexpr JSErrorFormatString format = {
+          "JSMSG_TEMPORAL_TIMEZONE_INSTANT_AMBIGUOUS_DATE_SKIPPED",
+          "Temporal error: Rejecting ambiguous time zones.", 0,
+          JSEXN_RANGEERR};
+      return &format;
+    }
+    case JSMSG_TEMPORAL_ZONED_DATE_TIME_NO_TIME_FOUND: {
+      static constexpr JSErrorFormatString format = {
+          "JSMSG_TEMPORAL_ZONED_DATE_TIME_NO_TIME_FOUND",
+          "Temporal error: Offsets could not be determined without disambiguation", 0,
+          JSEXN_RANGEERR};
+      return &format;
+    }
+    case JSMSG_TEMPORAL_TIMEZONE_INCOMPATIBLE: {
+      static constexpr JSErrorFormatString format = {
+          "JSMSG_TEMPORAL_TIMEZONE_INCOMPATIBLE",
+          "Temporal error: Timezones must be the same if unit is a day unit.", 2,
+          JSEXN_RANGEERR};
+      return &format;
+    }
+    case JSMSG_TEMPORAL_DURATION_NOT_INTEGER: {
+      static constexpr JSErrorFormatString format = {
+          "JSMSG_TEMPORAL_DURATION_NOT_INTEGER",
+          "Temporal error: Expected finite integer.", 2,
+          JSEXN_RANGEERR};
+      return &format;
+    }
+    case JSMSG_TEMPORAL_DURATION_MISSING_UNIT_SPECIFIER: {
+      static constexpr JSErrorFormatString format = {
+          "JSMSG_TEMPORAL_DURATION_MISSING_UNIT_SPECIFIER",
+          "Temporal error: smallestUnit and largestUnit cannot both be None.", 0,
+          JSEXN_RANGEERR};
+      return &format;
+    }
+    case JSMSG_TEMPORAL_INVALID_INTEGER: {
+      static constexpr JSErrorFormatString format = {
+          "JSMSG_TEMPORAL_INVALID_INTEGER",
+          "Temporal error: Expected finite integer.", 1,
+          JSEXN_RANGEERR};
+      return &format;
+    }
+    case JSMSG_TEMPORAL_INVALID_UNIT_RANGE: {
+      static constexpr JSErrorFormatString format = {
+          "JSMSG_TEMPORAL_INVALID_UNIT_RANGE",
+          "Temporal error: smallestUnit was larger than largestunit in DifferenceeSettings", 0,
+          JSEXN_RANGEERR};
+      return &format;
+    }
+    case JSMSG_TEMPORAL_INVALID_NUMBER: {
+      static constexpr JSErrorFormatString format = {
+          "JSMSG_TEMPORAL_INVALID_NUMBER",
+          "Temporal error: Expected positive integer.", 1,
+          JSEXN_RANGEERR};
+      return &format;
+    }
+    case JSMSG_TEMPORAL_CALENDAR_INVALID_ERA: {
+      static constexpr JSErrorFormatString format = {
+          "JSMSG_TEMPORAL_CALENDAR_INVALID_ERA",
+          "Temporal error: Unknown era.", 1,
+          JSEXN_RANGEERR};
+      return &format;
+    }
+    case JSMSG_TEMPORAL_CALENDAR_INCOMPATIBLE_MONTHCODE: {
+      static constexpr JSErrorFormatString format = {
+          "JSMSG_TEMPORAL_CALENDAR_INCOMPATIBLE_MONTHCODE",
+          "Temporal error: Month does not match monthCode.", 2,
+          JSEXN_RANGEERR};
+      return &format;
+    }
+    case JSMSG_TEMPORAL_CALENDAR_INCOMPATIBLE_YEAR: {
+      static constexpr JSErrorFormatString format = {
+          "JSMSG_TEMPORAL_CALENDAR_INCOMPATIBLE_YEAR",
+          "Temporal error: Inconsistent year.", 2,
+          JSEXN_RANGEERR};
+      return &format;
+    }
+    case JSMSG_TEMPORAL_CALENDAR_INVALID_MONTHCODE: {
+      static constexpr JSErrorFormatString format = {
+          "JSMSG_TEMPORAL_CALENDAR_INVALID_MONTHCODE",
+          "Temporal error: MonthCode was not valid for the current calendar.", 1,
+          JSEXN_RANGEERR};
+      return &format;
+    }
+    case JSMSG_TEMPORAL_PLAIN_TIME_MISSING_UNIT: {
+      static constexpr JSErrorFormatString format = {
+          "JSMSG_TEMPORAL_PLAIN_TIME_MISSING_UNIT",
+          "Temporal error: Must specify at least one time field.", 0,
+          JSEXN_TYPEERR};
+      return &format;
+    }
+    case JSMSG_TEMPORAL_MISSING_TEMPORAL_FIELDS: {
+      static constexpr JSErrorFormatString format = {
+          "JSMSG_TEMPORAL_MISSING_TEMPORAL_FIELDS",
+          "Temporal error: Must specify at least one calendar field.", 0,
+          JSEXN_TYPEERR};
+      return &format;
+    }
+    case JSMSG_TEMPORAL_UNEXPECTED_PROPERTY: {
+      static constexpr JSErrorFormatString format = {
+          "JSMSG_TEMPORAL_UNEXPECTED_PROPERTY",
+          "Temporal error: Argument to with() must contain some date/time fields.", 1,
+          JSEXN_TYPEERR};
+      return &format;
+    }
+    case JSMSG_TEMPORAL_MISSING_PROPERTY: {
+      static constexpr JSErrorFormatString format = {
+          "JSMSG_TEMPORAL_MISSING_PROPERTY",
+          "Temporal error: Must specify time zone.", 1,
+          JSEXN_TYPEERR};
+      return &format;
+    }
+    case JSMSG_TEMPORAL_PLAIN_DATE_INVALID: {
+      static constexpr JSErrorFormatString format = {
+          "JSMSG_TEMPORAL_PLAIN_DATE_INVALID",
+          "Temporal error: Date is not within ISO date time limits.", 0,
+          JSEXN_RANGEERR};
+      return &format;
+    }
+    case JSMSG_TEMPORAL_PLAIN_DATE_TIME_INVALID: {
+      static constexpr JSErrorFormatString format = {
+          "JSMSG_TEMPORAL_PLAIN_DATE_TIME_INVALID",
+          "Temporal error: IsoDateTime not within a valid range.", 0,
+          JSEXN_RANGEERR};
+      return &format;
+    }
+    case JSMSG_TEMPORAL_PLAIN_YEAR_MONTH_INVALID: {
+      static constexpr JSErrorFormatString format = {
+          "JSMSG_TEMPORAL_PLAIN_YEAR_MONTH_INVALID",
+          "Temporal error: Exceeded valid range.", 0,
+          JSEXN_RANGEERR};
+      return &format;
+    }
+    case JSMSG_TEMPORAL_PLAIN_MONTH_DAY_INVALID: {
+      static constexpr JSErrorFormatString format = {
+          "JSMSG_TEMPORAL_PLAIN_MONTH_DAY_INVALID",
+          "Temporal error: Date is not within ISO date time limits.", 0,
+          JSEXN_RANGEERR};
+      return &format;
+    }
+    case JSMSG_TEMPORAL_INSTANT_INVALID: {
+      static constexpr JSErrorFormatString format = {
+          "JSMSG_TEMPORAL_INSTANT_INVALID",
+          "Temporal error: Instant nanoseconds are not within a valid epoch range.", 0,
+          JSEXN_RANGEERR};
+      return &format;
+    }
+    case JSMSG_TEMPORAL_INSTANT_BAD_DURATION: {
+      static constexpr JSErrorFormatString format = {
+          "JSMSG_TEMPORAL_INSTANT_BAD_DURATION",
+          "Temporal error: Largest unit cannot be a date unit", 1,
+          JSEXN_RANGEERR};
+      return &format;
+    }
+    case JSMSG_TEMPORAL_PLAIN_YEAR_MONTH_BAD_DURATION: {
+      static constexpr JSErrorFormatString format = {
+          "JSMSG_TEMPORAL_PLAIN_YEAR_MONTH_BAD_DURATION",
+          "Temporal error: Can only add years or months to PlainYearMonth.", 1,
+          JSEXN_RANGEERR};
+      return &format;
+    }
+    case JSMSG_TEMPORAL_CALENDAR_INCOMPATIBLE: {
+      static constexpr JSErrorFormatString format = {
+          "JSMSG_TEMPORAL_CALENDAR_INCOMPATIBLE", "Mismatched calendars.", 2,
+          JSEXN_RANGEERR};
+      return &format;
+    }
+    case JSMSG_INVALID_LOCALES_ELEMENT: {
+      static constexpr JSErrorFormatString format = {
+          "JSMSG_INVALID_LOCALES_ELEMENT",
+          "Language ID should be string or object.", 0, JSEXN_TYPEERR};
+      return &format;
+    }
+    case JSMSG_UNDEFINED_TYPE: {
+      static constexpr JSErrorFormatString format = {
+          "JSMSG_UNDEFINED_TYPE",
+          "invalid_argument", 0, JSEXN_TYPEERR};
+      return &format;
+    }
+    case JSMSG_UNDEFINED_DATE: {
+      static constexpr JSErrorFormatString format = {
+          "JSMSG_UNDEFINED_DATE",
+          "Invalid time value", 2, JSEXN_TYPEERR};
+      return &format;
+    }
+    case JSMSG_DATE_NOT_FINITE: {
+      static constexpr JSErrorFormatString format = {
+          "JSMSG_DATE_NOT_FINITE",
+          "Invalid time value", 2, JSEXN_RANGEERR};
+      return &format;
+    }
+    case JSMSG_INVALID_DATETIME_STYLE: {
+      static constexpr JSErrorFormatString format = {
+          "JSMSG_INVALID_DATETIME_STYLE",
+          "Invalid option : {0}", 2, JSEXN_TYPEERR};
+      return &format;
+    }
+    case JSMSG_INVALID_FORMAT_OPTIONS: {
+      static constexpr JSErrorFormatString format = {
+          "JSMSG_INVALID_FORMAT_OPTIONS",
+          "Invalid argument for Temporal [object {0}]", 1, JSEXN_TYPEERR};
+      return &format;
+    }
+    case JSMSG_CANT_REDEFINE_ARRAY_LENGTH: {
+      static constexpr JSErrorFormatString format = {
+          "JSMSG_CANT_REDEFINE_ARRAY_LENGTH",
+          "Cannot redefine property: length", 0, JSEXN_TYPEERR};
+      return &format;
+    }
+    case JSMSG_ALLOC_OVERFLOW: {
+      static constexpr JSErrorFormatString format = {
+          "JSMSG_ALLOC_OVERFLOW",
+          "Invalid string length", 0, JSEXN_RANGEERR};
+      return &format;
+    }
+    case JSMSG_TOO_LONG_ARRAY: {
+      static constexpr JSErrorFormatString format = {
+          "JSMSG_TOO_LONG_ARRAY",
+          "Invalid array length", 0, JSEXN_TYPEERR};
+      return &format;
+    }
+    case JSMSG_TYPED_ARRAY_BAD_HEX_DIGIT: {
+      static constexpr JSErrorFormatString format = {
+          "JSMSG_TYPED_ARRAY_BAD_HEX_DIGIT",
+          "Input string must contain hex characters in even length", 1, JSEXN_SYNTAXERR};
+      return &format;
+    }
+    case JSMSG_SHORT_ARRAY_BUFFER_RETURNED: {
+      static constexpr JSErrorFormatString format = {
+          "JSMSG_SHORT_ARRAY_BUFFER_RETURNED",
+          "Derived ArrayBuffer constructor created a buffer which was too small", 2, JSEXN_TYPEERR};
+      return &format;
+    }
+    case JSMSG_SHORT_TYPED_ARRAY_RETURNED: {
+      static constexpr JSErrorFormatString format = {
+          "JSMSG_SHORT_TYPED_ARRAY_RETURNED",
+          "Derived TypedArray constructor created an array which was too small", 2, JSEXN_TYPEERR};
+      return &format;
+    }
+    case JSMSG_TYPED_ARRAY_NOT_COMPATIBLE: {
+      static constexpr JSErrorFormatString format = {
+          "JSMSG_TYPED_ARRAY_NOT_COMPATIBLE",
+          "Cannot mix BigInt and other types, use explicit conversions", 2, JSEXN_TYPEERR};
+      return &format;
+    }
+    case JSMSG_PROPERTY_NOT_CALLABLE: {
+      static constexpr JSErrorFormatString format = {
+          "JSMSG_PROPERTY_NOT_CALLABLE",
+          "string \"{0}\" is not a function", 1, JSEXN_TYPEERR};
+      return &format;
+    }
+    case JSMSG_PROMISE_RESOLVE_FUNCTION_NOT_CALLABLE: {
+      static constexpr JSErrorFormatString format = {
+          "JSMSG_PROMISE_RESOLVE_FUNCTION_NOT_CALLABLE",
+          "Promise resolve or reject function is not callable", 0, JSEXN_TYPEERR};
+      return &format;
+    }
+    case JSMSG_PROMISE_REJECT_FUNCTION_NOT_CALLABLE: {
+      static constexpr JSErrorFormatString format = {
+          "JSMSG_PROMISE_REJECT_FUNCTION_NOT_CALLABLE",
+          "Promise resolve or reject function is not callable", 0, JSEXN_TYPEERR};
+      return &format;
+    }
+    case JSMSG_PROMISE_CAPABILITY_HAS_SOMETHING_ALREADY: {
+      static constexpr JSErrorFormatString format = {
+          "JSMSG_PROMISE_CAPABILITY_HAS_SOMETHING_ALREADY",
+          "Promise executor has already been invoked with non-undefined arguments", 0, JSEXN_TYPEERR};
+      return &format;
+    }
+    case JSMSG_EXEC_NOT_OBJORNULL: {
+      static constexpr JSErrorFormatString format = {
+          "JSMSG_EXEC_NOT_OBJORNULL",
+          "RegExp exec method returned something other than an Object or null", 0, JSEXN_TYPEERR};
+      return &format;
+    }
+    case JSMSG_ATOMICS_PAUSE_BAD_COUNT: {
+      static constexpr JSErrorFormatString format = {
+          "JSMSG_ATOMICS_PAUSE_BAD_COUNT",
+          "Atomics.pause argument must be undefined or an integer", 0, JSEXN_TYPEERR};
+      return &format;
+    }
+#ifdef ENABLE_EXPLICIT_RESOURCE_MANAGEMENT
+    case JSMSG_ERROR_WAS_SUPPRESSED: {
+      static constexpr JSErrorFormatString format = {
+          "JSMSG_ERROR_WAS_SUPPRESSED",
+          "An error was suppressed during disposal", 0, JSEXN_SUPPRESSEDERR};
+      return &format;
+    }
+#endif
     case JSMSG_DUPLICATE_VARIANT_SUBTAG: {
       static constexpr JSErrorFormatString format = {
           "JSMSG_DUPLICATE_VARIANT_SUBTAG",
@@ -1659,6 +1056,223 @@ static const JSErrorFormatString* ChromiumProfileErrorMessage(void* userRef,
       static constexpr JSErrorFormatString format = {
           "JSMSG_INVALID_DATETIME_OPTION", "Invalid option : option", 2,
           JSEXN_TYPEERR};
+      return &format;
+    }
+    case JSMSG_DISPOSE_NOT_CALLABLE: {
+      static constexpr JSErrorFormatString format = {
+          "JSMSG_DISPOSE_NOT_CALLABLE",
+          "Symbol(Symbol.dispose) is not a function",
+          0, JSEXN_TYPEERR};
+      return &format;
+    }
+    case JSMSG_DISPOSABLE_NOT_OBJ: {
+      static constexpr JSErrorFormatString format = {
+          "JSMSG_DISPOSABLE_NOT_OBJ",
+          "An object is expected with `using` declarations",
+          0, JSEXN_TYPEERR};
+      return &format;
+    }
+    case JSMSG_TYPED_ARRAY_BAD_HEX_STRING_LENGTH: {
+      static constexpr JSErrorFormatString format = {
+          "JSMSG_TYPED_ARRAY_BAD_HEX_STRING_LENGTH",
+          "Input string must contain hex characters in even length",
+          0, JSEXN_SYNTAXERR};
+      return &format;
+    }
+    case JSMSG_TYPED_ARRAY_BAD_INCOMPLETE_CHUNK: {
+      static constexpr JSErrorFormatString format = {
+          "JSMSG_TYPED_ARRAY_BAD_INCOMPLETE_CHUNK",
+          "The base64 input terminates with a single character, excluding padding (=).",
+          0, JSEXN_SYNTAXERR};
+      return &format;
+    }
+    case JSMSG_UNDECLARED_VAR: {
+      static constexpr JSErrorFormatString format = {
+          "JSMSG_UNDECLARED_VAR",
+          "{0} is not defined",
+          1, JSEXN_REFERENCEERR};
+      return &format;
+    }
+    case JSMSG_SYMBOL_TO_NUMBER: {
+      static constexpr JSErrorFormatString format = {
+          "JSMSG_SYMBOL_TO_NUMBER",
+          "Cannot convert a Symbol value to a number",
+          0, JSEXN_TYPEERR};
+      return &format;
+    }
+    case JSMSG_BIGINT_TO_NUMBER: {
+      static constexpr JSErrorFormatString format = {
+          "JSMSG_BIGINT_TO_NUMBER",
+          "Cannot convert a BigInt value to a number",
+          0, JSEXN_TYPEERR};
+      return &format;
+    }
+    case JSMSG_BIGINT_TOO_LARGE: {
+      static constexpr JSErrorFormatString format = {
+          "JSMSG_BIGINT_TOO_LARGE",
+          "Maximum BigInt size exceeded",
+          0, JSEXN_RANGEERR};
+      return &format;
+    }
+    case JSMSG_BIGINT_NEGATIVE_EXPONENT: {
+      static constexpr JSErrorFormatString format = {
+          "JSMSG_BIGINT_NEGATIVE_EXPONENT",
+          "Exponent must be positive",
+          0, JSEXN_RANGEERR};
+      return &format;
+    }
+    case JSMSG_BIGINT_NOT_SERIALIZABLE: {
+      static constexpr JSErrorFormatString format = {
+          "JSMSG_BIGINT_NOT_SERIALIZABLE",
+          "Do not know how to serialize a BigInt",
+          0, JSEXN_TYPEERR};
+      return &format;
+    }
+    case JSMSG_NESTING_GENERATOR: {
+      static constexpr JSErrorFormatString format = {
+          "JSMSG_NESTING_GENERATOR",
+          "Generator is already running",
+          0, JSEXN_TYPEERR};
+      return &format;
+    }
+    case JSMSG_EMPTY_ITERATOR_REDUCE: {
+      static constexpr JSErrorFormatString format = {
+          "JSMSG_EMPTY_ITERATOR_REDUCE",
+          "Reduce of a done iterator with no initial value",
+          0, JSEXN_TYPEERR};
+      return &format;
+    }
+    case JSMSG_REINIT_THIS: {
+      static constexpr JSErrorFormatString format = {
+          "JSMSG_REINIT_THIS",
+          "Super constructor may only be called once",
+          0, JSEXN_REFERENCEERR};
+      return &format;
+    }
+    case JSMSG_BAD_DERIVED_RETURN: {
+      static constexpr JSErrorFormatString format = {
+          "JSMSG_BAD_DERIVED_RETURN",
+          "Derived constructors may only return object or undefined",
+          1, JSEXN_TYPEERR};
+      return &format;
+    }
+    case JSMSG_WEAKMAP_KEY_CANT_BE_HELD_WEAKLY: {
+      static constexpr JSErrorFormatString format = {
+          "JSMSG_WEAKMAP_KEY_CANT_BE_HELD_WEAKLY",
+          "Invalid value used as weak map key",
+          1, JSEXN_TYPEERR};
+      return &format;
+    }
+    case JSMSG_WEAKMAP_KEY_MUST_BE_AN_OBJECT: {
+      static constexpr JSErrorFormatString format = {
+          "JSMSG_WEAKMAP_KEY_MUST_BE_AN_OBJECT",
+          "Invalid value used as weak map key",
+          1, JSEXN_TYPEERR};
+      return &format;
+    }
+    case JSMSG_WEAKSET_VAL_CANT_BE_HELD_WEAKLY: {
+      static constexpr JSErrorFormatString format = {
+          "JSMSG_WEAKSET_VAL_CANT_BE_HELD_WEAKLY",
+          "Invalid value used in weak set",
+          1, JSEXN_TYPEERR};
+      return &format;
+    }
+    case JSMSG_WEAKSET_VAL_MUST_BE_AN_OBJECT: {
+      static constexpr JSErrorFormatString format = {
+          "JSMSG_WEAKSET_VAL_MUST_BE_AN_OBJECT",
+          "Invalid value used in weak set",
+          1, JSEXN_TYPEERR};
+      return &format;
+    }
+    case JSMSG_NOT_A_CODEPOINT: {
+      static constexpr JSErrorFormatString format = {
+          "JSMSG_NOT_A_CODEPOINT",
+          "Invalid code point {0}",
+          1, JSEXN_RANGEERR};
+      return &format;
+    }
+    case JSMSG_REQUIRES_GLOBAL_REGEXP: {
+      static constexpr JSErrorFormatString format = {
+          "JSMSG_REQUIRES_GLOBAL_REGEXP",
+          "String.prototype.{0} called with a non-global RegExp argument",
+          1, JSEXN_TYPEERR};
+      return &format;
+    }
+    case JSMSG_BUILTIN_CTOR_NO_NEW: {
+      static constexpr JSErrorFormatString format = {
+          "JSMSG_BUILTIN_CTOR_NO_NEW",
+          "Constructor {0} requires 'new'",
+          1, JSEXN_TYPEERR};
+      return &format;
+    }
+    case JSMSG_BOGUS_CONSTRUCTOR: {
+      static constexpr JSErrorFormatString format = {
+          "JSMSG_BOGUS_CONSTRUCTOR",
+          "Abstract class {0} not directly constructable",
+          1, JSEXN_TYPEERR};
+      return &format;
+    }
+    case JSMSG_TYPED_ARRAY_CALL_OR_CONSTRUCT: {
+      static constexpr JSErrorFormatString format = {
+          "JSMSG_TYPED_ARRAY_CALL_OR_CONSTRUCT",
+          "Abstract class TypedArray not directly constructable",
+          1, JSEXN_TYPEERR};
+      return &format;
+    }
+    case JSMSG_JSON_RAW_EMPTY: {
+      static constexpr JSErrorFormatString format = {
+          "JSMSG_JSON_RAW_EMPTY",
+          "Invalid value for JSON.rawJSON",
+          0, JSEXN_SYNTAXERR};
+      return &format;
+    }
+    case JSMSG_JSON_RAW_ARRAY_OR_OBJECT: {
+      static constexpr JSErrorFormatString format = {
+          "JSMSG_JSON_RAW_ARRAY_OR_OBJECT",
+          "Invalid value for JSON.rawJSON",
+          0, JSEXN_SYNTAXERR};
+      return &format;
+    }
+    case JSMSG_JSON_RAW_WHITESPACE: {
+      static constexpr JSErrorFormatString format = {
+          "JSMSG_JSON_RAW_WHITESPACE",
+          "Invalid value for JSON.rawJSON",
+          0, JSEXN_SYNTAXERR};
+      return &format;
+    }
+    case JSMSG_SOURCE_ARRAY_TOO_LONG: {
+      static constexpr JSErrorFormatString format = {
+          "JSMSG_SOURCE_ARRAY_TOO_LONG",
+          "offset is out of bounds",
+          0, JSEXN_RANGEERR};
+      return &format;
+    }
+    case JSMSG_DEFINE_BAD_INDEX: {
+      static constexpr JSErrorFormatString format = {
+          "JSMSG_DEFINE_BAD_INDEX",
+          "Invalid typed array index",
+          0, JSEXN_TYPEERR};
+      return &format;
+    }
+    case JSMSG_BAD_WEAKREF_TARGET: {
+      static constexpr JSErrorFormatString format = {
+          "JSMSG_BAD_WEAKREF_TARGET",
+          "WeakRef: invalid target",
+          0, JSEXN_TYPEERR};
+      return &format;
+    }
+    case JSMSG_BAD_TOISOSTRING_PROP: {
+      static constexpr JSErrorFormatString format = {
+          "JSMSG_BAD_TOISOSTRING_PROP",
+          "toISOString is not a function",
+          0, JSEXN_TYPEERR};
+      return &format;
+    }
+    case JSMSG_INCOMPATIBLE_REGEXP_GETTER: {
+      static constexpr JSErrorFormatString format = {
+          "JSMSG_INCOMPATIBLE_REGEXP_GETTER",
+          "RegExp.prototype.{0} getter called on non-RegExp object",
+          2, JSEXN_TYPEERR};
       return &format;
     }
     case JSMSG_UNINITIALIZED_LEXICAL: {
@@ -1752,179 +1366,11 @@ static const JSErrorFormatString* ChromiumProfileErrorMessage(void* userRef,
           1, JSEXN_SYNTAXERR};
       return &format;
     }
-    case JSMSG_MISSING_PRIVATE_NAME: {
-      static constexpr JSErrorFormatString format = {
-          "JSMSG_MISSING_PRIVATE_NAME",
-          "Invalid or unexpected token",
-          0, JSEXN_SYNTAXERR};
-      return &format;
-    }
-    case JSMSG_MISSING_HEXDIGITS: {
-      static constexpr JSErrorFormatString format = {
-          "JSMSG_MISSING_HEXDIGITS",
-          "Invalid or unexpected token",
-          0, JSEXN_SYNTAXERR};
-      return &format;
-    }
-    case JSMSG_MISSING_BINARY_DIGITS: {
-      static constexpr JSErrorFormatString format = {
-          "JSMSG_MISSING_BINARY_DIGITS",
-          "Invalid or unexpected token",
-          0, JSEXN_SYNTAXERR};
-      return &format;
-    }
-    case JSMSG_MISSING_OCTAL_DIGITS: {
-      static constexpr JSErrorFormatString format = {
-          "JSMSG_MISSING_OCTAL_DIGITS",
-          "Invalid or unexpected token",
-          0, JSEXN_SYNTAXERR};
-      return &format;
-    }
-    case JSMSG_MISSING_EXPONENT: {
-      static constexpr JSErrorFormatString format = {
-          "JSMSG_MISSING_EXPONENT",
-          "Invalid or unexpected token",
-          0, JSEXN_SYNTAXERR};
-      return &format;
-    }
-    case JSMSG_BAD_ESCAPE: {
-      static constexpr JSErrorFormatString format = {
-          "JSMSG_BAD_ESCAPE",
-          "Invalid or unexpected token",
-          0, JSEXN_SYNTAXERR};
-      return &format;
-    }
-    case JSMSG_UNICODE_OVERFLOW: {
-      static constexpr JSErrorFormatString format = {
-          "JSMSG_UNICODE_OVERFLOW",
-          "Undefined Unicode code-point",
-          1, JSEXN_SYNTAXERR};
-      return &format;
-    }
-    case JSMSG_MALFORMED_ESCAPE: {
-      static constexpr JSErrorFormatString format = {
-          "JSMSG_MALFORMED_ESCAPE",
-          "Invalid {0} escape sequence",
-          1, JSEXN_SYNTAXERR};
-      return &format;
-    }
-    case JSMSG_STRICT_CODE_WITH: {
-      static constexpr JSErrorFormatString format = {
-          "JSMSG_STRICT_CODE_WITH",
-          "Strict mode code may not include a with statement",
-          0, JSEXN_SYNTAXERR};
-      return &format;
-    }
-    case JSMSG_BAD_DESTRUCT_TARGET: {
-      static constexpr JSErrorFormatString format = {
-          "JSMSG_BAD_DESTRUCT_TARGET",
-          "Invalid destructuring assignment target",
-          0, JSEXN_SYNTAXERR};
-      return &format;
-    }
-    case JSMSG_UNTERMINATED_REGEXP: {
-      static constexpr JSErrorFormatString format = {
-          "JSMSG_UNTERMINATED_REGEXP",
-          "Invalid regular expression: missing /",
-          0, JSEXN_SYNTAXERR};
-      return &format;
-    }
     case JSMSG_BAD_REGEXP_FLAG: {
       static constexpr JSErrorFormatString format = {
           "JSMSG_BAD_REGEXP_FLAG",
           "Invalid regular expression flags",
           1, JSEXN_SYNTAXERR};
-      return &format;
-    }
-    case JSMSG_BAD_LEFTSIDE_OF_ASS: {
-      static constexpr JSErrorFormatString format = {
-          "JSMSG_BAD_LEFTSIDE_OF_ASS",
-          "Invalid left-hand side in assignment",
-          0, JSEXN_SYNTAXERR};
-      return &format;
-    }
-    case JSMSG_TOUGH_BREAK: {
-      static constexpr JSErrorFormatString format = {
-          "JSMSG_TOUGH_BREAK",
-          "Illegal break statement",
-          0, JSEXN_SYNTAXERR};
-      return &format;
-    }
-    case JSMSG_BAD_CONTINUE: {
-      static constexpr JSErrorFormatString format = {
-          "JSMSG_BAD_CONTINUE",
-          "Illegal continue statement: no surrounding iteration statement",
-          0, JSEXN_SYNTAXERR};
-      return &format;
-    }
-    case JSMSG_DUPLICATE_CONSTRUCTOR: {
-      static constexpr JSErrorFormatString format = {
-          "JSMSG_DUPLICATE_CONSTRUCTOR",
-          "A class may only have one constructor",
-          0, JSEXN_SYNTAXERR};
-      return &format;
-    }
-    case JSMSG_BAD_CONST_DECL: {
-      static constexpr JSErrorFormatString format = {
-          "JSMSG_BAD_CONST_DECL",
-          "Missing initializer in const declaration",
-          0, JSEXN_SYNTAXERR};
-      return &format;
-    }
-    case JSMSG_BAD_DESTRUCT_DECL: {
-      static constexpr JSErrorFormatString format = {
-          "JSMSG_BAD_DESTRUCT_DECL",
-          "Missing initializer in destructuring declaration",
-          0, JSEXN_SYNTAXERR};
-      return &format;
-    }
-    case JSMSG_DUPLICATE_FORMAL: {
-      static constexpr JSErrorFormatString format = {
-          "JSMSG_DUPLICATE_FORMAL",
-          "Duplicate parameter name not allowed in this context",
-          1, JSEXN_SYNTAXERR};
-      return &format;
-    }
-    case JSMSG_IMPORT_DECL_AT_TOP_LEVEL: {
-      static constexpr JSErrorFormatString format = {
-          "JSMSG_IMPORT_DECL_AT_TOP_LEVEL",
-          "Cannot use import statement outside a module",
-          0, JSEXN_SYNTAXERR};
-      return &format;
-    }
-    case JSMSG_IMPORT_META_OUTSIDE_MODULE: {
-      static constexpr JSErrorFormatString format = {
-          "JSMSG_IMPORT_META_OUTSIDE_MODULE",
-          "Cannot use 'import.meta' outside a module",
-          0, JSEXN_SYNTAXERR};
-      return &format;
-    }
-    case JSMSG_LEXICAL_DECL_DEFINES_LET: {
-      static constexpr JSErrorFormatString format = {
-          "JSMSG_LEXICAL_DECL_DEFINES_LET",
-          "let is disallowed as a lexically bound name",
-          0, JSEXN_SYNTAXERR};
-      return &format;
-    }
-    case JSMSG_MISMATCHED_PLACEMENT: {
-      static constexpr JSErrorFormatString format = {
-          "JSMSG_MISMATCHED_PLACEMENT",
-          "Identifier '{1}' has already been declared",
-          2, JSEXN_SYNTAXERR};
-      return &format;
-    }
-    case JSMSG_BAD_OPTIONAL_TEMPLATE: {
-      static constexpr JSErrorFormatString format = {
-          "JSMSG_BAD_OPTIONAL_TEMPLATE",
-          "Invalid tagged template on optional chain",
-          0, JSEXN_SYNTAXERR};
-      return &format;
-    }
-    case JSMSG_PARAMETER_AFTER_REST: {
-      static constexpr JSErrorFormatString format = {
-          "JSMSG_PARAMETER_AFTER_REST",
-          "Rest parameter must be last formal parameter",
-          0, JSEXN_SYNTAXERR};
       return &format;
     }
     case JSMSG_REDECLARED_VAR: {
@@ -1934,304 +1380,10 @@ static const JSErrorFormatString* ChromiumProfileErrorMessage(void* userRef,
           2, JSEXN_SYNTAXERR};
       return &format;
     }
-    case JSMSG_BAD_NEW_OPTIONAL: {
-      static constexpr JSErrorFormatString format = {
-          "JSMSG_BAD_NEW_OPTIONAL",
-          "Invalid optional chain from new expression",
-          0, JSEXN_SYNTAXERR};
-      return &format;
-    }
-    case JSMSG_BAD_NEWTARGET: {
-      static constexpr JSErrorFormatString format = {
-          "JSMSG_BAD_NEWTARGET",
-          "new.target expression is not allowed here",
-          0, JSEXN_SYNTAXERR};
-      return &format;
-    }
-    case JSMSG_BAD_RETURN_OR_YIELD: {
-      static constexpr JSErrorFormatString format = {
-          "JSMSG_BAD_RETURN_OR_YIELD",
-          "Illegal return statement",
-          1, JSEXN_SYNTAXERR};
-      return &format;
-    }
-    case JSMSG_BAD_SUPER: {
-      static constexpr JSErrorFormatString format = {
-          "JSMSG_BAD_SUPER",
-          "'super' keyword unexpected here",
-          0, JSEXN_SYNTAXERR};
-      return &format;
-    }
-    case JSMSG_CATCH_OR_FINALLY: {
-      static constexpr JSErrorFormatString format = {
-          "JSMSG_CATCH_OR_FINALLY",
-          "Missing catch or finally after try",
-          0, JSEXN_SYNTAXERR};
-      return &format;
-    }
-    case JSMSG_NUMBER_END_WITH_UNDERSCORE: {
-      static constexpr JSErrorFormatString format = {
-          "JSMSG_NUMBER_END_WITH_UNDERSCORE",
-          "Numeric separators are not allowed at the end of numeric literals",
-          0, JSEXN_SYNTAXERR};
-      return &format;
-    }
-    case JSMSG_NUMBER_MULTIPLE_ADJACENT_UNDERSCORES: {
-      static constexpr JSErrorFormatString format = {
-          "JSMSG_NUMBER_MULTIPLE_ADJACENT_UNDERSCORES",
-          "Only one underscore is allowed as numeric separator",
-          0, JSEXN_SYNTAXERR};
-      return &format;
-    }
-    case JSMSG_TEMPLSTR_UNTERM_EXPR: {
-      static constexpr JSErrorFormatString format = {
-          "JSMSG_TEMPLSTR_UNTERM_EXPR",
-          "Missing } in template expression",
-          0, JSEXN_SYNTAXERR};
-      return &format;
-    }
-    case JSMSG_MISSING_PRIVATE_DECL: {
-      static constexpr JSErrorFormatString format = {
-          "JSMSG_MISSING_PRIVATE_DECL",
-          "Private field '{0}' must be declared in an enclosing class",
-          1, JSEXN_SYNTAXERR};
-      return &format;
-    }
-    case JSMSG_AWAIT_OUTSIDE_ASYNC_OR_MODULE: {
-      static constexpr JSErrorFormatString format = {
-          "JSMSG_AWAIT_OUTSIDE_ASYNC_OR_MODULE",
-          "await is only valid in async functions and the top level bodies of modules",
-          0, JSEXN_SYNTAXERR};
-      return &format;
-    }
-    case JSMSG_RESERVED_ID: {
-      static constexpr JSErrorFormatString format = {
-          "JSMSG_RESERVED_ID",
-          "Unexpected strict mode reserved word",
-          1, JSEXN_SYNTAXERR};
-      return &format;
-    }
-    case JSMSG_BAD_STRICT_ASSIGN: {
-      static constexpr JSErrorFormatString format = {
-          "JSMSG_BAD_STRICT_ASSIGN",
-          "Unexpected eval or arguments in strict mode",
-          1, JSEXN_SYNTAXERR};
-      return &format;
-    }
-    case JSMSG_DEPRECATED_DELETE_OPERAND: {
-      static constexpr JSErrorFormatString format = {
-          "JSMSG_DEPRECATED_DELETE_OPERAND",
-          "Delete of an unqualified identifier in strict mode.",
-          0, JSEXN_SYNTAXERR};
-      return &format;
-    }
-    case JSMSG_DEPRECATED_OCTAL_LITERAL: {
-      static constexpr JSErrorFormatString format = {
-          "JSMSG_DEPRECATED_OCTAL_LITERAL",
-          "Octal literals are not allowed in strict mode.",
-          0, JSEXN_SYNTAXERR};
-      return &format;
-    }
-    case JSMSG_BAD_POW_LEFTSIDE: {
-      static constexpr JSErrorFormatString format = {
-          "JSMSG_BAD_POW_LEFTSIDE",
-          "Unary operator used immediately before exponentiation expression. Parenthesis must be used to disambiguate operator precedence",
-          0, JSEXN_SYNTAXERR};
-      return &format;
-    }
-    case JSMSG_STRICT_NON_SIMPLE_PARAMS: {
-      static constexpr JSErrorFormatString format = {
-          "JSMSG_STRICT_NON_SIMPLE_PARAMS",
-          "Illegal 'use strict' directive in function with non-simple parameter list",
-          1, JSEXN_SYNTAXERR};
-      return &format;
-    }
-    case JSMSG_FUNCTION_LABEL: {
-      static constexpr JSErrorFormatString format = {
-          "JSMSG_FUNCTION_LABEL",
-          "In strict mode code, functions can only be declared at top level or inside a block.",
-          0, JSEXN_SYNTAXERR};
-      return &format;
-    }
-    case JSMSG_SLOPPY_FUNCTION_LABEL: {
-      static constexpr JSErrorFormatString format = {
-          "JSMSG_SLOPPY_FUNCTION_LABEL",
-          "In non-strict mode code, functions can only be declared at top level, inside a block, or as the body of an if statement.",
-          0, JSEXN_SYNTAXERR};
-      return &format;
-    }
-    case JSMSG_GENERATOR_LABEL: {
-      static constexpr JSErrorFormatString format = {
-          "JSMSG_GENERATOR_LABEL",
-          "Generators can only be declared at the top level or inside a block.",
-          0, JSEXN_SYNTAXERR};
-      return &format;
-    }
-    case JSMSG_BAD_DUP_ARGS: {
-      static constexpr JSErrorFormatString format = {
-          "JSMSG_BAD_DUP_ARGS",
-          "Duplicate parameter name not allowed in this context",
-          0, JSEXN_SYNTAXERR};
-      return &format;
-    }
-    case JSMSG_BAD_SUPERCALL: {
-      static constexpr JSErrorFormatString format = {
-          "JSMSG_BAD_SUPERCALL",
-          "'super' keyword unexpected here",
-          0, JSEXN_SYNTAXERR};
-      return &format;
-    }
-    case JSMSG_BAD_SUPERPROP: {
-      static constexpr JSErrorFormatString format = {
-          "JSMSG_BAD_SUPERPROP",
-          "'super' keyword unexpected here",
-          1, JSEXN_SYNTAXERR};
-      return &format;
-    }
-    case JSMSG_DUPLICATE_PROTO_PROPERTY: {
-      static constexpr JSErrorFormatString format = {
-          "JSMSG_DUPLICATE_PROTO_PROPERTY",
-          "Duplicate __proto__ fields are not allowed in object literals",
-          0, JSEXN_SYNTAXERR};
-      return &format;
-    }
-    case JSMSG_UNTERMINATED_COMMENT: {
-      static constexpr JSErrorFormatString format = {
-          "JSMSG_UNTERMINATED_COMMENT",
-          "Invalid or unexpected token",
-          0, JSEXN_SYNTAXERR};
-      return &format;
-    }
     case JSMSG_BIGINT_INVALID_SYNTAX: {
       static constexpr JSErrorFormatString format = {
           "JSMSG_BIGINT_INVALID_SYNTAX",
           "Invalid or unexpected token",
-          0, JSEXN_SYNTAXERR};
-      return &format;
-    }
-    case JSMSG_EOL_BEFORE_END_OF_STRING: {
-      static constexpr JSErrorFormatString format = {
-          "JSMSG_EOL_BEFORE_END_OF_STRING",
-          "Invalid or unexpected token",
-          1, JSEXN_SYNTAXERR};
-      return &format;
-    }
-    case JSMSG_REST_WITH_COMMA: {
-      static constexpr JSErrorFormatString format = {
-          "JSMSG_REST_WITH_COMMA",
-          "Rest element must be last element",
-          0, JSEXN_SYNTAXERR};
-      return &format;
-    }
-    case JSMSG_REST_WITH_DEFAULT: {
-      static constexpr JSErrorFormatString format = {
-          "JSMSG_REST_WITH_DEFAULT",
-          "Rest parameter may not have a default initializer",
-          0, JSEXN_SYNTAXERR};
-      return &format;
-    }
-    case JSMSG_BAD_ARGUMENTS: {
-      static constexpr JSErrorFormatString format = {
-          "JSMSG_BAD_ARGUMENTS",
-          "'arguments' is not allowed in class field initializer or static initialization block",
-          0, JSEXN_SYNTAXERR};
-      return &format;
-    }
-    case JSMSG_CLASS_STATIC_PROTO: {
-      static constexpr JSErrorFormatString format = {
-          "JSMSG_CLASS_STATIC_PROTO",
-          "Classes may not have a static property named 'prototype'",
-          0, JSEXN_SYNTAXERR};
-      return &format;
-    }
-    case JSMSG_INVALID_FOR_IN_DECL_WITH_INIT: {
-      static constexpr JSErrorFormatString format = {
-          "JSMSG_INVALID_FOR_IN_DECL_WITH_INIT",
-          "for-in loop variable declaration may not have an initializer.",
-          0, JSEXN_SYNTAXERR};
-      return &format;
-    }
-    case JSMSG_IN_AFTER_LEXICAL_FOR_DECL: {
-      static constexpr JSErrorFormatString format = {
-          "JSMSG_IN_AFTER_LEXICAL_FOR_DECL",
-          "for-in loop variable declaration may not have an initializer.",
-          0, JSEXN_SYNTAXERR};
-      return &format;
-    }
-    case JSMSG_FOR_AWAIT_OUTSIDE_ASYNC: {
-      static constexpr JSErrorFormatString format = {
-          "JSMSG_FOR_AWAIT_OUTSIDE_ASYNC",
-          "Unexpected reserved word",
-          0, JSEXN_SYNTAXERR};
-      return &format;
-    }
-    case JSMSG_TOO_MANY_DEFAULTS: {
-      static constexpr JSErrorFormatString format = {
-          "JSMSG_TOO_MANY_DEFAULTS",
-          "More than one default clause in switch statement",
-          0, JSEXN_SYNTAXERR};
-      return &format;
-    }
-    case JSMSG_LINE_BREAK_AFTER_THROW: {
-      static constexpr JSErrorFormatString format = {
-          "JSMSG_LINE_BREAK_AFTER_THROW",
-          "Illegal newline after throw",
-          0, JSEXN_SYNTAXERR};
-      return &format;
-    }
-    case JSMSG_BAD_STRICT_ASSIGN_ARGUMENTS: {
-      static constexpr JSErrorFormatString format = {
-          "JSMSG_BAD_STRICT_ASSIGN_ARGUMENTS",
-          "Unexpected eval or arguments in strict mode",
-          0, JSEXN_SYNTAXERR};
-      return &format;
-    }
-    case JSMSG_BAD_STRICT_ASSIGN_EVAL: {
-      static constexpr JSErrorFormatString format = {
-          "JSMSG_BAD_STRICT_ASSIGN_EVAL",
-          "Unexpected eval or arguments in strict mode",
-          0, JSEXN_SYNTAXERR};
-      return &format;
-    }
-    case JSMSG_PRIVATE_DELETE: {
-      static constexpr JSErrorFormatString format = {
-          "JSMSG_PRIVATE_DELETE",
-          "Private fields can not be deleted",
-          0, JSEXN_SYNTAXERR};
-      return &format;
-    }
-    case JSMSG_BAD_DESTRUCT_ASS: {
-      static constexpr JSErrorFormatString format = {
-          "JSMSG_BAD_DESTRUCT_ASS",
-          "Invalid left-hand side in assignment",
-          0, JSEXN_SYNTAXERR};
-      return &format;
-    }
-    case JSMSG_BAD_DESTRUCT_PARENS: {
-      static constexpr JSErrorFormatString format = {
-          "JSMSG_BAD_DESTRUCT_PARENS",
-          "Invalid destructuring assignment target",
-          0, JSEXN_SYNTAXERR};
-      return &format;
-    }
-    case JSMSG_BAD_FOR_LEFTSIDE: {
-      static constexpr JSErrorFormatString format = {
-          "JSMSG_BAD_FOR_LEFTSIDE",
-          "Invalid left-hand side in for-loop",
-          0, JSEXN_SYNTAXERR};
-      return &format;
-    }
-    case JSMSG_UNEXPECTED_PARAMLIST_END: {
-      static constexpr JSErrorFormatString format = {
-          "JSMSG_UNEXPECTED_PARAMLIST_END",
-          "Unexpected end of arg string",
-          0, JSEXN_SYNTAXERR};
-      return &format;
-    }
-    case JSMSG_PARAMLIST_ENDS_EARLY: {
-      static constexpr JSErrorFormatString format = {
-          "JSMSG_PARAMLIST_ENDS_EARLY",
-          "Arg string terminates parameters early",
           0, JSEXN_SYNTAXERR};
       return &format;
     }

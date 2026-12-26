@@ -130,6 +130,8 @@ if CONFIG["ENABLE_EXPLICIT_RESOURCE_MANAGEMENT"]:
 # Interpreter.cpp is gigantic and destroys incremental build times for any files
 # unlucky enough to be unified with it.
 SOURCES += [
+    "ChromiumCallSite.cpp",
+    "ChromiumErrors.cpp",
     "Interpreter.cpp",
     "ProfilingStack.cpp",
 ]

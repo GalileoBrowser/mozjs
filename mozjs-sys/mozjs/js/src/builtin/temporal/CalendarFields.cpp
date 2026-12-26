@@ -17,6 +17,7 @@
 #include "NamespaceImports.h"
 
 #include "builtin/temporal/Calendar.h"
+#include "builtin/temporal/ChromiumTemporal.h"
 #include "builtin/temporal/Era.h"
 #include "builtin/temporal/Temporal.h"
 #include "builtin/temporal/TemporalParser.h"
@@ -32,6 +33,7 @@
 #include "js/Value.h"
 #include "util/Text.h"
 #include "vm/BytecodeUtil.h"
+#include "vm/ChromiumErrors.h"
 #include "vm/JSAtomState.h"
 #include "vm/JSContext.h"
 #include "vm/JSObject.h"
@@ -260,6 +262,10 @@ static auto ParseMonthCode(const JSLinearString* linear) {
 static bool ParseMonthCode(JSContext* cx, Handle<Value> value,
                            MonthCodeField* result) {
   auto reportInvalidMonthCode = [&](JSLinearString* monthCode) {
+    if (UsesChromiumErrors(cx)) {
+      return ReportChromiumTemporalError(cx, JSEXN_RANGEERR,
+                                         "Month code out of range.");
+    }
     if (auto code = QuoteString(cx, monthCode)) {
       JS_ReportErrorNumberUTF8(cx, GetErrorMessage, nullptr,
                                JSMSG_TEMPORAL_CALENDAR_INVALID_MONTHCODE,
@@ -276,6 +282,10 @@ static bool ParseMonthCode(JSContext* cx, Handle<Value> value,
 
   // Step 2.
   if (!monthCode.isString()) {
+    if (UsesChromiumErrors(cx)) {
+      return ReportChromiumTemporalError(cx, JSEXN_TYPEERR,
+          "Month code out of range.");
+    }
     ReportValueError(cx, JSMSG_UNEXPECTED_TYPE, JSDVG_IGNORE_STACK, monthCode,
                      nullptr, "not a string");
     return false;
@@ -309,6 +319,10 @@ static bool ToOffsetString(JSContext* cx, Handle<Value> value,
 
   // Step 2.
   if (!offset.isString()) {
+    if (UsesChromiumErrors(cx)) {
+      return ReportChromiumTemporalError(cx, JSEXN_TYPEERR,
+          "Offset must be string.");
+    }
     ReportValueError(cx, JSMSG_UNEXPECTED_TYPE, JSDVG_IGNORE_STACK, offset,
                      nullptr, "not a string");
     return false;
@@ -368,6 +382,7 @@ static bool PrepareCalendarFields(
 
     // Steps 9.c-d.
     if (!value.isUndefined()) {
+      result.setHasExplicit();
       // Steps 9.c.i-ii. (Not applicable in our implementation.)
 
       // Steps 9.c.iii-ix.

@@ -75,6 +75,7 @@
  */
 
 #include "vm/BigIntType.h"
+#include "vm/ChromiumErrors.h"
 #include "vm/ConversionFailure.h"
 
 #include "mozilla/Casting.h"
@@ -3295,6 +3296,17 @@ bool BigInt::bitNotValue(JSContext* cx, HandleValue operand,
 }
 
 // BigInt proposal section 7.3
+void js::ReportInvalidBigIntString(JSContext* cx, HandleString string) {
+  if (UsesChromiumErrors(cx)) {
+    UniqueChars chars = EncodeChromiumMessage(cx, string);
+    ReportChromiumError(cx, JSEXN_SYNTAXERR, "Cannot convert % to a BigInt",
+                        {chars.get()});
+    return;
+  }
+  JS_ReportErrorNumberASCII(cx, GetErrorMessage, nullptr,
+                            JSMSG_BIGINT_INVALID_SYNTAX);
+}
+
 static BigInt* ToBigIntImpl(JSContext* cx, HandleValue val,
                             BigIntConversionFailure* failure,
                             MutableHandleValue diagnostic) {
@@ -3344,8 +3356,7 @@ static BigInt* ToBigIntImpl(JSContext* cx, HandleValue val,
         diagnostic.set(v);
         return nullptr;
       }
-      JS_ReportErrorNumberASCII(cx, GetErrorMessage, nullptr,
-                                JSMSG_BIGINT_INVALID_SYNTAX);
+      ReportInvalidBigIntString(cx, str);
       return nullptr;
     }
     return bi;
@@ -3354,6 +3365,12 @@ static BigInt* ToBigIntImpl(JSContext* cx, HandleValue val,
   if (failure) {
     *failure = BigIntConversionFailure::InvalidPrimitive;
     diagnostic.set(v);
+    return nullptr;
+  }
+  if (UsesChromiumErrors(cx)) {
+    UniqueChars value = ChromiumReceiverDescription(cx, v);
+    ReportChromiumError(cx, JSEXN_TYPEERR, "Cannot convert % to a BigInt",
+                        {value.get()});
     return nullptr;
   }
   ReportValueError(cx, JSMSG_CANT_CONVERT_TO, JSDVG_IGNORE_STACK, v, nullptr,

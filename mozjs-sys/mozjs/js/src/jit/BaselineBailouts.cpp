@@ -2079,7 +2079,8 @@ bool jit::FinishBailoutToBaseline(BaselineBailoutInfo* bailoutInfoArg) {
 
     case BailoutKind::ThrowCheckIsObject:
       MOZ_ASSERT(!cx->isExceptionPending());
-      return ThrowCheckIsObject(cx, CheckIsObjectKind::IteratorReturn);
+      return ThrowCheckIsObject(cx, UndefinedHandleValue,
+                                CheckIsObjectKind::IteratorReturn);
 
     case BailoutKind::ThrowProxyTrapMustReportSameValue:
     case BailoutKind::ThrowProxyTrapMustReportUndefined: {
@@ -2091,7 +2092,8 @@ bool jit::FinishBailoutToBaseline(BaselineBailoutInfo* bailoutInfoArg) {
               ? ScriptedProxyHandler::GetTrapValidationResult::
                     MustReportSameValue
               : ScriptedProxyHandler::GetTrapValidationResult::
-                    MustReportUndefined);
+                    MustReportUndefined,
+          nullptr, UndefinedHandleValue);
       return false;
     }
 

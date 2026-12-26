@@ -6,6 +6,8 @@
 
 #include "js/Exception.h"
 #include "js/friend/ErrorMessages.h"  // js::GetErrorMessage, JSMSG_*
+#include "vm/ChromiumCallSite.h"
+#include "vm/ChromiumErrors.h"
 #include "vm/Interpreter.h"
 #include "vm/Iteration.h"
 #include "vm/JSContext.h"
@@ -20,6 +22,11 @@ using JS::ForOfIterator;
 bool ForOfIterator::init(HandleValue iterable,
                          NonIterableBehavior nonIterableBehavior) {
   JSContext* cx = cx_;
+  const bool chromium = cx->realm()->creationOptions().chromiumProfile();
+  if (chromium && iterable.isNullOrUndefined()) {
+    ReportChromiumNotIterable(cx, iterable, UndefinedHandleValue);
+    return false;
+  }
   RootedObject iterableObj(cx, ToObject(cx, iterable));
   if (!iterableObj) {
     return false;
@@ -55,6 +62,15 @@ bool ForOfIterator::init(HandleValue iterable,
   // throw an inscrutable error message about |method| rather than this nice
   // one about |obj|.
   if (!callee.isObject() || !callee.toObject().isCallable()) {
+    if (chromium) {
+      RootedValue items(cx, ObjectValue(*iterableObj));
+      bool handled = false;
+      if (!ReportChromiumBuiltinItems(cx, items, callee, &handled) || handled) {
+        return false;
+      }
+      ReportChromiumNotIterable(cx, iterable, callee);
+      return false;
+    }
     UniqueChars bytes =
         DecompileValueGenerator(cx, JSDVG_SEARCH_STACK, iterable, nullptr);
     if (!bytes) {
@@ -71,7 +87,13 @@ bool ForOfIterator::init(HandleValue iterable,
   }
 
   if (!res.isObject()) {
-    return ThrowCheckIsObject(cx, CheckIsObjectKind::GetIterator);
+    if (chromium) {
+      bool handled = false;
+      if (!ReportChromiumBuiltinItems(cx, res, callee, &handled) || handled) {
+        return false;
+      }
+    }
+    return ThrowCheckIsObject(cx, res, CheckIsObjectKind::GetIterator);
   }
 
   RootedObject iteratorObj(cx, &res.toObject());
@@ -125,7 +147,7 @@ bool ForOfIterator::next(MutableHandleValue vp, bool* done) {
   }
 
   if (!v.isObject()) {
-    return ThrowCheckIsObject(cx_, CheckIsObjectKind::IteratorNext);
+    return ThrowCheckIsObject(cx_, v, CheckIsObjectKind::IteratorNext);
   }
 
   RootedObject resultObj(cx_, &v.toObject());

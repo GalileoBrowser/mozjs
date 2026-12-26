@@ -28,6 +28,7 @@
 #include "proxy/ScriptedProxyHandler.h"
 #include "util/Unicode.h"
 #include "vm/ArrayObject.h"
+#include "vm/ChromiumErrors.h"
 #include "vm/Compartment.h"
 #include "vm/DateObject.h"
 #include "vm/Float16.h"
@@ -719,8 +720,12 @@ bool SetArrayLength(JSContext* cx, HandleObject obj, HandleValue value,
   //
   // So, perform ArraySetLength if and only if "length" is writable.
   if (array->lengthIsWritable()) {
+    RootedValue length(cx, value);
+    if (UsesChromiumErrors(cx) && !ConvertChromiumArrayLength(cx, &length)) {
+      return false;
+    }
     Rooted<PropertyDescriptor> desc(
-        cx, PropertyDescriptor::Data(value, JS::PropertyAttribute::Writable));
+        cx, PropertyDescriptor::Data(length, JS::PropertyAttribute::Writable));
     if (!ArraySetLength(cx, array, id, desc, result)) {
       return false;
     }
@@ -1896,8 +1901,8 @@ bool CheckProxyGetByValueResult(JSContext* cx, HandleObject obj,
   auto validation =
       ScriptedProxyHandler::checkGetTrapResult(cx, obj, rootedId, value);
   if (validation != ScriptedProxyHandler::GetTrapValidationResult::OK) {
-    ScriptedProxyHandler::reportGetTrapValidationError(cx, rootedId,
-                                                       validation);
+    ScriptedProxyHandler::reportGetTrapValidationError(cx, rootedId, validation,
+                                                       obj, value);
     return false;
   }
   result.set(value);
@@ -2736,8 +2741,7 @@ bool DoStringToInt64(JSContext* cx, HandleString str, uint64_t* res) {
   JS_TRY_VAR_OR_RETURN_FALSE(cx, bi, js::StringToBigInt(cx, str));
 
   if (!bi) {
-    JS_ReportErrorNumberASCII(cx, GetErrorMessage, nullptr,
-                              JSMSG_BIGINT_INVALID_SYNTAX);
+    ReportInvalidBigIntString(cx, str);
     return false;
   }
 

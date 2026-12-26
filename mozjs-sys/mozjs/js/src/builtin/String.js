@@ -757,6 +757,9 @@ function String_repeat(count) {
 function String_iterator() {
   // Step 1.
   if (IsNullOrUndefined(this)) {
+    if (IsChromiumRealm()) {
+      ThrowIncompatibleMethod("[Symbol.iterator]", this);
+    }
     ThrowTypeError(
       JSMSG_INCOMPATIBLE_PROTO2,
       "String",

@@ -41,6 +41,7 @@
 
 #include "gc/Marking-inl.h"
 #include "vm/GeckoProfiler-inl.h"
+#include "vm/ChromiumErrors.h"
 
 using namespace js;
 
@@ -1336,6 +1337,10 @@ static JSLinearString* EnsureLinear(
   return linear;
 }
 
+uint32_t JSString::maxLengthOfRealm(JSContext* cx) {
+  return cx && UsesChromiumErrors(cx) ? CHROMIUM_MAX_LENGTH : MAX_LENGTH;
+}
+
 template <AllowGC allowGC>
 JSString* js::ConcatStrings(
     JSContext* cx, typename MaybeRooted<JSString*, allowGC>::HandleType left,
@@ -1354,7 +1359,8 @@ JSString* js::ConcatStrings(
   }
 
   size_t wholeLength = leftLen + rightLen;
-  if (MOZ_UNLIKELY(wholeLength > JSString::MAX_LENGTH)) {
+  if (MOZ_UNLIKELY(wholeLength > JSString::CHROMIUM_MAX_LENGTH) &&
+      wholeLength > JSString::maxLengthOfRealm(cx)) {
     // Don't report an exception if GC is not allowed, just return nullptr.
     if (allowGC) {
       js::ReportOversizedAllocation(cx, JSMSG_ALLOC_OVERFLOW);

@@ -23,6 +23,7 @@
 #include "builtin/Number.h"
 #include "builtin/temporal/Calendar.h"
 #include "builtin/temporal/CalendarFields.h"
+#include "builtin/temporal/ChromiumTemporal.h"
 #include "builtin/temporal/Instant.h"
 #include "builtin/temporal/Int96.h"
 #include "builtin/temporal/PlainDate.h"
@@ -51,6 +52,7 @@
 #include "js/Value.h"
 #include "util/StringBuilder.h"
 #include "vm/BytecodeUtil.h"
+#include "vm/ChromiumErrors.h"
 #include "vm/GlobalObject.h"
 #include "vm/Int128.h"
 #include "vm/JSAtomState.h"
@@ -371,6 +373,11 @@ static bool Add24HourDaysToTimeDuration(JSContext* cx, const TimeDuration& d,
 
   // Step 1.
   if (days > TimeDuration::max().toDays()) {
+    if (UsesChromiumErrors(cx)) {
+      return ReportChromiumTemporalError(
+          cx, JSEXN_RANGEERR,
+          "SubtractTimeDuration exceeded a valid Duration range.");
+    }
     JS_ReportErrorNumberASCII(cx, GetErrorMessage, nullptr,
                               JSMSG_TEMPORAL_DURATION_INVALID_NORMALIZED_TIME);
     return false;
@@ -378,6 +385,11 @@ static bool Add24HourDaysToTimeDuration(JSContext* cx, const TimeDuration& d,
 
   auto timeDurationDays = TimeDuration::fromDays(days);
   if (!IsValidTimeDuration(timeDurationDays)) {
+    if (UsesChromiumErrors(cx)) {
+      return ReportChromiumTemporalError(
+          cx, JSEXN_RANGEERR,
+          "SubtractTimeDuration exceeded a valid Duration range.");
+    }
     JS_ReportErrorNumberASCII(cx, GetErrorMessage, nullptr,
                               JSMSG_TEMPORAL_DURATION_INVALID_NORMALIZED_TIME);
     return false;
@@ -386,6 +398,11 @@ static bool Add24HourDaysToTimeDuration(JSContext* cx, const TimeDuration& d,
   // Step 2.
   auto sum = d + timeDurationDays;
   if (!IsValidTimeDuration(sum)) {
+    if (UsesChromiumErrors(cx)) {
+      return ReportChromiumTemporalError(
+          cx, JSEXN_RANGEERR,
+          "SubtractTimeDuration exceeded a valid Duration range.");
+    }
     JS_ReportErrorNumberASCII(cx, GetErrorMessage, nullptr,
                               JSMSG_TEMPORAL_DURATION_INVALID_NORMALIZED_TIME);
     return false;
@@ -926,6 +943,28 @@ bool js::temporal::IsValidDuration(const InternalDuration& duration) {
 }
 #endif
 
+// The length of a duration depends on the date it is relative to.
+static void ReportUncomparableDuration(JSContext* cx) {
+  if (UsesChromiumErrors(cx)) {
+    const char* text = "";
+    if (IsRunningChromiumTemporalFunction(cx, "Duration.prototype.round")) {
+      text =
+          "largestUnit when rounding Duration was not the largest provided "
+          "unit";
+    } else if (IsRunningChromiumTemporalFunction(cx,
+                                                 "Duration.prototype.add") ||
+               IsRunningChromiumTemporalFunction(
+                   cx, "Duration.prototype.subtract")) {
+      text =
+          "Largest unit cannot be a calendar unit when adding two durations.";
+    }
+    ReportChromiumTemporalError(cx, JSEXN_RANGEERR, text);
+    return;
+  }
+  JS_ReportErrorNumberASCII(cx, GetErrorMessage, nullptr,
+                            JSMSG_TEMPORAL_DURATION_UNCOMPARABLE, "relativeTo");
+}
+
 static bool ThrowInvalidDurationPart(JSContext* cx, double value,
                                      const char* name, unsigned errorNumber) {
   ToCStringBuf cbuf;
@@ -1276,6 +1315,12 @@ static bool ToTemporalPartialDurationRecord(
       if (!ToIntegerIfIntegral(cx, name, value, num)) {
         return false;
       }
+      if (std::abs(*num) >= double(uint64_t(1) << 63) &&
+          name != cx->names().microseconds && name != cx->names().nanoseconds &&
+          UsesChromiumErrors(cx)) {
+        return ReportChromiumTemporalError(cx, JSEXN_RANGEERR,
+                                           "Duration field out of range.");
+      }
     }
     return true;
   };
@@ -1357,6 +1402,10 @@ bool js::temporal::ToTemporalDuration(JSContext* cx, Handle<Value> item,
 
   // Step 2.a.
   if (!item.isString()) {
+    if (UsesChromiumErrors(cx)) {
+      return ReportChromiumTemporalError(cx, JSEXN_TYPEERR,
+          "Duration argument must be Duration or string.");
+    }
     ReportValueError(cx, JSMSG_UNEXPECTED_TYPE, JSDVG_IGNORE_STACK, item,
                      nullptr, "not a string");
     return false;
@@ -1388,9 +1437,7 @@ static bool DateDurationDays(JSContext* cx, const DateDuration& duration,
 
   // Moved from caller.
   if (!plainRelativeTo) {
-    JS_ReportErrorNumberASCII(cx, GetErrorMessage, nullptr,
-                              JSMSG_TEMPORAL_DURATION_UNCOMPARABLE,
-                              "relativeTo");
+    ReportUncomparableDuration(cx);
     return false;
   }
 
@@ -1798,6 +1845,10 @@ static bool GetTemporalRelativeToOption(
   } else {
     // Step 6.a.
     if (!value.isString()) {
+      if (UsesChromiumErrors(cx)) {
+        return ReportChromiumTemporalError(cx, JSEXN_TYPEERR,
+            "relativeTo must be object or string.");
+      }
       ReportValueError(cx, JSMSG_UNEXPECTED_TYPE, JSDVG_IGNORE_STACK, value,
                        nullptr, "not a string");
       return false;
@@ -1942,6 +1993,11 @@ static bool RoundTimeDuration(JSContext* cx, const TimeDuration& duration,
   auto rounded =
       RoundTimeDurationToIncrement(duration, unit, increment, roundingMode);
   if (!IsValidTimeDuration(rounded)) {
+    if (UsesChromiumErrors(cx)) {
+      return ReportChromiumTemporalError(
+          cx, JSEXN_RANGEERR,
+          "TimeDuration exceeds maxTimeDuration.");
+    }
     JS_ReportErrorNumberASCII(cx, GetErrorMessage, nullptr,
                               JSMSG_TEMPORAL_DURATION_INVALID_NORMALIZED_TIME);
     return false;
@@ -2899,9 +2955,7 @@ static bool AddDurations(JSContext* cx, TemporalAddDuration operation,
 
   // Step 6.
   if (largestUnit <= TemporalUnit::Week) {
-    JS_ReportErrorNumberASCII(cx, GetErrorMessage, nullptr,
-                              JSMSG_TEMPORAL_DURATION_UNCOMPARABLE,
-                              "relativeTo");
+    ReportUncomparableDuration(cx);
     return false;
   }
 
@@ -2914,6 +2968,11 @@ static bool AddDurations(JSContext* cx, TemporalAddDuration operation,
   // Step 9. (Inline AddTimeDuration)
   auto timeResult = d1 + d2;
   if (!IsValidTimeDuration(timeResult)) {
+    if (UsesChromiumErrors(cx)) {
+      return ReportChromiumTemporalError(
+          cx, JSEXN_RANGEERR,
+          "TimeDuration exceeds maxTimeDuration.");
+    }
     JS_ReportErrorNumberASCII(cx, GetErrorMessage, nullptr,
                               JSMSG_TEMPORAL_DURATION_INVALID_NORMALIZED_TIME);
     return false;
@@ -2943,6 +3002,7 @@ static bool AddDurations(JSContext* cx, TemporalAddDuration operation,
  */
 static bool DurationConstructor(JSContext* cx, unsigned argc, Value* vp) {
   CallArgs args = CallArgsFromVp(argc, vp);
+  AutoChromiumBuiltin builtin(cx, args);
 
   // Step 1.
   if (!ThrowIfNotConstructing(cx, args, "Temporal.Duration")) {
@@ -3036,6 +3096,7 @@ static bool DurationConstructor(JSContext* cx, unsigned argc, Value* vp) {
  */
 static bool Duration_from(JSContext* cx, unsigned argc, Value* vp) {
   CallArgs args = CallArgsFromVp(argc, vp);
+  AutoChromiumBuiltin builtin(cx, args);
 
   // Step 1.
   Duration result;
@@ -3057,6 +3118,7 @@ static bool Duration_from(JSContext* cx, unsigned argc, Value* vp) {
  */
 static bool Duration_compare(JSContext* cx, unsigned argc, Value* vp) {
   CallArgs args = CallArgsFromVp(argc, vp);
+  AutoChromiumBuiltin builtin(cx, args);
 
   // Step 1.
   Duration one;
@@ -3076,7 +3138,7 @@ static bool Duration_compare(JSContext* cx, unsigned argc, Value* vp) {
   if (args.hasDefined(2)) {
     // Step 3.
     Rooted<JSObject*> options(
-        cx, RequireObjectArg(cx, "options", "compare", args[2]));
+        cx, RequireTemporalObjectArg(cx, "options", "compare", args[2]));
     if (!options) {
       return false;
     }
@@ -3170,6 +3232,7 @@ static bool Duration_years(JSContext* cx, const CallArgs& args) {
 static bool Duration_years(JSContext* cx, unsigned argc, Value* vp) {
   // Steps 1-2.
   CallArgs args = CallArgsFromVp(argc, vp);
+  AutoChromiumBuiltin builtin(cx, args);
   return CallNonGenericMethod<IsDuration, Duration_years>(cx, args);
 }
 
@@ -3189,6 +3252,7 @@ static bool Duration_months(JSContext* cx, const CallArgs& args) {
 static bool Duration_months(JSContext* cx, unsigned argc, Value* vp) {
   // Steps 1-2.
   CallArgs args = CallArgsFromVp(argc, vp);
+  AutoChromiumBuiltin builtin(cx, args);
   return CallNonGenericMethod<IsDuration, Duration_months>(cx, args);
 }
 
@@ -3208,6 +3272,7 @@ static bool Duration_weeks(JSContext* cx, const CallArgs& args) {
 static bool Duration_weeks(JSContext* cx, unsigned argc, Value* vp) {
   // Steps 1-2.
   CallArgs args = CallArgsFromVp(argc, vp);
+  AutoChromiumBuiltin builtin(cx, args);
   return CallNonGenericMethod<IsDuration, Duration_weeks>(cx, args);
 }
 
@@ -3227,6 +3292,7 @@ static bool Duration_days(JSContext* cx, const CallArgs& args) {
 static bool Duration_days(JSContext* cx, unsigned argc, Value* vp) {
   // Steps 1-2.
   CallArgs args = CallArgsFromVp(argc, vp);
+  AutoChromiumBuiltin builtin(cx, args);
   return CallNonGenericMethod<IsDuration, Duration_days>(cx, args);
 }
 
@@ -3246,6 +3312,7 @@ static bool Duration_hours(JSContext* cx, const CallArgs& args) {
 static bool Duration_hours(JSContext* cx, unsigned argc, Value* vp) {
   // Steps 1-2.
   CallArgs args = CallArgsFromVp(argc, vp);
+  AutoChromiumBuiltin builtin(cx, args);
   return CallNonGenericMethod<IsDuration, Duration_hours>(cx, args);
 }
 
@@ -3265,6 +3332,7 @@ static bool Duration_minutes(JSContext* cx, const CallArgs& args) {
 static bool Duration_minutes(JSContext* cx, unsigned argc, Value* vp) {
   // Steps 1-2.
   CallArgs args = CallArgsFromVp(argc, vp);
+  AutoChromiumBuiltin builtin(cx, args);
   return CallNonGenericMethod<IsDuration, Duration_minutes>(cx, args);
 }
 
@@ -3284,6 +3352,7 @@ static bool Duration_seconds(JSContext* cx, const CallArgs& args) {
 static bool Duration_seconds(JSContext* cx, unsigned argc, Value* vp) {
   // Steps 1-2.
   CallArgs args = CallArgsFromVp(argc, vp);
+  AutoChromiumBuiltin builtin(cx, args);
   return CallNonGenericMethod<IsDuration, Duration_seconds>(cx, args);
 }
 
@@ -3303,6 +3372,7 @@ static bool Duration_milliseconds(JSContext* cx, const CallArgs& args) {
 static bool Duration_milliseconds(JSContext* cx, unsigned argc, Value* vp) {
   // Steps 1-2.
   CallArgs args = CallArgsFromVp(argc, vp);
+  AutoChromiumBuiltin builtin(cx, args);
   return CallNonGenericMethod<IsDuration, Duration_milliseconds>(cx, args);
 }
 
@@ -3322,6 +3392,7 @@ static bool Duration_microseconds(JSContext* cx, const CallArgs& args) {
 static bool Duration_microseconds(JSContext* cx, unsigned argc, Value* vp) {
   // Steps 1-2.
   CallArgs args = CallArgsFromVp(argc, vp);
+  AutoChromiumBuiltin builtin(cx, args);
   return CallNonGenericMethod<IsDuration, Duration_microseconds>(cx, args);
 }
 
@@ -3341,6 +3412,7 @@ static bool Duration_nanoseconds(JSContext* cx, const CallArgs& args) {
 static bool Duration_nanoseconds(JSContext* cx, unsigned argc, Value* vp) {
   // Steps 1-2.
   CallArgs args = CallArgsFromVp(argc, vp);
+  AutoChromiumBuiltin builtin(cx, args);
   return CallNonGenericMethod<IsDuration, Duration_nanoseconds>(cx, args);
 }
 
@@ -3361,6 +3433,7 @@ static bool Duration_sign(JSContext* cx, const CallArgs& args) {
 static bool Duration_sign(JSContext* cx, unsigned argc, Value* vp) {
   // Steps 1-2.
   CallArgs args = CallArgsFromVp(argc, vp);
+  AutoChromiumBuiltin builtin(cx, args);
   return CallNonGenericMethod<IsDuration, Duration_sign>(cx, args);
 }
 
@@ -3381,6 +3454,7 @@ static bool Duration_blank(JSContext* cx, const CallArgs& args) {
 static bool Duration_blank(JSContext* cx, unsigned argc, Value* vp) {
   // Steps 1-2.
   CallArgs args = CallArgsFromVp(argc, vp);
+  AutoChromiumBuiltin builtin(cx, args);
   return CallNonGenericMethod<IsDuration, Duration_blank>(cx, args);
 }
 
@@ -3393,7 +3467,7 @@ static bool Duration_with(JSContext* cx, const CallArgs& args) {
 
   // Steps 3-23.
   Rooted<JSObject*> temporalDurationLike(
-      cx, RequireObjectArg(cx, "temporalDurationLike", "with", args.get(0)));
+      cx, RequireTemporalObjectArg(cx, "temporalDurationLike", "with", args.get(0)));
   if (!temporalDurationLike) {
     return false;
   }
@@ -3417,6 +3491,7 @@ static bool Duration_with(JSContext* cx, const CallArgs& args) {
 static bool Duration_with(JSContext* cx, unsigned argc, Value* vp) {
   // Steps 1-2.
   CallArgs args = CallArgsFromVp(argc, vp);
+  AutoChromiumBuiltin builtin(cx, args);
   return CallNonGenericMethod<IsDuration, Duration_with>(cx, args);
 }
 
@@ -3442,6 +3517,7 @@ static bool Duration_negated(JSContext* cx, const CallArgs& args) {
 static bool Duration_negated(JSContext* cx, unsigned argc, Value* vp) {
   // Steps 1-2.
   CallArgs args = CallArgsFromVp(argc, vp);
+  AutoChromiumBuiltin builtin(cx, args);
   return CallNonGenericMethod<IsDuration, Duration_negated>(cx, args);
 }
 
@@ -3467,6 +3543,7 @@ static bool Duration_abs(JSContext* cx, const CallArgs& args) {
 static bool Duration_abs(JSContext* cx, unsigned argc, Value* vp) {
   // Steps 1-2.
   CallArgs args = CallArgsFromVp(argc, vp);
+  AutoChromiumBuiltin builtin(cx, args);
   return CallNonGenericMethod<IsDuration, Duration_abs>(cx, args);
 }
 
@@ -3484,6 +3561,7 @@ static bool Duration_add(JSContext* cx, const CallArgs& args) {
 static bool Duration_add(JSContext* cx, unsigned argc, Value* vp) {
   // Steps 1-2.
   CallArgs args = CallArgsFromVp(argc, vp);
+  AutoChromiumBuiltin builtin(cx, args);
   return CallNonGenericMethod<IsDuration, Duration_add>(cx, args);
 }
 
@@ -3501,6 +3579,7 @@ static bool Duration_subtract(JSContext* cx, const CallArgs& args) {
 static bool Duration_subtract(JSContext* cx, unsigned argc, Value* vp) {
   // Steps 1-2.
   CallArgs args = CallArgsFromVp(argc, vp);
+  AutoChromiumBuiltin builtin(cx, args);
   return CallNonGenericMethod<IsDuration, Duration_subtract>(cx, args);
 }
 
@@ -3556,7 +3635,7 @@ static bool Duration_round(JSContext* cx, const CallArgs& args) {
   } else {
     // Steps 3 and 5.
     Rooted<JSObject*> options(
-        cx, RequireObjectArg(cx, "roundTo", "round", args.get(0)));
+        cx, RequireTemporalObjectArg(cx, "roundTo", "round", args.get(0)));
     if (!options) {
       return false;
     }
@@ -3637,6 +3716,10 @@ static bool Duration_round(JSContext* cx, const CallArgs& args) {
 
     // Step 23.
     if (largestUnit > smallestUnit) {
+      if (UsesChromiumErrors(cx)) {
+        return ReportChromiumTemporalError(
+            cx, JSEXN_RANGEERR, "smallestUnit is larger than largestUnit.");
+      }
       JS_ReportErrorNumberASCII(cx, GetErrorMessage, nullptr,
                                 JSMSG_TEMPORAL_INVALID_UNIT_RANGE);
       return false;
@@ -3657,6 +3740,12 @@ static bool Duration_round(JSContext* cx, const CallArgs& args) {
     // Step 26.
     if (roundingIncrement > Increment{1} && largestUnit != smallestUnit &&
         smallestUnit <= TemporalUnit::Day) {
+      if (UsesChromiumErrors(cx)) {
+        return ReportChromiumTemporalError(
+            cx, JSEXN_RANGEERR,
+            "roundingIncrement > 1 and largest_unit is not smallest_unit and "
+            "smallest_unit is date");
+      }
       Int32ToCStringBuf cbuf;
       const char* numStr =
           Int32ToCString(&cbuf, int32_t(roundingIncrement.value()));
@@ -3726,6 +3815,11 @@ static bool Duration_round(JSContext* cx, const CallArgs& args) {
 
     // Step 28.d. (Inlined AdjustDateDurationRecord)
     if (std::abs(targetTime.days) > TimeDuration::max().toDays()) {
+      if (UsesChromiumErrors(cx) &&
+          calendar.identifier() == CalendarId::ISO8601) {
+        return ReportChromiumTemporalError(cx, JSEXN_RANGEERR,
+                                           "epoch days exceed maximum range.");
+      }
       JS_ReportErrorNumberASCII(
           cx, GetErrorMessage, nullptr,
           JSMSG_TEMPORAL_DURATION_INVALID_NORMALIZED_TIME);
@@ -3784,9 +3878,7 @@ static bool Duration_round(JSContext* cx, const CallArgs& args) {
   // Step 29.
   if (existingLargestUnit < TemporalUnit::Day ||
       largestUnit < TemporalUnit::Day) {
-    JS_ReportErrorNumberASCII(cx, GetErrorMessage, nullptr,
-                              JSMSG_TEMPORAL_DURATION_UNCOMPARABLE,
-                              "relativeTo");
+    ReportUncomparableDuration(cx);
     return false;
   }
 
@@ -3854,6 +3946,7 @@ static bool Duration_round(JSContext* cx, const CallArgs& args) {
 static bool Duration_round(JSContext* cx, unsigned argc, Value* vp) {
   // Steps 1-2.
   CallArgs args = CallArgsFromVp(argc, vp);
+  AutoChromiumBuiltin builtin(cx, args);
   return CallNonGenericMethod<IsDuration, Duration_round>(cx, args);
 }
 
@@ -3883,7 +3976,7 @@ static bool Duration_total(JSContext* cx, const CallArgs& args) {
   } else {
     // Steps 3 and 5.
     Rooted<JSObject*> totalOf(
-        cx, RequireObjectArg(cx, "totalOf", "total", args.get(0)));
+        cx, RequireTemporalObjectArg(cx, "totalOf", "total", args.get(0)));
     if (!totalOf) {
       return false;
     }
@@ -3902,6 +3995,9 @@ static bool Duration_total(JSContext* cx, const CallArgs& args) {
     }
 
     if (unit == TemporalUnit::Unset) {
+      if (UsesChromiumErrors(cx)) {
+        return ReportMissingChromiumTemporalOption(cx, "unit");
+      }
       JS_ReportErrorNumberASCII(cx, GetErrorMessage, nullptr,
                                 JSMSG_TEMPORAL_MISSING_OPTION, "unit");
       return false;
@@ -3946,6 +4042,11 @@ static bool Duration_total(JSContext* cx, const CallArgs& args) {
 
     // Step 13.d. (Inlined AdjustDateDurationRecord)
     if (std::abs(targetTime.days) > TimeDuration::max().toDays()) {
+      if (UsesChromiumErrors(cx)) {
+        return ReportChromiumTemporalError(
+            cx, JSEXN_RANGEERR,
+            "Invalid DateDuration.");
+      }
       JS_ReportErrorNumberASCII(
           cx, GetErrorMessage, nullptr,
           JSMSG_TEMPORAL_DURATION_INVALID_NORMALIZED_TIME);
@@ -3981,9 +4082,7 @@ static bool Duration_total(JSContext* cx, const CallArgs& args) {
     // Steps 14.a-b.
     if (duration.years != 0 || duration.months != 0 || duration.weeks != 0 ||
         unit < TemporalUnit::Day) {
-      JS_ReportErrorNumberASCII(cx, GetErrorMessage, nullptr,
-                                JSMSG_TEMPORAL_DURATION_UNCOMPARABLE,
-                                "relativeTo");
+      ReportUncomparableDuration(cx);
       return false;
     }
 
@@ -4005,6 +4104,7 @@ static bool Duration_total(JSContext* cx, const CallArgs& args) {
 static bool Duration_total(JSContext* cx, unsigned argc, Value* vp) {
   // Steps 1-2.
   CallArgs args = CallArgsFromVp(argc, vp);
+  AutoChromiumBuiltin builtin(cx, args);
   return CallNonGenericMethod<IsDuration, Duration_total>(cx, args);
 }
 
@@ -4020,7 +4120,7 @@ static bool Duration_toString(JSContext* cx, const CallArgs& args) {
   if (args.hasDefined(0)) {
     // Step 3.
     Rooted<JSObject*> options(
-        cx, RequireObjectArg(cx, "options", "toString", args[0]));
+        cx, RequireTemporalObjectArg(cx, "options", "toString", args[0]));
     if (!options) {
       return false;
     }
@@ -4052,6 +4152,12 @@ static bool Duration_toString(JSContext* cx, const CallArgs& args) {
     // Step 9.
     if (smallestUnit == TemporalUnit::Hour ||
         smallestUnit == TemporalUnit::Minute) {
+      if (UsesChromiumErrors(cx)) {
+        return ReportChromiumTemporalError(
+            cx, JSEXN_RANGEERR,
+            "string rounding options cannot have hour or minute smallest "
+            "unit.");
+      }
       const char* smallestUnitStr =
           smallestUnit == TemporalUnit::Hour ? "hour" : "minute";
       JS_ReportErrorNumberASCII(cx, GetErrorMessage, nullptr,
@@ -4113,6 +4219,7 @@ static bool Duration_toString(JSContext* cx, const CallArgs& args) {
 static bool Duration_toString(JSContext* cx, unsigned argc, Value* vp) {
   // Steps 1-2.
   CallArgs args = CallArgsFromVp(argc, vp);
+  AutoChromiumBuiltin builtin(cx, args);
   return CallNonGenericMethod<IsDuration, Duration_toString>(cx, args);
 }
 
@@ -4138,6 +4245,7 @@ static bool Duration_toJSON(JSContext* cx, const CallArgs& args) {
 static bool Duration_toJSON(JSContext* cx, unsigned argc, Value* vp) {
   // Steps 1-2.
   CallArgs args = CallArgsFromVp(argc, vp);
+  AutoChromiumBuiltin builtin(cx, args);
   return CallNonGenericMethod<IsDuration, Duration_toJSON>(cx, args);
 }
 
@@ -4155,6 +4263,7 @@ static bool Duration_toLocaleString(JSContext* cx, const CallArgs& args) {
 static bool Duration_toLocaleString(JSContext* cx, unsigned argc, Value* vp) {
   // Steps 1-2.
   CallArgs args = CallArgsFromVp(argc, vp);
+  AutoChromiumBuiltin builtin(cx, args);
   return CallNonGenericMethod<IsDuration, Duration_toLocaleString>(cx, args);
 }
 
@@ -4162,6 +4271,12 @@ static bool Duration_toLocaleString(JSContext* cx, unsigned argc, Value* vp) {
  * Temporal.Duration.prototype.valueOf ( )
  */
 static bool Duration_valueOf(JSContext* cx, unsigned argc, Value* vp) {
+  if (UsesChromiumErrors(cx)) {
+    return ReportChromiumError(
+        cx, JSEXN_TYPEERR,
+        "Do not use %.valueOf; use %.compare for comparison.",
+        {"Temporal.Duration.prototype", "Temporal.Duration.prototype"});
+  }
   JS_ReportErrorNumberASCII(cx, GetErrorMessage, nullptr, JSMSG_CANT_CONVERT_TO,
                             "Duration", "primitive type");
   return false;

@@ -5,6 +5,7 @@
 #ifndef vm_Interpreter_inl_h
 #define vm_Interpreter_inl_h
 
+#include "vm/ChromiumErrors.h"
 #include "vm/Interpreter.h"
 
 #include "mozilla/CheckedArithmetic.h"
@@ -558,6 +559,9 @@ static MOZ_ALWAYS_INLINE bool CheckPrivateFieldOperation(JSContext* cx,
   // non-object rhs and refuses to attach in that circumstance.
   if (condition == ThrowCondition::OnlyCheckRhs) {
     if (!val.isObject()) {
+      if (UsesChromiumErrors(cx)) {
+        return ReportChromiumPrivateInError(cx, idval, val);
+      }
       ReportInNotObjectError(cx, idval, val);
       return false;
     }
@@ -575,6 +579,10 @@ static MOZ_ALWAYS_INLINE bool CheckPrivateFieldOperation(JSContext* cx,
     }
   }
 
+  if (val.isNullOrUndefined() && UsesChromiumErrors(cx)) {
+    return ReportChromiumPrivateError(cx, msgKind, idval, val, pc);
+  }
+
   if (!HasOwnProperty(cx, val, idval, result)) {
     return false;
   }
@@ -584,6 +592,9 @@ static MOZ_ALWAYS_INLINE bool CheckPrivateFieldOperation(JSContext* cx,
   }
 
   // Throw!
+  if (UsesChromiumErrors(cx)) {
+    return ReportChromiumPrivateError(cx, msgKind, idval, val, pc);
+  }
   JS_ReportErrorNumberASCII(cx, GetErrorMessage, nullptr,
                             ThrowMsgKindToErrNum(msgKind));
   return false;
@@ -902,6 +913,18 @@ static MOZ_ALWAYS_INLINE bool UrshOperation(JSContext* cx,
   }
 
   if (lhs.isBigInt() || rhs.isBigInt()) {
+    if (UsesChromiumErrors(cx)) {
+      if (cx->currentScript() && cx->currentScript()->selfHosted()) {
+        // A builtin's ToUint32.
+        return ReportChromiumError(cx, JSEXN_TYPEERR,
+                                   "Cannot convert a BigInt value to a number");
+      }
+      return ReportChromiumError(
+          cx, JSEXN_TYPEERR,
+          lhs.isBigInt() && rhs.isBigInt()
+              ? "BigInts have no unsigned right shift, use >> instead"
+              : "Cannot mix BigInt and other types, use explicit conversions");
+    }
     JS_ReportErrorNumberASCII(cx, GetErrorMessage, nullptr,
                               JSMSG_BIGINT_TO_NUMBER);
     return false;

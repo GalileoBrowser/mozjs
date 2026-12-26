@@ -8,6 +8,7 @@
 
 #include "gc/FinalizationObservers.h"
 #include "js/friend/ErrorMessages.h"  // js::GetErrorMessage, JSMSG_*
+#include "vm/ChromiumErrors.h"
 #include "vm/GlobalObject.h"
 #include "vm/JSContext.h"
 
@@ -201,6 +202,10 @@ bool WeakRefObject::deref(JSContext* cx, unsigned argc, Value* vp) {
   //    exception.
   if (!args.thisv().isObject() ||
       !args.thisv().toObject().is<WeakRefObject>()) {
+    if (UsesChromiumErrors(cx)) {
+      RootedFunction callee(cx, &args.callee().as<JSFunction>());
+      return ReportChromiumIncompatibleReceiver(cx, callee, args.thisv());
+    }
     JS_ReportErrorNumberASCII(cx, GetErrorMessage, nullptr,
                               JSMSG_NOT_A_WEAK_REF,
                               "Receiver of WeakRef.deref call");

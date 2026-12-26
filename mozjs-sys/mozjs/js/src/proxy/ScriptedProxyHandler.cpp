@@ -13,6 +13,7 @@
 #include "js/CharacterEncoding.h"
 #include "js/friend/ErrorMessages.h"  // js::GetErrorMessage, JSMSG_*
 #include "js/PropertyDescriptor.h"    // JS::FromPropertyDescriptor
+#include "vm/ChromiumErrors.h"
 #include "vm/EqualityOperations.h"    // js::SameValue
 #include "vm/Interpreter.h"           // js::Call
 #include "vm/JSFunction.h"
@@ -24,6 +25,7 @@
 #include "vm/JSObject-inl.h"
 #include "vm/NativeObject-inl.h"
 #include "vm/Realm-inl.h"
+#include "vm/ChromiumCallSite.h"
 
 using namespace js;
 
@@ -100,6 +102,28 @@ void js::ReportRevokedProxyError(JSContext* cx,
       MOZ_CRASH("Unexpected native revoked proxy operation");
   }
   JS_ReportErrorNumberASCII(cx, GetRevokedProxyErrorMessage, nullptr, 0, name);
+}
+
+// A trap broke an invariant for the property |id|. |chromium| is what V8 says,
+// with % for the property.
+static bool ThrowInvariant(JSContext* cx, HandleId id, unsigned errorNumber,
+                           const char* chromium,
+                           const char* details = nullptr) {
+  if (!UsesChromiumErrors(cx)) {
+    return js::Throw(cx, id, errorNumber, details);
+  }
+  UniqueChars key = ChromiumKeyDescription(cx, id);
+  return ReportChromiumError(cx, JSEXN_TYPEERR, chromium, {key.get()});
+}
+
+// The same for an invariant of the whole object.
+static bool ThrowInvariant(JSContext* cx, unsigned errorNumber,
+                           const char* chromium) {
+  if (!UsesChromiumErrors(cx)) {
+    JS_ReportErrorNumberASCII(cx, GetErrorMessage, nullptr, errorNumber);
+    return false;
+  }
+  return ReportChromiumError(cx, JSEXN_TYPEERR, chromium);
 }
 
 // ES2022 rev 33fe30f9a6b0dc81826f2f217167a89c025779a0
@@ -274,6 +298,22 @@ static bool GetProxyTrap(JSContext* cx, HandleObject handler,
       return false;
     }
 
+    if (UsesChromiumErrors(cx)) {
+      if (name == cx->names().apply || name == cx->names().construct) {
+        ReportChromiumNotCallable(cx, func, name == cx->names().construct,
+                                  /* isTrap = */ true);
+        return false;
+      }
+      RootedValue handlerValue(cx, ObjectValue(*handler));
+      UniqueChars trap = ChromiumReceiverDescription(cx, func);
+      UniqueChars object =
+          trap ? ChromiumReceiverDescription(cx, handlerValue) : nullptr;
+      return ReportChromiumError(
+          cx, JSEXN_TYPEERR,
+          "'%' returned for property '%' of object '%' is not a function",
+          {trap.get(), bytes.get(), object.get()});
+    }
+
     JS_ReportErrorNumberASCII(cx, GetErrorMessage, nullptr, JSMSG_BAD_TRAP,
                               bytes.get());
     return false;
@@ -324,9 +364,9 @@ bool ScriptedProxyHandler::getPrototype(JSContext* cx, HandleObject proxy,
 
   // Step 8.
   if (!handlerProto.isObjectOrNull()) {
-    JS_ReportErrorNumberASCII(cx, GetErrorMessage, nullptr,
-                              JSMSG_BAD_GETPROTOTYPEOF_TRAP_RETURN);
-    return false;
+    return ThrowInvariant(
+        cx, JSMSG_BAD_GETPROTOTYPEOF_TRAP_RETURN,
+        "'getPrototypeOf' on proxy: trap returned neither object nor null");
   }
 
   // Step 9.
@@ -349,9 +389,10 @@ bool ScriptedProxyHandler::getPrototype(JSContext* cx, HandleObject proxy,
 
   // Step 12.
   if (handlerProto.toObjectOrNull() != targetProto) {
-    JS_ReportErrorNumberASCII(cx, GetErrorMessage, nullptr,
-                              JSMSG_INCONSISTENT_GETPROTOTYPEOF_TRAP);
-    return false;
+    return ThrowInvariant(
+        cx, JSMSG_INCONSISTENT_GETPROTOTYPEOF_TRAP,
+        "'getPrototypeOf' on proxy: proxy target is non-extensible but the "
+        "trap did not return its actual prototype");
   }
 
   // Step 13.
@@ -426,9 +467,10 @@ bool ScriptedProxyHandler::setPrototype(JSContext* cx, HandleObject proxy,
 
   // Step 13.
   if (proto != targetProto) {
-    JS_ReportErrorNumberASCII(cx, GetErrorMessage, nullptr,
-                              JSMSG_INCONSISTENT_SETPROTOTYPEOF_TRAP);
-    return false;
+    return ThrowInvariant(
+        cx, JSMSG_INCONSISTENT_SETPROTOTYPEOF_TRAP,
+        "'setPrototypeOf' on proxy: trap returned truish for setting a new "
+        "prototype on the non-extensible proxy target");
   }
 
   // Step 14.
@@ -504,9 +546,10 @@ bool ScriptedProxyHandler::preventExtensions(JSContext* cx, HandleObject proxy,
     }
 
     if (targetIsExtensible) {
-      JS_ReportErrorNumberASCII(cx, GetErrorMessage, nullptr,
-                                JSMSG_CANT_REPORT_AS_NON_EXTENSIBLE);
-      return false;
+      return ThrowInvariant(
+          cx, JSMSG_CANT_REPORT_AS_NON_EXTENSIBLE,
+          "'preventExtensions' on proxy: trap returned truish but the proxy "
+          "target is extensible");
     }
 
     // Step 9.
@@ -563,9 +606,13 @@ bool ScriptedProxyHandler::isExtensible(JSContext* cx, HandleObject proxy,
 
   // Step 9.
   if (targetResult != booleanTrapResult) {
-    JS_ReportErrorNumberASCII(cx, GetErrorMessage, nullptr,
-                              JSMSG_PROXY_EXTENSIBILITY);
-    return false;
+    return ThrowInvariant(
+        cx, JSMSG_PROXY_EXTENSIBILITY,
+        targetResult
+            ? "'isExtensible' on proxy: trap result does not reflect "
+              "extensibility of proxy target (which is 'true')"
+            : "'isExtensible' on proxy: trap result does not reflect "
+              "extensibility of proxy target (which is 'false')");
   }
 
   // Step 10.
@@ -614,7 +661,10 @@ bool ScriptedProxyHandler::getOwnPropertyDescriptor(
 
   // Step 9.
   if (!trapResult.isUndefined() && !trapResult.isObject()) {
-    return js::Throw(cx, id, JSMSG_PROXY_GETOWN_OBJORUNDEF);
+    return ThrowInvariant(
+        cx, id, JSMSG_PROXY_GETOWN_OBJORUNDEF,
+        "'getOwnPropertyDescriptor' on proxy: trap returned neither object nor "
+        "undefined for property '%'");
   }
 
   // Step 10.
@@ -633,7 +683,10 @@ bool ScriptedProxyHandler::getOwnPropertyDescriptor(
 
     // Step 11b.
     if (!targetDesc->configurable()) {
-      return js::Throw(cx, id, JSMSG_CANT_REPORT_NC_AS_NE);
+      return ThrowInvariant(
+          cx, id, JSMSG_CANT_REPORT_NC_AS_NE,
+          "'getOwnPropertyDescriptor' on proxy: trap returned undefined for "
+          "property '%' which is non-configurable in the proxy target");
     }
 
     // Steps 11c-d.
@@ -644,7 +697,10 @@ bool ScriptedProxyHandler::getOwnPropertyDescriptor(
 
     // Step 11e.
     if (!extensibleTarget) {
-      return js::Throw(cx, id, JSMSG_CANT_REPORT_E_AS_NE);
+      return ThrowInvariant(
+          cx, id, JSMSG_CANT_REPORT_E_AS_NE,
+          "'getOwnPropertyDescriptor' on proxy: trap returned undefined for "
+          "property '%' which exists in the non-extensible proxy target");
     }
 
     // Step 11f.
@@ -675,22 +731,37 @@ bool ScriptedProxyHandler::getOwnPropertyDescriptor(
 
   // Step 16.
   if (errorDetails) {
-    return js::Throw(cx, id, JSMSG_CANT_REPORT_INVALID, errorDetails);
+    return ThrowInvariant(
+        cx, id, JSMSG_CANT_REPORT_INVALID,
+        "'getOwnPropertyDescriptor' on proxy: trap returned descriptor for "
+        "property '%' that is incompatible with the existing property in the "
+        "proxy target",
+        errorDetails);
   }
 
   // Step 17.
   if (!resultDesc.configurable()) {
+    static const char ChromiumNonConfigurable[] =
+        "'getOwnPropertyDescriptor' on proxy: trap reported "
+        "non-configurability for property '%' which is either non-existent or "
+        "configurable in the proxy target";
     if (targetDesc.isNothing()) {
-      return js::Throw(cx, id, JSMSG_CANT_REPORT_NE_AS_NC);
+      return ThrowInvariant(cx, id, JSMSG_CANT_REPORT_NE_AS_NC,
+                            ChromiumNonConfigurable);
     }
 
     if (targetDesc->configurable()) {
-      return js::Throw(cx, id, JSMSG_CANT_REPORT_C_AS_NC);
+      return ThrowInvariant(cx, id, JSMSG_CANT_REPORT_C_AS_NC,
+                            ChromiumNonConfigurable);
     }
 
     if (resultDesc.hasWritable() && !resultDesc.writable()) {
       if (targetDesc->writable()) {
-        return js::Throw(cx, id, JSMSG_CANT_REPORT_W_AS_NW);
+        return ThrowInvariant(
+            cx, id, JSMSG_CANT_REPORT_W_AS_NW,
+            "'getOwnPropertyDescriptor' on proxy: trap reported "
+            "non-configurable and non-writable for property '%' which is "
+            "non-configurable, writable in the proxy target");
       }
     }
   }
@@ -774,16 +845,25 @@ bool ScriptedProxyHandler::defineProperty(JSContext* cx, HandleObject proxy,
   // Steps 13-14.
   bool settingConfigFalse = desc.hasConfigurable() && !desc.configurable();
 
+  static const char ChromiumDefineNonConfigurable[] =
+      "'defineProperty' on proxy: trap returned truish for defining "
+      "non-configurable property '%' which is either non-existent or "
+      "configurable in the proxy target";
+
   // Steps 15-16.
   if (targetDesc.isNothing()) {
     // Step 15a.
     if (!extensibleTarget) {
-      return js::Throw(cx, id, JSMSG_CANT_DEFINE_NEW);
+      return ThrowInvariant(
+          cx, id, JSMSG_CANT_DEFINE_NEW,
+          "'defineProperty' on proxy: trap returned truish for adding property "
+          "'%'  to the non-extensible proxy target");
     }
 
     // Step 15b.
     if (settingConfigFalse) {
-      return js::Throw(cx, id, JSMSG_CANT_DEFINE_NE_AS_NC);
+      return ThrowInvariant(cx, id, JSMSG_CANT_DEFINE_NE_AS_NC,
+                            ChromiumDefineNonConfigurable);
     }
   } else {
     // Step 16a.
@@ -793,7 +873,12 @@ bool ScriptedProxyHandler::defineProperty(JSContext* cx, HandleObject proxy,
       return false;
 
     if (errorDetails) {
-      return js::Throw(cx, id, JSMSG_CANT_DEFINE_INVALID, errorDetails);
+      return ThrowInvariant(
+          cx, id, JSMSG_CANT_DEFINE_INVALID,
+          "'defineProperty' on proxy: trap returned truish for adding property "
+          "'%'  that is incompatible with the existing property in the proxy "
+          "target",
+          errorDetails);
     }
 
     // Step 16b.
@@ -801,8 +886,9 @@ bool ScriptedProxyHandler::defineProperty(JSContext* cx, HandleObject proxy,
       static const char DETAILS_CANT_REPORT_C_AS_NC[] =
           "proxy can't define an existing configurable property as "
           "non-configurable";
-      return js::Throw(cx, id, JSMSG_CANT_DEFINE_INVALID,
-                       DETAILS_CANT_REPORT_C_AS_NC);
+      return ThrowInvariant(cx, id, JSMSG_CANT_DEFINE_INVALID,
+                            ChromiumDefineNonConfigurable,
+                            DETAILS_CANT_REPORT_C_AS_NC);
     }
 
     if (targetDesc->isDataDescriptor() && !targetDesc->configurable() &&
@@ -811,8 +897,13 @@ bool ScriptedProxyHandler::defineProperty(JSContext* cx, HandleObject proxy,
         static const char DETAILS_CANT_DEFINE_NW[] =
             "proxy can't define an existing non-configurable writable property "
             "as non-writable";
-        return js::Throw(cx, id, JSMSG_CANT_DEFINE_INVALID,
-                         DETAILS_CANT_DEFINE_NW);
+        return ThrowInvariant(
+            cx, id, JSMSG_CANT_DEFINE_INVALID,
+            "'defineProperty' on proxy: trap returned truish for defining "
+            "non-configurable property '%' which cannot be non-writable, "
+            "unless there exists a corresponding non-configurable, "
+            "non-writable own property of the target object.",
+            DETAILS_CANT_DEFINE_NW);
       }
     }
   }
@@ -826,6 +917,10 @@ bool ScriptedProxyHandler::defineProperty(JSContext* cx, HandleObject proxy,
 static bool CreateFilteredListFromArrayLike(JSContext* cx, HandleValue v,
                                             MutableHandleIdVector props) {
   // Step 2.
+  if (!v.isObject() && UsesChromiumErrors(cx)) {
+    return ReportChromiumError(cx, JSEXN_TYPEERR,
+                               "CreateListFromArrayLike called on non-object");
+  }
   RootedObject obj(cx, RequireObject(cx, JSMSG_OBJECT_REQUIRED_RET_OWNKEYS,
                                      JSDVG_IGNORE_STACK, v));
   if (!obj) {
@@ -850,6 +945,12 @@ static bool CreateFilteredListFromArrayLike(JSContext* cx, HandleValue v,
 
     // Step 6c.
     if (!next.isString() && !next.isSymbol()) {
+      if (UsesChromiumErrors(cx)) {
+        UniqueChars value = ChromiumReceiverDescription(cx, next);
+        return ReportChromiumError(cx, JSEXN_TYPEERR,
+                                   "% is not a valid property name",
+                                   {value.get()});
+      }
       JS_ReportErrorNumberASCII(cx, GetErrorMessage, nullptr,
                                 JSMSG_OWNKEYS_STR_SYM);
       return false;
@@ -921,6 +1022,11 @@ bool ScriptedProxyHandler::ownPropertyKeys(JSContext* cx, HandleObject proxy,
 
     auto ptr = uncheckedResultKeys.lookupForAdd(trapResult[i]);
     if (ptr) {
+      if (UsesChromiumErrors(cx)) {
+        return ReportChromiumError(
+            cx, JSEXN_TYPEERR,
+            "'ownKeys' on proxy: trap returned duplicate entries");
+      }
       return js::Throw(cx, trapResult[i], JSMSG_OWNKEYS_DUPLICATE);
     }
 
@@ -980,7 +1086,9 @@ bool ScriptedProxyHandler::ownPropertyKeys(JSContext* cx, HandleObject proxy,
 
     // Step 19.a.
     if (!ptr) {
-      return js::Throw(cx, targetNonconfigurableKeys[i], JSMSG_CANT_SKIP_NC);
+      return ThrowInvariant(
+          cx, targetNonconfigurableKeys[i], JSMSG_CANT_SKIP_NC,
+          "'ownKeys' on proxy: trap result did not include '%'");
     }
 
     // Step 19.b.
@@ -1000,8 +1108,9 @@ bool ScriptedProxyHandler::ownPropertyKeys(JSContext* cx, HandleObject proxy,
 
     // Step 21.a.
     if (!ptr) {
-      return js::Throw(cx, targetConfigurableKeys[i],
-                       JSMSG_CANT_REPORT_E_AS_NE);
+      return ThrowInvariant(
+          cx, targetConfigurableKeys[i], JSMSG_CANT_REPORT_E_AS_NE,
+          "'ownKeys' on proxy: trap result did not include '%'");
     }
 
     // Step 21.b.
@@ -1010,6 +1119,11 @@ bool ScriptedProxyHandler::ownPropertyKeys(JSContext* cx, HandleObject proxy,
 
   // Step 22.
   if (!uncheckedResultKeys.empty()) {
+    if (UsesChromiumErrors(cx)) {
+      return ReportChromiumError(cx, JSEXN_TYPEERR,
+                                 "'ownKeys' on proxy: trap returned extra keys "
+                                 "but proxy target is non-extensible");
+    }
     RootedId id(cx, uncheckedResultKeys.iter().get());
     return js::Throw(cx, id, JSMSG_CANT_REPORT_NEW);
   }
@@ -1079,7 +1193,10 @@ bool ScriptedProxyHandler::delete_(JSContext* cx, HandleObject proxy,
 
   // Step 12.
   if (!desc->configurable()) {
-    return Throw(cx, id, JSMSG_CANT_DELETE);
+    return ThrowInvariant(
+        cx, id, JSMSG_CANT_DELETE,
+        "'deleteProperty' on proxy: trap returned truish for property '%' "
+        "which is non-configurable in the proxy target");
   }
 
   bool extensible;
@@ -1088,7 +1205,10 @@ bool ScriptedProxyHandler::delete_(JSContext* cx, HandleObject proxy,
   }
 
   if (!extensible) {
-    return Throw(cx, id, JSMSG_CANT_DELETE_NON_EXTENSIBLE);
+    return ThrowInvariant(
+        cx, id, JSMSG_CANT_DELETE_NON_EXTENSIBLE,
+        "'deleteProperty' on proxy: trap returned truish for property '%' but "
+        "the proxy target is non-extensible");
   }
 
   // Step 13.
@@ -1147,7 +1267,10 @@ bool ScriptedProxyHandler::has(JSContext* cx, HandleObject proxy, HandleId id,
     if (desc.isSome()) {
       // Step 9b(i).
       if (!desc->configurable()) {
-        return js::Throw(cx, id, JSMSG_CANT_REPORT_NC_AS_NE);
+        return ThrowInvariant(
+            cx, id, JSMSG_CANT_REPORT_NC_AS_NE,
+            "'has' on proxy: trap returned falsish for property '%' which "
+            "exists in the proxy target as non-configurable");
       }
 
       // Step 9b(ii).
@@ -1158,7 +1281,10 @@ bool ScriptedProxyHandler::has(JSContext* cx, HandleObject proxy, HandleId id,
 
       // Step 9b(iii).
       if (!extensible) {
-        return js::Throw(cx, id, JSMSG_CANT_REPORT_E_AS_NE);
+        return ThrowInvariant(
+            cx, id, JSMSG_CANT_REPORT_E_AS_NE,
+            "'has' on proxy: trap returned falsish for property '%' but the "
+            "proxy target is not extensible");
       }
     }
   }
@@ -1219,7 +1345,7 @@ bool ScriptedProxyHandler::get(JSContext* cx, HandleObject proxy,
   GetTrapValidationResult validation =
       checkGetTrapResult(cx, target, id, trapResult);
   if (validation != GetTrapValidationResult::OK) {
-    reportGetTrapValidationError(cx, id, validation);
+    reportGetTrapValidationError(cx, id, validation, target, trapResult);
     return false;
   }
 
@@ -1229,7 +1355,44 @@ bool ScriptedProxyHandler::get(JSContext* cx, HandleObject proxy,
 }
 
 void ScriptedProxyHandler::reportGetTrapValidationError(
-    JSContext* cx, HandleId id, GetTrapValidationResult validation) {
+    JSContext* cx, HandleId id, GetTrapValidationResult validation,
+    HandleObject target, HandleValue trapResult) {
+  if (UsesChromiumErrors(cx) &&
+      validation != GetTrapValidationResult::Exception) {
+    UniqueChars key = ChromiumKeyDescription(cx, id);
+    UniqueChars actual =
+        key ? ChromiumReceiverDescription(cx, trapResult) : nullptr;
+    if (!actual) {
+      return;
+    }
+    if (validation == GetTrapValidationResult::MustReportUndefined) {
+      ReportChromiumError(
+          cx, JSEXN_TYPEERR,
+          "'get' on proxy: property '%' is a non-configurable accessor "
+          "property on the proxy target and does not have a getter function, "
+          "but the trap did not return 'undefined' (got '%')",
+          {key.get(), actual.get()});
+      return;
+    }
+    RootedValue value(cx);
+    if (target) {
+      Rooted<Maybe<PropertyDescriptor>> desc(cx);
+      if (!GetOwnPropertyDescriptor(cx, target, id, &desc)) {
+        return;
+      }
+      if (desc.isSome() && desc->isDataDescriptor()) {
+        value = desc->value();
+      }
+    }
+    UniqueChars expected = ChromiumReceiverDescription(cx, value);
+    ReportChromiumError(
+        cx, JSEXN_TYPEERR,
+        "'get' on proxy: property '%' is a read-only and non-configurable data "
+        "property on the proxy target but the proxy did not return its actual "
+        "value (expected '%' but got '%')",
+        {key.get(), expected.get(), actual.get()});
+    return;
+  }
   switch (validation) {
     case GetTrapValidationResult::MustReportSameValue:
       js::Throw(cx, id, JSMSG_MUST_REPORT_SAME_VALUE);
@@ -1347,14 +1510,22 @@ bool ScriptedProxyHandler::set(JSContext* cx, HandleObject proxy, HandleId id,
         return false;
       }
       if (!same) {
-        return js::Throw(cx, id, JSMSG_CANT_SET_NW_NC);
+        return ThrowInvariant(
+            cx, id, JSMSG_CANT_SET_NW_NC,
+            "'set' on proxy: trap returned truish for property '%' which "
+            "exists in the proxy target as a non-configurable and non-writable "
+            "data property with a different value");
       }
     }
 
     // Step 11b.
     if (desc->isAccessorDescriptor() && !desc->configurable() &&
         desc->setter() == nullptr) {
-      return js::Throw(cx, id, JSMSG_CANT_SET_WO_SETTER);
+      return ThrowInvariant(
+          cx, id, JSMSG_CANT_SET_WO_SETTER,
+          "'set' on proxy: trap returned truish for property '%' which exists "
+          "in the proxy target as a non-configurable and non-writable accessor "
+          "property without a setter");
     }
   }
 
@@ -1494,6 +1665,13 @@ bool ScriptedProxyHandler::construct(JSContext* cx, HandleObject proxy,
 
   // Step 9.
   if (!args.rval().isObject()) {
+    if (UsesChromiumErrors(cx)) {
+      UniqueChars value = ChromiumReceiverDescription(cx, args.rval());
+      return ReportChromiumError(
+          cx, JSEXN_TYPEERR,
+          "'construct' on proxy: trap returned non-object ('%')",
+          {value.get()});
+    }
     JS_ReportErrorNumberASCII(cx, GetErrorMessage, nullptr,
                               JSMSG_PROXY_CONSTRUCT_OBJECT);
     return false;
@@ -1575,6 +1753,12 @@ const ScriptedProxyHandler ScriptedProxyHandler::singleton;
 // Including the changes from: https://github.com/tc39/ecma262/pull/1814
 // 9.5.14 ProxyCreate.
 static bool ProxyCreate(JSContext* cx, CallArgs& args, const char* callerName) {
+  if (args.length() < 2 && UsesChromiumErrors(cx)) {
+    JS_ReportErrorNumberASCII(cx, GetErrorMessage, nullptr,
+                              JSMSG_CHROMIUM_PROXY_OBJECT);
+    return false;
+  }
+
   if (!args.requireAtLeast(cx, callerName, 2)) {
     return false;
   }

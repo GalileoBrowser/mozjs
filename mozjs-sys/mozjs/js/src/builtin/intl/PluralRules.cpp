@@ -25,6 +25,7 @@
 
 #include "vm/JSObject-inl.h"
 #include "vm/NativeObject-inl.h"
+#include "vm/ChromiumErrors.h"
 
 using namespace js;
 using namespace js::intl;
@@ -183,7 +184,7 @@ static bool PluralRules(JSContext* cx, unsigned argc, Value* vp) {
 
   if (args.hasDefined(1)) {
     // ResolveOptions, steps 2-3.
-    Rooted<JSObject*> options(cx, JS::ToObject(cx, args[1]));
+    Rooted<JSObject*> options(cx, OptionsToObject(cx, args[1]));
     if (!options) {
       return false;
     }
@@ -496,6 +497,11 @@ static JSString* ResolvePluralRange(JSContext* cx,
                                     Handle<IntlMathematicalValue> end) {
   // Step 1.
   if (start.isNaN() || end.isNaN()) {
+    if (UsesChromiumErrors(cx)) {
+      ReportChromiumError(cx, JSEXN_RANGEERR, "Invalid % : NaN",
+                          {start.isNaN() ? "startRange" : "endRange"});
+      return nullptr;
+    }
     const char* which = start.isNaN() ? "start" : "end";
     JS_ReportErrorNumberASCII(cx, GetErrorMessage, nullptr,
                               JSMSG_NAN_NUMBER_RANGE, which, "PluralRules",
@@ -576,6 +582,22 @@ static bool IsPluralRules(Handle<JS::Value> v) {
 }
 
 /**
+ * ToIntlMathematicalValue, except that V8 only takes numbers.
+ */
+static bool ToPluralRulesValue(JSContext* cx, Handle<JS::Value> value,
+                               MutableHandle<IntlMathematicalValue> result) {
+  if (!UsesChromiumErrors(cx)) {
+    return ToIntlMathematicalValue(cx, value, result);
+  }
+  double number;
+  if (!JS::ToNumber(cx, value, &number)) {
+    return false;
+  }
+  Rooted<JS::Value> numberValue(cx, JS::NumberValue(number));
+  return ToIntlMathematicalValue(cx, numberValue, result);
+}
+
+/**
  * Intl.PluralRules.prototype.select ( value )
  */
 static bool pluralRules_select(JSContext* cx, const CallArgs& args) {
@@ -584,7 +606,7 @@ static bool pluralRules_select(JSContext* cx, const CallArgs& args) {
 
   // Step 3.
   Rooted<IntlMathematicalValue> n(cx);
-  if (!ToIntlMathematicalValue(cx, args.get(0), &n)) {
+  if (!ToPluralRulesValue(cx, args.get(0), &n)) {
     return false;
   }
 
@@ -615,6 +637,12 @@ static bool pluralRules_selectRange(JSContext* cx, const CallArgs& args) {
 
   // Step 3.
   if (!args.hasDefined(0) || !args.hasDefined(1)) {
+    if (UsesChromiumErrors(cx)) {
+      return ReportChromiumError(cx, JSEXN_TYPEERR,
+                                 args.hasDefined(0)
+                                     ? "Invalid endRange : undefined"
+                                     : "Invalid startRange : undefined");
+    }
     JS_ReportErrorNumberASCII(
         cx, GetErrorMessage, nullptr, JSMSG_UNDEFINED_NUMBER,
         !args.hasDefined(0) ? "start" : "end", "PluralRules", "selectRange");
@@ -623,13 +651,13 @@ static bool pluralRules_selectRange(JSContext* cx, const CallArgs& args) {
 
   // Step 4.
   Rooted<IntlMathematicalValue> x(cx);
-  if (!ToIntlMathematicalValue(cx, args[0], &x)) {
+  if (!ToPluralRulesValue(cx, args[0], &x)) {
     return false;
   }
 
   // Step 5.
   Rooted<IntlMathematicalValue> y(cx);
-  if (!ToIntlMathematicalValue(cx, args[1], &y)) {
+  if (!ToPluralRulesValue(cx, args[1], &y)) {
     return false;
   }
 
@@ -717,6 +745,7 @@ static bool pluralRules_resolvedOptions(JSContext* cx, unsigned argc,
  */
 static bool pluralRules_supportedLocalesOf(JSContext* cx, unsigned argc,
                                            Value* vp) {
+  AutoIntlServiceName serviceName(cx, "Intl.PluralRules.supportedLocalesOf");
   CallArgs args = CallArgsFromVp(argc, vp);
 
   // Steps 1-3.

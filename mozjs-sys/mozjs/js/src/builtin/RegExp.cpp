@@ -21,6 +21,7 @@
 #include "js/PropertySpec.h"
 #include "js/RegExpFlags.h"  // JS::RegExpFlag, JS::RegExpFlags
 #include "util/StringBuilder.h"
+#include "vm/ChromiumErrors.h"
 #include "vm/EqualityOperations.h"
 #include "vm/Interpreter.h"
 #include "vm/JSContext.h"
@@ -1371,6 +1372,10 @@ static bool regexp_escape(JSContext* cx, unsigned argc, Value* vp) {
 
   // Step 1.
   if (!args.get(0).isString()) {
+    if (UsesChromiumErrors(cx)) {
+      return ReportChromiumError(cx, JSEXN_TYPEERR,
+                                 "input argument must be a string");
+    }
     return ReportValueError(cx, JSMSG_UNEXPECTED_TYPE, JSDVG_SEARCH_STACK,
                             args.get(0), nullptr, "not a string");
   }

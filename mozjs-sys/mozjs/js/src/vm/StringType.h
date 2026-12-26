@@ -334,6 +334,14 @@ class JSString : public js::gc::CellWithLengthAndFlags {
  public:
   static const uint32_t MAX_LENGTH = JS::MaxStringLength;
 
+  // The longest string V8 has. In a Chromium realm script can't make a longer
+  // one.
+  static const uint32_t CHROMIUM_MAX_LENGTH = 536870888;
+  static_assert(CHROMIUM_MAX_LENGTH < MAX_LENGTH);
+
+  // The longest string of the current realm. |cx| can be null.
+  static uint32_t maxLengthOfRealm(JSContext* cx);
+
   static const JS::Latin1Char MAX_LATIN1_CHAR = 0xff;
 
   // Allocate a StringBuffer instead of using raw malloc for strings with

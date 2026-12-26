@@ -14122,8 +14122,10 @@ JitCode* JitZone::generateStringConcatStub(JSContext* cx) {
 
   // Keep AND'ed flags in temp1.
 
-  // Ensure result length <= JSString::MAX_LENGTH.
-  masm.branch32(Assembler::Above, temp2, Imm32(JSString::MAX_LENGTH), &failure);
+  // Ensure result length <= JSString::MAX_LENGTH. ConcatStrings decides about
+  // the lengths that depend on the realm.
+  masm.branch32(Assembler::Above, temp2, Imm32(JSString::CHROMIUM_MAX_LENGTH),
+                &failure);
 
   // Allocate a new rope, guaranteed to be in the nursery if initialStringHeap
   // == gc::Heap::Default. (As a result, no post barriers are needed below.)
@@ -21433,9 +21435,9 @@ void CodeGenerator::visitCheckIsObj(LCheckIsObj* ins) {
   ValueOperand value = ToValue(ins->value());
   Register output = ToRegister(ins->output());
 
-  using Fn = bool (*)(JSContext*, CheckIsObjectKind);
+  using Fn = bool (*)(JSContext*, HandleValue, CheckIsObjectKind);
   OutOfLineCode* ool = oolCallVM<Fn, ThrowCheckIsObject>(
-      ins, ArgList(Imm32(ins->mir()->checkKind())), StoreNothing());
+      ins, ArgList(value, Imm32(ins->mir()->checkKind())), StoreNothing());
 
   masm.fallibleUnboxObject(value, output, ool->entry());
   masm.bind(ool->rejoin());

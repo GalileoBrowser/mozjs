@@ -5,6 +5,7 @@
 #ifndef vm_NativeObject_inl_h
 #define vm_NativeObject_inl_h
 
+#include "vm/ChromiumErrors.h"
 #include "vm/NativeObject.h"
 
 #include "mozilla/Maybe.h"
@@ -868,6 +869,9 @@ inline bool ThrowIfNotConstructing(JSContext* cx, const CallArgs& args,
                                    const char* builtinName) {
   if (args.isConstructing()) {
     return true;
+  }
+  if (UsesChromiumErrors(cx)) {
+    return ReportChromiumConstructorCall(cx, builtinName);
   }
   JS_ReportErrorNumberASCII(cx, GetErrorMessage, nullptr,
                             JSMSG_BUILTIN_CTOR_NO_NEW, builtinName);

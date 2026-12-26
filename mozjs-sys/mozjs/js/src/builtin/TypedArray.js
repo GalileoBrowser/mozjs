@@ -150,7 +150,7 @@ function ValidateWritableTypedArray(obj) {
   }
 
   /* Steps 1-2. */
-  ThrowTypeError(JSMSG_NON_TYPED_ARRAY_RETURNED);
+  ThrowTypeError(JSMSG_NON_TYPED_ARRAY_RETURNED, obj);
 }
 
 // ES2017 draft rev 6859bb9ccaea9c6ede81d71e5320e3833b92cb3e
@@ -1094,7 +1094,7 @@ function IterableToList(items, method) {
     // Step 4.a.
     var next = callContentFunction(nextMethod, iterator);
     if (!IsObject(next)) {
-      ThrowTypeError(JSMSG_ITER_METHOD_RETURNED_PRIMITIVE, "next");
+      ThrowTypeError(JSMSG_ITER_METHOD_RETURNED_PRIMITIVE, "next", next);
     }
 
     // Step 4.b.

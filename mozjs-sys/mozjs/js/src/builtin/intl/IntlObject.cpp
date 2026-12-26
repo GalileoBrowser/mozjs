@@ -39,6 +39,7 @@
 
 #include "vm/JSObject-inl.h"
 #include "vm/NativeObject-inl.h"
+#include "vm/ChromiumErrors.h"
 
 using namespace js;
 using namespace js::intl;
@@ -500,6 +501,11 @@ static bool intl_supportedValuesOf(JSContext* cx, unsigned argc, Value* vp) {
   } else if (StringEqualsLiteral(linearKey, "unit")) {
     list = AvailableUnits(cx);
   } else {
+    if (UsesChromiumErrors(cx)) {
+      UniqueChars chars = EncodeChromiumMessage(cx, linearKey);
+      return ReportChromiumError(cx, JSEXN_RANGEERR, "Invalid key : %",
+                                 {chars.get()});
+    }
     if (UniqueChars chars = QuoteString(cx, linearKey, '"')) {
       JS_ReportErrorNumberASCII(cx, GetErrorMessage, nullptr, JSMSG_INVALID_KEY,
                                 chars.get());

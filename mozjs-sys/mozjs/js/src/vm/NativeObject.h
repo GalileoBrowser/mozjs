@@ -99,6 +99,11 @@ class ArrayObject;
  * |id| must be "length", |desc| is the new non-accessor descriptor, and
  * |result| receives an error code if the change is invalid.
  */
+// Convert what a page assigns to the length of an array, in a Chromium realm.
+// Chrome reports failures as those to set a property of its API.
+extern bool ConvertChromiumArrayLength(JSContext* cx,
+                                       MutableHandleValue length);
+
 extern bool ArraySetLength(JSContext* cx, Handle<ArrayObject*> obj, HandleId id,
                            Handle<PropertyDescriptor> desc,
                            ObjectOpResult& result);

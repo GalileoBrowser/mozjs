@@ -2582,9 +2582,10 @@ bool BaselineCodeGen<Handler>::emit_CheckIsObj() {
 
   prepareVMCall();
 
-  pushUint8BytecodeOperandArg(R0.scratchReg());
+  pushUint8BytecodeOperandArg(R1.scratchReg());
+  pushArg(R0);
 
-  using Fn = bool (*)(JSContext*, CheckIsObjectKind);
+  using Fn = bool (*)(JSContext*, HandleValue, CheckIsObjectKind);
   if (!callVM<Fn, ThrowCheckIsObject>()) {
     return false;
   }

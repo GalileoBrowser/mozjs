@@ -33,6 +33,7 @@
 
 #include "vm/GeckoProfiler-inl.h"
 #include "vm/JSObject-inl.h"
+#include "vm/ChromiumErrors.h"
 
 using namespace js;
 using namespace js::intl;
@@ -240,7 +241,7 @@ static bool InitializeCollator(JSContext* cx, Handle<CollatorObject*> collator,
 
   if (!optionsValue.isUndefined()) {
     // Step 6.
-    Rooted<JSObject*> options(cx, JS::ToObject(cx, optionsValue));
+    Rooted<JSObject*> options(cx, OptionsToObject(cx, optionsValue));
     if (!options) {
       return false;
     }
@@ -881,6 +882,7 @@ static bool collator_resolvedOptions(JSContext* cx, unsigned argc, Value* vp) {
  */
 static bool collator_supportedLocalesOf(JSContext* cx, unsigned argc,
                                         Value* vp) {
+  AutoIntlServiceName serviceName(cx, "Intl.Collator.supportedLocalesOf");
   CallArgs args = CallArgsFromVp(argc, vp);
 
   // Steps 1-3.

@@ -73,10 +73,13 @@
 #include "js/Wrapper.h"
 #include "js/WrapperCallbacks.h"
 #include "proxy/DOMProxy.h"
+#include "proxy/ScriptedProxyHandler.h"
 #include "util/Identifier.h"  // IsIdentifier
 #include "util/StringBuilder.h"
 #include "util/Text.h"
 #include "vm/BoundFunctionObject.h"
+#include "vm/BooleanObject.h"
+#include "vm/ChromiumErrors.h"
 #include "vm/EnvironmentObject.h"
 #include "builtin/Object.h"  // js::obj_toString
 #include "js/friend/WindowProxy.h"  // js::ToWindowIfWindowProxy
@@ -92,13 +95,18 @@
 #include "vm/JSAtomUtils.h"  // Atomize, AtomizeWithoutActiveZone, AtomizeChars, PinAtom, ClassName
 #include "vm/JSContext.h"
 #include "vm/JSFunction.h"
+#include "vm/DateObject.h"
 #include "vm/JSObject.h"
 #include "vm/JSScript.h"
 #include "vm/Logging.h"
+#include "vm/NumberObject.h"
 #include "vm/PlainObject.h"    // js::PlainObject
 #include "vm/PromiseObject.h"  // js::PromiseObject
+#include "vm/RegExpObject.h"
 #include "vm/Runtime.h"
+#include "vm/SelfHosting.h"
 #include "vm/SavedStacks.h"
+#include "vm/StringObject.h"
 #include "vm/StringType.h"
 #include "vm/SymbolType.h"
 #include "vm/Time.h"
@@ -140,6 +148,10 @@ JS_PUBLIC_API void JS::CallArgs::reportMoreArgsNeeded(JSContext* cx,
                                                       const char* fnname,
                                                       unsigned required,
                                                       unsigned actual) {
+  if (UsesChromiumErrors(cx)) {
+    ReportChromiumMissingArguments(cx, fnname);
+    return;
+  }
   char requiredArgsStr[40];
   SprintfLiteral(requiredArgsStr, "%u", required);
   char actualArgsStr[40];
@@ -232,7 +244,9 @@ static bool LookupResolvedDataProperty(JSObject* start, jsid id, Value* vp) {
 JS::UniqueChars js::ChromiumReceiverDescription(JSContext* cx,
                                                HandleValue value) {
   RootedString text(cx);
-  if (value.isSymbol()) {
+  if (value.isSymbol() && value.toSymbol()->isPrivateName()) {
+    text = value.toSymbol()->description();
+  } else if (value.isSymbol()) {
     RootedValue descriptive(cx);
     if (!SymbolDescriptiveString(cx, value.toSymbol(), &descriptive)) {
       return nullptr;
@@ -243,22 +257,66 @@ JS::UniqueChars js::ChromiumReceiverDescription(JSContext* cx,
     text = ToString<CanGC>(cx, value);
   } else {
     RootedObject object(cx, ToWindowIfWindowProxy(&value.toObject()));
+    // A proxy is described as its target.
+    const bool isProxy = IsScriptedProxy(object);
+    while (IsScriptedProxy(object)) {
+      JSObject* target = GetProxyTargetObject(object);
+      if (!target) {
+        return DuplicateString(cx, "null");
+      }
+      object = ToWindowIfWindowProxy(target);
+    }
     if (object->is<JSFunction>()) {
       RootedFunction function(cx, &object->as<JSFunction>());
       text = FunctionToString(cx, function, false);
+    } else if (object->is<BoundFunctionObject>()) {
+      return DuplicateString(cx, "function () { [native code] }");
     } else {
       Value found = UndefinedValue();
       bool objectToString = false;
+      bool errorToString = object->is<ErrorObject>();
       if (LookupResolvedDataProperty(object, NameToId(cx->names().toString),
                                      &found) &&
           found.isObject() && found.toObject().is<JSFunction>()) {
         JSFunction& function = found.toObject().as<JSFunction>();
         objectToString =
             function.isNativeFun() && function.native() == obj_toString;
+        if (function.isSelfHostedBuiltin()) {
+          JSAtom* selfHosted = GetClonedSelfHostedFunctionName(&function);
+          errorToString = errorToString ||
+                          (selfHosted &&
+                           StringEqualsAscii(selfHosted, "ErrorToString"));
+        }
       }
       JSStringBuilder description(cx);
+      if (errorToString) {
+        // Error.prototype.toString, which only takes strings here.
+        RootedString name(cx);
+        found.setUndefined();
+        if (LookupResolvedDataProperty(object, NameToId(cx->names().name),
+                                       &found) &&
+            found.isString()) {
+          name = found.toString();
+        }
+        RootedString message(cx);
+        found.setUndefined();
+        if (LookupResolvedDataProperty(object, NameToId(cx->names().message),
+                                       &found) &&
+            found.isString()) {
+          message = found.toString();
+        }
+        const bool hasName = name && name->length();
+        const bool hasMessage = message && message->length();
+        if ((hasName && !description.append(name)) ||
+            (hasName && hasMessage && !description.append(": ")) ||
+            (hasMessage && !description.append(message))) {
+          return nullptr;
+        }
+        text = description.finishString();
+        return text ? EncodeChromiumMessage(cx, text) : nullptr;
+      }
+      Rooted<JSAtom*> name(cx);
       if (objectToString) {
-        Rooted<JSAtom*> name(cx);
         found.setUndefined();
         if (LookupResolvedDataProperty(
                 object, NameToId(cx->names().constructor), &found) &&
@@ -278,12 +336,15 @@ JS::UniqueChars js::ChromiumReceiverDescription(JSContext* cx,
             }
           }
         }
-        if (!description.append("#<") ||
-            !(name && name->length() ? description.append(name)
-                                     : description.append("Object")) ||
+      }
+      if (name && name->length()) {
+        if (!description.append("#<") || !description.append(name) ||
             !description.append('>')) {
           return nullptr;
         }
+      } else if (isProxy) {
+        // The class of the proxy itself.
+        return DuplicateString(cx, "[object Object]");
       } else {
         found.setUndefined();
         jsid tagId = PropertyKey::Symbol(cx->wellKnownSymbols().toStringTag);
@@ -329,9 +390,19 @@ JS::UniqueChars js::ChromiumReceiverDescription(JSContext* cx,
           }
         } else if (!(object->is<ArrayObject>()
                          ? description.append("Array")
-                         : object->is<ErrorObject>()
-                               ? description.append("Error")
-                               : description.append("Object"))) {
+                     : object->is<ErrorObject>()
+                         ? description.append("Error")
+                     : object->is<RegExpObject>()
+                         ? description.append("RegExp")
+                     : object->is<DateObject>()
+                         ? description.append("Date")
+                     : object->is<StringObject>()
+                         ? description.append("String")
+                     : object->is<NumberObject>()
+                         ? description.append("Number")
+                     : object->is<BooleanObject>()
+                         ? description.append("Boolean")
+                         : description.append("Object"))) {
           return nullptr;
         }
         if (!description.append(']')) {
@@ -344,7 +415,7 @@ JS::UniqueChars js::ChromiumReceiverDescription(JSContext* cx,
   if (!text) {
     return nullptr;
   }
-  return JS_EncodeStringToUTF8(cx, text);
+  return EncodeChromiumMessage(cx, text);
 }
 
 bool js::CurrentOpIsPropertyAssignment(JSContext* cx) {
@@ -368,6 +439,96 @@ bool js::CurrentOpIsPropertyAssignment(JSContext* cx) {
   }
 }
 
+static const char* TypeNameOf(const Value& value) {
+  switch (TypeOfValue(value)) {
+    case JSTYPE_STRING:
+      return "string";
+    case JSTYPE_NUMBER:
+      return "number";
+    case JSTYPE_BOOLEAN:
+      return "boolean";
+    case JSTYPE_SYMBOL:
+      return "symbol";
+    case JSTYPE_BIGINT:
+      return "bigint";
+    case JSTYPE_FUNCTION:
+      return "function";
+    case JSTYPE_UNDEFINED:
+      return "undefined";
+    default:
+      return "object";
+  }
+}
+
+// What the current assignment assigns a property of: |object|, or the primitive
+// value it stands for.
+static bool AssignedValue(JSContext* cx, HandleObject object, unsigned code,
+                          MutableHandleValue value) {
+  value.setObject(*object);
+  FrameIter iter(cx);
+  if (!iter.done() && iter.hasScript() && !iter.isIon()) {
+    size_t depth = 0;
+    switch (JSOp(*iter.pc())) {
+      case JSOp::SetProp:
+      case JSOp::StrictSetProp:
+        depth = 2;
+        break;
+      case JSOp::SetElem:
+      case JSOp::StrictSetElem:
+        depth = 3;
+        break;
+      default:
+        break;
+    }
+    if (depth && iter.numFrameSlots() >= depth) {
+      Value assigned = iter.frameSlotValue(iter.numFrameSlots() - depth);
+      if (assigned.isPrimitive() && !assigned.isNullOrUndefined() &&
+          !assigned.isMagic()) {
+        value.set(assigned);
+        return true;
+      }
+    }
+  }
+  if (code == JSMSG_SET_NON_OBJECT_RECEIVER && !object->is<ProxyObject>()) {
+    return Unbox(cx, object, value);
+  }
+  return true;
+}
+
+// Whether the running builtin defines properties, as opposed to assigning them.
+static bool IsDefiningProperty(JSContext* cx) {
+  if (CurrentOpIsPropertyAssignment(cx)) {
+    return false;
+  }
+  FrameIter iter(cx);
+  if (iter.done() || !iter.hasScript()) {
+    return true;
+  }
+  JSFunction* function = nullptr;
+  if (iter.script()->selfHosted()) {
+    function = iter.isFunctionFrame() ? iter.callee(cx) : nullptr;
+  } else if (!iter.isIon() && IsInvokeOp(JSOp(*iter.pc())) &&
+             JSOp(*iter.pc()) == JSOp::Call) {
+    size_t depth = GET_ARGC(iter.pc()) + 2;
+    if (iter.numFrameSlots() >= depth) {
+      Value callee = iter.frameSlotValue(iter.numFrameSlots() - depth);
+      if (callee.isObject() && callee.toObject().is<JSFunction>()) {
+        function = &callee.toObject().as<JSFunction>();
+      }
+    }
+  }
+  JSAtom* name = function ? function->fullExplicitName() : nullptr;
+  // What builtins of Array.prototype add is assigned.
+  return !name || !(StringEqualsAscii(name, "push") ||
+                    StringEqualsAscii(name, "unshift") ||
+                    StringEqualsAscii(name, "splice") ||
+                    StringEqualsAscii(name, "fill") ||
+                    StringEqualsAscii(name, "copyWithin") ||
+                    StringEqualsAscii(name, "reverse") ||
+                    StringEqualsAscii(name, "sort") ||
+                    StringEqualsAscii(name, "assign"));
+}
+
 // V8's operands for a failed object operation: the property key unquoted and
 // the object as ChromiumReceiverDescription renders it. Returns false with
 // |*handled| unset when this code keeps the engine's own diagnostic.
@@ -376,9 +537,61 @@ static bool ReportChromiumObjectOperation(JSContext* cx, unsigned code,
                                           bool* handled) {
   unsigned chromiumCode;
   bool takesObject = false;
+  const char* trap = nullptr;
   switch (code) {
+    case JSMSG_PROXY_SET_RETURNED_FALSE:
+      trap = "set";
+      break;
+    case JSMSG_PROXY_DEFINE_RETURNED_FALSE:
+      trap = "defineProperty";
+      break;
+    case JSMSG_PROXY_DELETE_RETURNED_FALSE:
+      trap = "deleteProperty";
+      break;
+    default:
+      break;
+  }
+  if (trap) {
+    *handled = true;
+    UniqueChars key = ChromiumKeyDescription(cx, id);
+    return ReportChromiumError(
+        cx, JSEXN_TYPEERR,
+        "'%' on proxy: trap returned falsish for property '%'",
+        {trap, key.get()});
+  }
+
+  switch (code) {
+    case JSMSG_TYPED_ARRAY_DETACHED:
+      *handled = true;
+      return ReportChromiumError(cx, JSEXN_TYPEERR,
+                                 "Invalid typed array index");
+    case JSMSG_READ_ONLY:
+    case JSMSG_SET_NON_OBJECT_RECEIVER: {
+      *handled = true;
+      if (id.isSymbol() && id.toSymbol()->isPrivateName()) {
+        // A static method.
+        UniqueChars name = ChromiumKeyDescription(cx, id);
+        return ReportChromiumError(cx, JSEXN_TYPEERR,
+                                   "Private method '%' is not writable",
+                                   {name.get()});
+      }
+      RootedValue receiver(cx);
+      if (!AssignedValue(cx, object, code, &receiver)) {
+        return false;
+      }
+      UniqueChars key = ChromiumKeyDescription(cx, id);
+      UniqueChars value =
+          key ? ChromiumReceiverDescription(cx, receiver) : nullptr;
+      return ReportChromiumError(
+          cx, JSEXN_TYPEERR,
+          code == JSMSG_READ_ONLY
+              ? "Cannot assign to read only property '%' of % '%'"
+              : "Cannot create property '%' on % '%'",
+          {key.get(), TypeNameOf(receiver), value.get()});
+    }
+    case JSMSG_CANT_DEFINE_PAST_ARRAY_LENGTH:
     case JSMSG_CANT_DEFINE_PROP_OBJECT_NOT_EXTENSIBLE:
-      chromiumCode = CurrentOpIsPropertyAssignment(cx)
+      chromiumCode = !IsDefiningProperty(cx)
                          ? JSMSG_CHROMIUM_ADD_NOT_EXTENSIBLE
                          : JSMSG_CHROMIUM_DEFINE_NOT_EXTENSIBLE;
       break;
@@ -389,10 +602,36 @@ static bool ReportChromiumObjectOperation(JSContext* cx, unsigned code,
       chromiumCode = JSMSG_CHROMIUM_DELETE_PROPERTY;
       takesObject = true;
       break;
-    case JSMSG_GETTER_ONLY:
+    case JSMSG_GETTER_ONLY: {
+      if (id.isSymbol() && id.toSymbol()->isPrivateName()) {
+        *handled = true;
+        UniqueChars name = ChromiumKeyDescription(cx, id);
+        return ReportChromiumError(cx, JSEXN_TYPEERR,
+                                   "'%' was defined without a setter",
+                                   {name.get()});
+      }
       chromiumCode = JSMSG_CHROMIUM_GETTER_ONLY;
       takesObject = true;
+      // V8 names the object that has the accessor.
+      RootedObject holder(cx, object);
+      while (holder && holder->is<NativeObject>() &&
+             !holder->as<NativeObject>().containsPure(id) &&
+             !holder->hasDynamicPrototype()) {
+        holder = holder->staticPrototype();
+      }
+      if (holder && holder != object && holder->is<NativeObject>()) {
+        *handled = true;
+        RootedValue holderValue(cx, ObjectValue(*holder));
+        UniqueChars key = ChromiumKeyDescription(cx, id);
+        UniqueChars description =
+            key ? ChromiumReceiverDescription(cx, holderValue) : nullptr;
+        return ReportChromiumError(
+            cx, JSEXN_TYPEERR,
+            "Cannot set property % of % which has only a getter",
+            {key.get(), description.get()});
+      }
       break;
+    }
     default:
       return true;
   }
@@ -412,7 +651,7 @@ static bool ReportChromiumObjectOperation(JSContext* cx, unsigned code,
   if (!property) {
     return false;
   }
-  UniqueChars propertyBytes = JS_EncodeStringToUTF8(cx, property);
+  UniqueChars propertyBytes = EncodeChromiumMessage(cx, property);
   if (!propertyBytes) {
     return false;
   }
@@ -476,8 +715,8 @@ static bool ReportProfileReadOnlyObject(JSContext* cx, HandleObject object,
   if (!description) {
     return false;
   }
-  UniqueChars propertyBytes = JS_EncodeStringToUTF8(cx, property);
-  UniqueChars objectBytes = JS_EncodeStringToUTF8(cx, description);
+  UniqueChars propertyBytes = EncodeChromiumMessage(cx, property);
+  UniqueChars objectBytes = EncodeChromiumMessage(cx, description);
   if (!propertyBytes || !objectBytes) {
     return false;
   }
@@ -497,6 +736,7 @@ bool JS::ObjectOpResult::reportError(JSContext* cx, HandleObject obj,
 
   if (code_ == JSMSG_READ_ONLY && cx->realm() &&
       cx->realm()->creationOptions().compactNativeFunctionSource() &&
+      !cx->realm()->creationOptions().chromiumProfile() &&
       (obj->is<PlainObject>() || obj->is<ArrayObject>())) {
     return ReportProfileReadOnlyObject(cx, obj, id);
   }
@@ -559,9 +799,21 @@ bool JS::ObjectOpResult::reportError(JSContext* cx, HandleObject obj) {
   MOZ_ASSERT(!ErrorTakesArguments(code_));
   cx->check(obj);
 
-  if (code_ == JSMSG_CANT_SET_PROTO && cx->realm() &&
-      cx->realm()->creationOptions().chromiumProfile()) {
-    return ReportChromiumSetPrototype(cx, obj);
+  if (UsesChromiumErrors(cx)) {
+    switch (code_) {
+      case JSMSG_CANT_SET_PROTO:
+        return ReportChromiumSetPrototype(cx, obj);
+      case JSMSG_PROXY_SETPROTOTYPEOF_RETURNED_FALSE:
+        return ReportChromiumError(
+            cx, JSEXN_TYPEERR,
+            "'setPrototypeOf' on proxy: trap returned falsish");
+      case JSMSG_PROXY_PREVENTEXTENSIONS_RETURNED_FALSE:
+        return ReportChromiumError(
+            cx, JSEXN_TYPEERR,
+            "'preventExtensions' on proxy: trap returned falsish");
+      default:
+        break;
+    }
   }
 
   JS_ReportErrorNumberASCII(cx, GetErrorMessage, nullptr, code_);
@@ -1994,6 +2246,10 @@ JS_PUBLIC_API bool JS::GetFirstArgumentAsTypeHint(JSContext* cx,
                                                   const CallArgs& args,
                                                   JSType* result) {
   if (!args.get(0).isString()) {
+    if (UsesChromiumErrors(cx)) {
+      return ReportChromiumValueError(cx, JSEXN_TYPEERR, "Invalid hint: %",
+                                      args.get(0));
+    }
     JS_ReportErrorNumberASCII(cx, GetErrorMessage, nullptr,
                               JSMSG_NOT_EXPECTED_TYPE, "Symbol.toPrimitive",
                               "\"string\", \"number\", or \"default\"",
@@ -2026,6 +2282,11 @@ JS_PUBLIC_API bool JS::GetFirstArgumentAsTypeHint(JSContext* cx,
   if (match) {
     *result = JSTYPE_NUMBER;
     return true;
+  }
+
+  if (UsesChromiumErrors(cx)) {
+    return ReportChromiumValueError(cx, JSEXN_TYPEERR, "Invalid hint: %",
+                                    args.get(0));
   }
 
   UniqueChars bytes;
@@ -2870,6 +3131,7 @@ void JS::TransitiveCompileOptions::copyPODTransitiveOptions(
   mutedErrors_ = rhs.mutedErrors_;
   forceStrictMode_ = rhs.forceStrictMode_;
   alwaysUseFdlibm_ = rhs.alwaysUseFdlibm_;
+  chromiumProfile_ = rhs.chromiumProfile_;
   skipFilenameValidation_ = rhs.skipFilenameValidation_;
   hideScriptFromDebugger_ = rhs.hideScriptFromDebugger_;
   deferDebugMetadata_ = rhs.deferDebugMetadata_;
@@ -3016,6 +3278,7 @@ JS::CompileOptions::CompileOptions(JSContext* cx) {
   // behaviours. These can still be set manually on the options though.
   if (Realm* realm = cx->realm()) {
     alwaysUseFdlibm_ = realm->creationOptions().alwaysUseFdlibm();
+    chromiumProfile_ = realm->creationOptions().chromiumProfile();
     discardSource = realm->behaviors().discardSource();
   }
 
@@ -4594,7 +4857,11 @@ JSString* JSErrorBase::newMessageString(JSContext* cx) {
     return cx->runtime()->emptyString;
   }
 
-  return JS_NewStringCopyUTF8Z(cx, message_);
+  RootedString decoded(cx);
+  if (!DecodeChromiumMessage(cx, message_.c_str(), &decoded)) {
+    return nullptr;
+  }
+  return decoded ? decoded.get() : JS_NewStringCopyUTF8Z(cx, message_);
 }
 
 void JSErrorBase::freeMessage() {

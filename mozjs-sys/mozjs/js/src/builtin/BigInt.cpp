@@ -12,6 +12,7 @@
 #include "js/friend/ErrorMessages.h"  // js::GetErrorMessage, JSMSG_*
 #include "js/PropertySpec.h"
 #include "vm/BigIntType.h"
+#include "vm/ChromiumErrors.h"
 #include "vm/Realm.h"
 
 #include "vm/GeckoProfiler-inl.h"
@@ -188,10 +189,29 @@ bool BigIntObject::toLocaleString_impl(JSContext* cx, const CallArgs& args) {
 }
 
 bool BigIntObject::toLocaleString(JSContext* cx, unsigned argc, Value* vp) {
+  AutoIntlServiceName serviceName(cx, "BigInt.prototype.toLocaleString");
   AutoJSMethodProfilerEntry pseudoFrame(cx, "BigInt.prototype",
                                         "toLocaleString");
   CallArgs args = CallArgsFromVp(argc, vp);
   return CallNonGenericMethod<IsBigInt, toLocaleString_impl>(cx, args);
+}
+
+// ToIndex, whose error names the integer where the realm asks for it.
+static bool ToBitCount(JSContext* cx, HandleValue value, uint64_t* bits) {
+  if (!UsesChromiumErrors(cx)) {
+    return ToIndex(cx, value, bits);
+  }
+  double number;
+  if (!ToInteger(cx, value, &number)) {
+    return false;
+  }
+  if (number < 0 || number >= DOUBLE_INTEGRAL_PRECISION_LIMIT) {
+    return ReportChromiumNumberError(
+        cx, JSEXN_RANGEERR,
+        "Invalid value %: not (convertible to) a safe integer", number);
+  }
+  *bits = uint64_t(number);
+  return true;
 }
 
 // BigInt proposal section 5.2.1. BigInt.asUintN ( bits, bigint )
@@ -200,7 +220,7 @@ bool BigIntObject::asUintN(JSContext* cx, unsigned argc, Value* vp) {
 
   // Step 1.
   uint64_t bits;
-  if (!ToIndex(cx, args.get(0), &bits)) {
+  if (!ToBitCount(cx, args.get(0), &bits)) {
     return false;
   }
 
@@ -226,7 +246,7 @@ bool BigIntObject::asIntN(JSContext* cx, unsigned argc, Value* vp) {
 
   // Step 1.
   uint64_t bits;
-  if (!ToIndex(cx, args.get(0), &bits)) {
+  if (!ToBitCount(cx, args.get(0), &bits)) {
     return false;
   }
 

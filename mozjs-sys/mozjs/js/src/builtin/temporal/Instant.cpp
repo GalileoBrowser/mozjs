@@ -19,6 +19,7 @@
 #include "builtin/intl/DateTimeFormat.h"
 #include "builtin/Number.h"
 #include "builtin/temporal/Calendar.h"
+#include "builtin/temporal/ChromiumTemporal.h"
 #include "builtin/temporal/Duration.h"
 #include "builtin/temporal/Int96.h"
 #include "builtin/temporal/PlainDateTime.h"
@@ -45,6 +46,7 @@
 #include "js/Value.h"
 #include "vm/BigIntType.h"
 #include "vm/BytecodeUtil.h"
+#include "vm/ChromiumErrors.h"
 #include "vm/GlobalObject.h"
 #include "vm/Int128.h"
 #include "vm/JSAtomState.h"
@@ -435,6 +437,11 @@ static bool ToTemporalInstant(JSContext* cx, Handle<Value> item,
 
   // Step 2.
   if (!primitiveValue.isString()) {
+    if (UsesChromiumErrors(cx)) {
+      return ReportChromiumTemporalError(
+          cx, JSEXN_TYPEERR,
+          "Instant argument must be Instant or string.");
+    }
     // The value is always on the stack, so JSDVG_SEARCH_STACK can be used for
     // better error reporting.
     ReportValueError(cx, JSMSG_UNEXPECTED_TYPE, JSDVG_SEARCH_STACK,
@@ -582,7 +589,7 @@ static bool DifferenceTemporalInstant(JSContext* cx,
   if (args.hasDefined(1)) {
     // Step 2.
     Rooted<JSObject*> options(
-        cx, RequireObjectArg(cx, "options", ToName(operation), args[1]));
+        cx, RequireTemporalObjectArg(cx, "options", ToName(operation), args[1]));
     if (!options) {
       return false;
     }
@@ -685,6 +692,7 @@ static bool AddDurationToInstant(JSContext* cx, TemporalAddDuration operation,
  */
 static bool InstantConstructor(JSContext* cx, unsigned argc, Value* vp) {
   CallArgs args = CallArgsFromVp(argc, vp);
+  AutoChromiumBuiltin builtin(cx, args);
 
   // Step 1.
   if (!ThrowIfNotConstructing(cx, args, "Temporal.Instant")) {
@@ -699,6 +707,10 @@ static bool InstantConstructor(JSContext* cx, unsigned argc, Value* vp) {
 
   // Step 3.
   if (!IsValidEpochNanoseconds(epochNanoseconds)) {
+    if (UsesChromiumErrors(cx)) {
+      return ReportChromiumTemporalError(cx, JSEXN_RANGEERR,
+                                         "Nanoseconds out of range.");
+    }
     JS_ReportErrorNumberASCII(cx, GetErrorMessage, nullptr,
                               JSMSG_TEMPORAL_INSTANT_INVALID);
     return false;
@@ -719,6 +731,7 @@ static bool InstantConstructor(JSContext* cx, unsigned argc, Value* vp) {
  */
 static bool Instant_from(JSContext* cx, unsigned argc, Value* vp) {
   CallArgs args = CallArgsFromVp(argc, vp);
+  AutoChromiumBuiltin builtin(cx, args);
 
   // Step 1.
   EpochNanoseconds epochNs;
@@ -740,6 +753,7 @@ static bool Instant_from(JSContext* cx, unsigned argc, Value* vp) {
 static bool Instant_fromEpochMilliseconds(JSContext* cx, unsigned argc,
                                           Value* vp) {
   CallArgs args = CallArgsFromVp(argc, vp);
+  AutoChromiumBuiltin builtin(cx, args);
 
   // Step 1.
   double epochMilliseconds;
@@ -763,6 +777,11 @@ static bool Instant_fromEpochMilliseconds(JSContext* cx, unsigned argc,
 
   // Step 4.
   if (!IsValidEpochMilliseconds(epochMilliseconds)) {
+    if (UsesChromiumErrors(cx) &&
+        std::abs(epochMilliseconds) >= double(uint64_t(1) << 63)) {
+      return ReportChromiumTemporalError(cx, JSEXN_RANGEERR,
+                                         "Expected finite integer.");
+    }
     JS_ReportErrorNumberASCII(cx, GetErrorMessage, nullptr,
                               JSMSG_TEMPORAL_INSTANT_INVALID);
     return false;
@@ -785,6 +804,7 @@ static bool Instant_fromEpochMilliseconds(JSContext* cx, unsigned argc,
 static bool Instant_fromEpochNanoseconds(JSContext* cx, unsigned argc,
                                          Value* vp) {
   CallArgs args = CallArgsFromVp(argc, vp);
+  AutoChromiumBuiltin builtin(cx, args);
 
   // Step 1.
   Rooted<BigInt*> epochNanoseconds(cx, js::ToBigInt(cx, args.get(0)));
@@ -794,6 +814,10 @@ static bool Instant_fromEpochNanoseconds(JSContext* cx, unsigned argc,
 
   // Step 2.
   if (!IsValidEpochNanoseconds(epochNanoseconds)) {
+    if (UsesChromiumErrors(cx)) {
+      return ReportChromiumTemporalError(cx, JSEXN_RANGEERR,
+                                         "Nanoseconds out of range.");
+    }
     JS_ReportErrorNumberASCII(cx, GetErrorMessage, nullptr,
                               JSMSG_TEMPORAL_INSTANT_INVALID);
     return false;
@@ -814,6 +838,7 @@ static bool Instant_fromEpochNanoseconds(JSContext* cx, unsigned argc,
  */
 static bool Instant_compare(JSContext* cx, unsigned argc, Value* vp) {
   CallArgs args = CallArgsFromVp(argc, vp);
+  AutoChromiumBuiltin builtin(cx, args);
 
   // Step 1.
   EpochNanoseconds one;
@@ -850,6 +875,7 @@ static bool Instant_epochMilliseconds(JSContext* cx, const CallArgs& args) {
 static bool Instant_epochMilliseconds(JSContext* cx, unsigned argc, Value* vp) {
   // Steps 1-2.
   CallArgs args = CallArgsFromVp(argc, vp);
+  AutoChromiumBuiltin builtin(cx, args);
   return CallNonGenericMethod<IsInstant, Instant_epochMilliseconds>(cx, args);
 }
 
@@ -874,6 +900,7 @@ static bool Instant_epochNanoseconds(JSContext* cx, const CallArgs& args) {
 static bool Instant_epochNanoseconds(JSContext* cx, unsigned argc, Value* vp) {
   // Steps 1-2.
   CallArgs args = CallArgsFromVp(argc, vp);
+  AutoChromiumBuiltin builtin(cx, args);
   return CallNonGenericMethod<IsInstant, Instant_epochNanoseconds>(cx, args);
 }
 
@@ -891,6 +918,7 @@ static bool Instant_add(JSContext* cx, const CallArgs& args) {
 static bool Instant_add(JSContext* cx, unsigned argc, Value* vp) {
   // Steps 1-2.
   CallArgs args = CallArgsFromVp(argc, vp);
+  AutoChromiumBuiltin builtin(cx, args);
   return CallNonGenericMethod<IsInstant, Instant_add>(cx, args);
 }
 
@@ -908,6 +936,7 @@ static bool Instant_subtract(JSContext* cx, const CallArgs& args) {
 static bool Instant_subtract(JSContext* cx, unsigned argc, Value* vp) {
   // Steps 1-2.
   CallArgs args = CallArgsFromVp(argc, vp);
+  AutoChromiumBuiltin builtin(cx, args);
   return CallNonGenericMethod<IsInstant, Instant_subtract>(cx, args);
 }
 
@@ -925,6 +954,7 @@ static bool Instant_until(JSContext* cx, const CallArgs& args) {
 static bool Instant_until(JSContext* cx, unsigned argc, Value* vp) {
   // Steps 1-2.
   CallArgs args = CallArgsFromVp(argc, vp);
+  AutoChromiumBuiltin builtin(cx, args);
   return CallNonGenericMethod<IsInstant, Instant_until>(cx, args);
 }
 
@@ -942,6 +972,7 @@ static bool Instant_since(JSContext* cx, const CallArgs& args) {
 static bool Instant_since(JSContext* cx, unsigned argc, Value* vp) {
   // Steps 1-2.
   CallArgs args = CallArgsFromVp(argc, vp);
+  AutoChromiumBuiltin builtin(cx, args);
   return CallNonGenericMethod<IsInstant, Instant_since>(cx, args);
 }
 
@@ -975,7 +1006,7 @@ static bool Instant_round(JSContext* cx, const CallArgs& args) {
   } else {
     // Steps 3 and 5.
     Rooted<JSObject*> options(
-        cx, RequireObjectArg(cx, "roundTo", "round", args.get(0)));
+        cx, RequireTemporalObjectArg(cx, "roundTo", "round", args.get(0)));
     if (!options) {
       return false;
     }
@@ -997,6 +1028,9 @@ static bool Instant_round(JSContext* cx, const CallArgs& args) {
     }
 
     if (smallestUnit == TemporalUnit::Unset) {
+      if (UsesChromiumErrors(cx)) {
+        return ReportMissingChromiumTemporalOption(cx, "smallestUnit");
+      }
       JS_ReportErrorNumberASCII(cx, GetErrorMessage, nullptr,
                                 JSMSG_TEMPORAL_MISSING_OPTION, "smallestUnit");
       return false;
@@ -1037,6 +1071,7 @@ static bool Instant_round(JSContext* cx, const CallArgs& args) {
 static bool Instant_round(JSContext* cx, unsigned argc, Value* vp) {
   // Steps 1-2.
   CallArgs args = CallArgsFromVp(argc, vp);
+  AutoChromiumBuiltin builtin(cx, args);
   return CallNonGenericMethod<IsInstant, Instant_round>(cx, args);
 }
 
@@ -1063,6 +1098,7 @@ static bool Instant_equals(JSContext* cx, const CallArgs& args) {
 static bool Instant_equals(JSContext* cx, unsigned argc, Value* vp) {
   // Steps 1-2.
   CallArgs args = CallArgsFromVp(argc, vp);
+  AutoChromiumBuiltin builtin(cx, args);
   return CallNonGenericMethod<IsInstant, Instant_equals>(cx, args);
 }
 
@@ -1079,7 +1115,7 @@ static bool Instant_toString(JSContext* cx, const CallArgs& args) {
   if (args.hasDefined(0)) {
     // Step 3.
     Rooted<JSObject*> options(
-        cx, RequireObjectArg(cx, "options", "toString", args[0]));
+        cx, RequireTemporalObjectArg(cx, "options", "toString", args[0]));
     if (!options) {
       return false;
     }
@@ -1117,6 +1153,10 @@ static bool Instant_toString(JSContext* cx, const CallArgs& args) {
 
     // Step 10.
     if (smallestUnit == TemporalUnit::Hour) {
+      if (UsesChromiumErrors(cx)) {
+        return ReportChromiumError(
+            cx, JSEXN_RANGEERR, "smallestUnit value is out of range.");
+      }
       JS_ReportErrorNumberASCII(cx, GetErrorMessage, nullptr,
                                 JSMSG_TEMPORAL_INVALID_UNIT_OPTION, "hour",
                                 "smallestUnit");
@@ -1155,6 +1195,7 @@ static bool Instant_toString(JSContext* cx, const CallArgs& args) {
 static bool Instant_toString(JSContext* cx, unsigned argc, Value* vp) {
   // Steps 1-2.
   CallArgs args = CallArgsFromVp(argc, vp);
+  AutoChromiumBuiltin builtin(cx, args);
   return CallNonGenericMethod<IsInstant, Instant_toString>(cx, args);
 }
 
@@ -1173,6 +1214,7 @@ static bool Instant_toLocaleString(JSContext* cx, const CallArgs& args) {
 static bool Instant_toLocaleString(JSContext* cx, unsigned argc, Value* vp) {
   // Steps 1-2.
   CallArgs args = CallArgsFromVp(argc, vp);
+  AutoChromiumBuiltin builtin(cx, args);
   return CallNonGenericMethod<IsInstant, Instant_toLocaleString>(cx, args);
 }
 
@@ -1200,6 +1242,7 @@ static bool Instant_toJSON(JSContext* cx, const CallArgs& args) {
 static bool Instant_toJSON(JSContext* cx, unsigned argc, Value* vp) {
   // Steps 1-2.
   CallArgs args = CallArgsFromVp(argc, vp);
+  AutoChromiumBuiltin builtin(cx, args);
   return CallNonGenericMethod<IsInstant, Instant_toJSON>(cx, args);
 }
 
@@ -1207,6 +1250,12 @@ static bool Instant_toJSON(JSContext* cx, unsigned argc, Value* vp) {
  * Temporal.Instant.prototype.valueOf ( )
  */
 static bool Instant_valueOf(JSContext* cx, unsigned argc, Value* vp) {
+  if (UsesChromiumErrors(cx)) {
+    return ReportChromiumError(
+        cx, JSEXN_TYPEERR,
+        "Do not use %.valueOf; use %.compare for comparison.",
+        {"Temporal.Instant.prototype", "Temporal.Instant.prototype"});
+  }
   JS_ReportErrorNumberASCII(cx, GetErrorMessage, nullptr, JSMSG_CANT_CONVERT_TO,
                             "Instant", "primitive type");
   return false;
@@ -1242,6 +1291,7 @@ static bool Instant_toZonedDateTimeISO(JSContext* cx, unsigned argc,
                                        Value* vp) {
   // Steps 1-2.
   CallArgs args = CallArgsFromVp(argc, vp);
+  AutoChromiumBuiltin builtin(cx, args);
   return CallNonGenericMethod<IsInstant, Instant_toZonedDateTimeISO>(cx, args);
 }
 

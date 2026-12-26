@@ -29,6 +29,7 @@
 #include "js/Value.h"
 #include "util/StringBuilder.h"
 #include "vm/BooleanObject.h"       // js::BooleanObject
+#include "vm/ChromiumErrors.h"
 #include "vm/EqualityOperations.h"  // js::SameValue
 #include "vm/Interpreter.h"
 #include "vm/Iteration.h"
@@ -224,6 +225,8 @@ class StringifyContext {
         replacer(cx, replacer),
         stack(cx, ObjectVector(cx)),
         propertyList(propertyList),
+        keys(cx),
+        key(cx, NameToId(cx->names().empty_)),
         depth(0),
         maybeSafely(maybeSafely) {
     MOZ_ASSERT_IF(maybeSafely, !replacer);
@@ -235,6 +238,10 @@ class StringifyContext {
   RootedObject replacer;
   Rooted<ObjectVector> stack;
   const RootedIdVector& propertyList;
+  // For each object of |stack|, the key it was found with, and the key of what
+  // is serialized next.
+  RootedIdVector keys;
+  RootedId key;
   uint32_t depth;
   bool maybeSafely;
 };
@@ -399,21 +406,84 @@ static inline bool IsFilteredValue(const Value& v) {
   return v.isUndefined() || v.isSymbol() || v.isMagic() || IsCallable(v);
 }
 
+// V8 describes the path from the object found again to itself.
+static bool ReportChromiumCycle(JSContext* cx, StringifyContext* scx,
+                                size_t start) {
+  JSStringBuilder text(cx);
+  RootedObject object(cx, scx->stack[start]);
+  auto appendConstructor = [&]() {
+    UniqueChars name = ChromiumConstructorName(cx, object);
+    return name && text.append("object with constructor '") &&
+           text.append(name.get(), strlen(name.get())) && text.append('\'');
+  };
+  auto appendKey = [&](HandleId id) {
+    if (id.isInt() && object->is<ArrayObject>()) {
+      UniqueChars index = ChromiumKeyDescription(cx, id);
+      return index && text.append("index ") &&
+             text.append(index.get(), strlen(index.get()));
+    }
+    JSString* string = IdToString(cx, id);
+    return string && text.append("property '") && text.append(string) &&
+           text.append('\'');
+  };
+
+  if (!text.append("Converting circular structure to JSON\n"
+                   "    --> starting at ") ||
+      !appendConstructor()) {
+    return false;
+  }
+  // Two steps, then the last one.
+  const size_t length = scx->stack.length();
+  RootedId id(cx);
+  for (size_t i = start + 1; i < length; i++) {
+    if (i == start + 3 && length > start + 4) {
+      if (!text.append("\n    |     ...")) {
+        return false;
+      }
+      i = length - 1;
+      object = scx->stack[i - 1];
+    }
+    id = scx->keys[i];
+    if (!text.append("\n    |     ") || !appendKey(id)) {
+      return false;
+    }
+    object = scx->stack[i];
+    if (!text.append(" -> ") || !appendConstructor()) {
+      return false;
+    }
+  }
+  if (!text.append("\n    --- ") || !appendKey(scx->key) ||
+      !text.append(" closes the circle")) {
+    return false;
+  }
+  JSLinearString* message = text.finishString();
+  UniqueChars chars =
+      message ? EncodeChromiumMessage(cx, message) : nullptr;
+  return ReportChromiumError(cx, JSEXN_TYPEERR, "%", {chars.get()});
+}
+
 class CycleDetector {
  public:
   CycleDetector(StringifyContext* scx, HandleObject obj)
-      : stack_(&scx->stack), obj_(obj), appended_(false) {}
+      : stack_(&scx->stack), obj_(obj), appended_(false), scx_(scx) {}
 
   MOZ_ALWAYS_INLINE bool foundCycle(JSContext* cx) {
     JSObject* obj = obj_;
     for (JSObject* obj2 : stack_) {
       if (MOZ_UNLIKELY(obj == obj2)) {
+        if (UsesChromiumErrors(cx)) {
+          size_t start = 0;
+          while (stack_[start] != obj) {
+            start++;
+          }
+          return ReportChromiumCycle(cx, scx_, start);
+        }
         JS_ReportErrorNumberASCII(cx, GetErrorMessage, nullptr,
                                   JSMSG_JSON_CYCLIC_VALUE);
         return false;
       }
     }
-    appended_ = stack_.append(obj);
+    appended_ = scx_->keys.append(scx_->key) && stack_.append(obj);
     return appended_;
   }
 
@@ -421,6 +491,7 @@ class CycleDetector {
     if (MOZ_LIKELY(appended_)) {
       MOZ_ASSERT(stack_.back() == obj_);
       stack_.popBack();
+      scx_->keys.popBack();
     }
   }
 
@@ -428,6 +499,7 @@ class CycleDetector {
   MutableHandle<ObjectVector> stack_;
   HandleObject obj_;
   bool appended_;
+  StringifyContext* const scx_;
 };
 
 static inline JSString* MaybeGetRawJSON(JSContext* cx, JSObject* obj) {
@@ -546,6 +618,7 @@ static bool SerializeJSONObject(JSContext* cx, HandleObject obj,
       return false;
     }
 
+    scx->key = id;
     if (!QuoteJSONString(cx, scx->sb, s) || !scx->sb.append(':') ||
         !(scx->gap.empty() || scx->sb.append(' ')) ||
         !SerializeJSONProperty(cx, outputValue, scx)) {
@@ -674,7 +747,8 @@ static bool SerializeJSONArray(JSContext* cx, HandleObject obj,
           return false;
         }
       } else {
-        if (!SerializeJSONProperty(cx, outputValue, scx)) {
+        if (!IndexToId(cx, i, &scx->key) ||
+            !SerializeJSONProperty(cx, outputValue, scx)) {
           return false;
         }
       }

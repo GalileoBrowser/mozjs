@@ -1993,7 +1993,12 @@ FullParseHandler::ModuleNodeResult Parser<FullParseHandler, Unit>::moduleBody(
         return errorResult();
       }
 
-      errorNoOffset(JSMSG_MISSING_EXPORT, str.get());
+      if (options().chromiumProfile()) {
+        // Its message is about the program, which takes an offset.
+        errorAt(0, JSMSG_MISSING_EXPORT, str.get());
+      } else {
+        errorNoOffset(JSMSG_MISSING_EXPORT, str.get());
+      }
       return errorResult();
     }
 
@@ -2866,6 +2871,12 @@ bool GeneralParser<ParseHandler, Unit>::functionArguments(
 
       // Setter syntax uniquely requires exactly one argument.
       if (kind == FunctionSyntaxKind::Setter) {
+        // V8 takes a comma after it nevertheless.
+        if (options().chromiumProfile() &&
+            !tokenStream.matchToken(&matched, TokenKind::Comma,
+                                    TokenStream::SlashIsRegExp)) {
+          return false;
+        }
         break;
       }
 
@@ -3555,9 +3566,7 @@ bool GeneralParser<ParseHandler, Unit>::functionFormalParametersAndBody(
   // When parsing something for new Function() we have to make sure to
   // only treat a certain part of the source as a parameter list.
   if (parameterListEnd.isSome() && parameterListEnd.value() != pos().begin) {
-    error(pos().begin < parameterListEnd.value()
-              ? JSMSG_PARAMLIST_ENDS_EARLY
-              : JSMSG_UNEXPECTED_PARAMLIST_END);
+    error(JSMSG_UNEXPECTED_PARAMLIST_END);
     return false;
   }
 

@@ -27,6 +27,7 @@
 #include "js/PropertySpec.h"
 #include "util/DifferentialTesting.h"
 #include "util/RandomSeed.h"
+#include "vm/ChromiumErrors.h"
 #include "vm/Float16.h"
 #include "vm/Interpreter.h"
 #include "vm/JSContext.h"
@@ -922,10 +923,20 @@ static bool math_sumPrecise(JSContext* cx, unsigned argc, Value* vp) {
     return false;
   }
 
+  if (UsesChromiumErrors(cx)) {
+    if (args[0].isNullOrUndefined()) {
+      return ReportChromiumError(cx, JSEXN_TYPEERR,
+                                 "Math.sumPrecise called on null or undefined");
+    }
+  }
+
   // Step 2. Let iteratorRecord be ? GetIterator(items, sync).
   JS::ForOfIterator iterator(cx);
-  if (!iterator.init(args[0], JS::ForOfIterator::ThrowOnNonIterable)) {
-    return false;
+  {
+    AutoChromiumBuiltin builtin(cx, args);
+    if (!iterator.init(args[0], JS::ForOfIterator::ThrowOnNonIterable)) {
+      return false;
+    }
   }
 
   // Step 3. Let state be minus-zero.
@@ -975,8 +986,17 @@ static bool math_sumPrecise(JSContext* cx, unsigned argc, Value* vp) {
     if (!value.isNumber()) {
       // Step 7.b.iv.1. Let error be ThrowCompletion(a newly created TypeError
       // object).
-      JS_ReportErrorNumberASCII(cx, GetErrorMessage, nullptr,
-                                JSMSG_SUMPRECISE_EXPECTED_NUMBER);
+      if (UsesChromiumErrors(cx)) {
+        UniqueChars type = StringToNewUTF8CharsZ(
+            cx, *TypeName(TypeOfValue(value), cx->names()));
+        ReportChromiumError(
+            cx, JSEXN_TYPEERR,
+            "Type of 'Iterator value' must be 'number', found '%'",
+            {type.get()});
+      } else {
+        JS_ReportErrorNumberASCII(cx, GetErrorMessage, nullptr,
+                                  JSMSG_SUMPRECISE_EXPECTED_NUMBER);
+      }
 
       // Step 7.b.iv.2. Return ? IteratorClose(iteratorRecord, error).
       iterator.closeThrow();

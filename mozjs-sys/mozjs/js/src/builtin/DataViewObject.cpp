@@ -24,6 +24,7 @@
 #include "js/Wrapper.h"
 #include "util/DifferentialTesting.h"
 #include "vm/ArrayBufferObject.h"
+#include "vm/ChromiumErrors.h"
 #include "vm/Compartment.h"
 #include "vm/Float16.h"
 #include "vm/GlobalObject.h"
@@ -98,6 +99,29 @@ ImmutableDataViewObject* ImmutableDataViewObject::create(
   return obj;
 }
 
+// ToIndex, whose range error in a Chromium realm is |text| for the number.
+static bool ToIndexOrReport(JSContext* cx, HandleValue value, const char* text,
+                            uint64_t* index) {
+  if (!UsesChromiumErrors(cx)) {
+    return ToIndex(cx, value, index);
+  }
+  double number;
+  if (!ToInteger(cx, value, &number)) {
+    return false;
+  }
+  if (number < 0 || number >= DOUBLE_INTEGRAL_PRECISION_LIMIT) {
+    return ReportChromiumNumberError(cx, JSEXN_RANGEERR, text, number);
+  }
+  *index = uint64_t(number);
+  return true;
+}
+
+static bool ReportDetachedInConstructor(JSContext* cx) {
+  return ReportChromiumError(
+      cx, JSEXN_TYPEERR,
+      "Cannot perform DataView constructor on a detached ArrayBuffer");
+}
+
 // ES2017 draft rev 931261ecef9b047b14daacf82884134da48dfe0f
 // 24.3.2.1 DataView (extracted part of the main algorithm)
 bool DataViewObject::getAndCheckConstructorArgs(
@@ -105,6 +129,11 @@ bool DataViewObject::getAndCheckConstructorArgs(
     size_t* byteOffsetPtr, size_t* byteLengthPtr, AutoLength* autoLengthPtr) {
   // Step 3.
   if (!bufobj->is<ArrayBufferObjectMaybeShared>()) {
+    if (UsesChromiumErrors(cx)) {
+      return ReportChromiumError(
+          cx, JSEXN_TYPEERR,
+          "First argument to DataView constructor must be an ArrayBuffer");
+    }
     JS_ReportErrorNumberASCII(cx, GetErrorMessage, nullptr,
                               JSMSG_NOT_EXPECTED_TYPE, "DataView",
                               "ArrayBuffer", bufobj->getClass()->name);
@@ -114,12 +143,17 @@ bool DataViewObject::getAndCheckConstructorArgs(
 
   // Step 4.
   uint64_t offset;
-  if (!ToIndex(cx, args.get(1), &offset)) {
+  if (!ToIndexOrReport(cx, args.get(1),
+                       "Start offset % is outside the bounds of the buffer",
+                       &offset)) {
     return false;
   }
 
   // Step 5.
   if (buffer->isDetached()) {
+    if (UsesChromiumErrors(cx)) {
+      return ReportDetachedInConstructor(cx);
+    }
     JS_ReportErrorNumberASCII(cx, GetErrorMessage, nullptr,
                               JSMSG_TYPED_ARRAY_DETACHED);
     return false;
@@ -155,7 +189,8 @@ bool DataViewObject::getAndCheckConstructorArgs(
     }
   } else {
     // Step 9.a.
-    if (!ToIndex(cx, args.get(2), &viewByteLength)) {
+    if (!ToIndexOrReport(cx, args.get(2), "Invalid DataView length %",
+                         &viewByteLength)) {
       return false;
     }
 
@@ -190,6 +225,9 @@ static bool CheckConstructorArgs(JSContext* cx,
                                  Handle<ArrayBufferObjectMaybeShared*> buffer,
                                  size_t byteOffset, size_t byteLength) {
   if (buffer->isDetached()) {
+    if (UsesChromiumErrors(cx)) {
+      return ReportDetachedInConstructor(cx);
+    }
     JS_ReportErrorNumberASCII(cx, GetErrorMessage, nullptr,
                               JSMSG_TYPED_ARRAY_DETACHED);
     return false;
@@ -377,7 +415,13 @@ SharedMem<uint8_t*> DataViewObject::getDataPointer(uint64_t offset,
   return dataPointerEither().cast<uint8_t*>() + size_t(offset);
 }
 
-static void ReportOutOfBounds(JSContext* cx, DataViewObject* dataView) {
+static void ReportOutOfBounds(JSContext* cx, const CallArgs& args,
+                              DataViewObject* dataView) {
+  if (UsesChromiumErrors(cx)) {
+    AutoChromiumBuiltin builtin(cx, args);
+    ReportChromiumDetachedBuffer(cx);
+    return;
+  }
   if (dataView->hasDetachedBuffer()) {
     JS_ReportErrorNumberASCII(cx, GetErrorMessage, nullptr,
                               JSMSG_TYPED_ARRAY_DETACHED);
@@ -476,7 +520,10 @@ bool DataViewObject::read(JSContext* cx, Handle<DataViewObject*> obj,
 
   // Step 3.
   uint64_t getIndex;
-  if (!ToIndex(cx, args.get(0), &getIndex)) {
+  if (!ToIndex(cx, args.get(0),
+               UsesChromiumErrors(cx) ? JSMSG_OFFSET_OUT_OF_DATAVIEW
+                                      : JSMSG_BAD_INDEX,
+               &getIndex)) {
     return false;
   }
 
@@ -486,7 +533,7 @@ bool DataViewObject::read(JSContext* cx, Handle<DataViewObject*> obj,
   // Steps 5-6.
   auto viewSize = obj->byteLength();
   if (MOZ_UNLIKELY(!viewSize)) {
-    ReportOutOfBounds(cx, obj);
+    ReportOutOfBounds(cx, args, obj);
     return false;
   }
 
@@ -589,7 +636,10 @@ bool DataViewObject::write(JSContext* cx, Handle<DataViewObject*> obj,
 
   // Step 3.
   uint64_t getIndex;
-  if (!ToIndex(cx, args.get(0), &getIndex)) {
+  if (!ToIndex(cx, args.get(0),
+               UsesChromiumErrors(cx) ? JSMSG_OFFSET_OUT_OF_DATAVIEW
+                                      : JSMSG_BAD_INDEX,
+               &getIndex)) {
     return false;
   }
 
@@ -612,7 +662,7 @@ bool DataViewObject::write(JSContext* cx, Handle<DataViewObject*> obj,
   // Steps 7-8.
   auto viewSize = obj->byteLength();
   if (MOZ_UNLIKELY(!viewSize)) {
-    ReportOutOfBounds(cx, obj);
+    ReportOutOfBounds(cx, args, obj);
     return false;
   }
 
@@ -1084,7 +1134,7 @@ bool DataViewObject::byteLengthGetterImpl(JSContext* cx, const CallArgs& args) {
   // Step 6.
   auto byteLength = thisView->byteLength();
   if (MOZ_UNLIKELY(!byteLength)) {
-    ReportOutOfBounds(cx, thisView);
+    ReportOutOfBounds(cx, args, thisView);
     return false;
   }
 
@@ -1104,7 +1154,7 @@ bool DataViewObject::byteOffsetGetterImpl(JSContext* cx, const CallArgs& args) {
   // Step 6.
   auto byteOffset = thisView->byteOffset();
   if (MOZ_UNLIKELY(!byteOffset)) {
-    ReportOutOfBounds(cx, thisView);
+    ReportOutOfBounds(cx, args, thisView);
     return false;
   }
 

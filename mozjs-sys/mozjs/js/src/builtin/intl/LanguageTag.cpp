@@ -18,6 +18,8 @@
 
 #include "vm/JSObject-inl.h"
 #include "vm/ObjectOperations-inl.h"
+#include "util/StringBuilder.h"
+#include "util/Unicode.h"
 
 // Chromium distinguishes malformed language/subtag spellings from a
 // structurally plausible tag that ICU cannot accept. Keep this lexical check
@@ -128,7 +130,36 @@ static bool ChromiumStartsWithUnicodeLanguageId(const char* chars) {
 
 void js::intl::ReportChromiumInvalidLanguageTag(JSContext* cx,
                                                 Handle<JSLinearString*> str) {
-  UniqueChars localeChars = StringToNewUTF8CharsZ(cx, *str);
+  // ICU's text is not UTF-16: V8 gets every byte of what isn't UTF-8 as an
+  // unknown character, and a null character as a space.
+  Rooted<JSLinearString*> text(cx, str);
+  JSStringBuilder readable(cx);
+  bool isReadable = true;
+  for (size_t i = 0; i < str->length(); i++) {
+    const char16_t ch = str->latin1OrTwoByteChar(i);
+    bool ok;
+    if (unicode::IsLeadSurrogate(ch) && i + 1 < str->length() &&
+        unicode::IsTrailSurrogate(str->latin1OrTwoByteChar(i + 1))) {
+      ok = readable.append(ch) &&
+           readable.append(str->latin1OrTwoByteChar(++i));
+    } else if (!ch || unicode::IsSurrogate(ch)) {
+      ok = ch ? readable.append(u"\uFFFD\uFFFD\uFFFD", 3)
+              : readable.append(' ');
+      isReadable = false;
+    } else {
+      ok = readable.append(ch);
+    }
+    if (!ok) {
+      return;
+    }
+  }
+  if (!isReadable) {
+    text = readable.finishString();
+    if (!text) {
+      return;
+    }
+  }
+  UniqueChars localeChars = StringToNewUTF8CharsZ(cx, *text);
   if (!localeChars) {
     return;
   }

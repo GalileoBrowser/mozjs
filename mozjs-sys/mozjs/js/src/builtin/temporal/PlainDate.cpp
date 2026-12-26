@@ -20,6 +20,7 @@
 #include "builtin/Number.h"
 #include "builtin/temporal/Calendar.h"
 #include "builtin/temporal/CalendarFields.h"
+#include "builtin/temporal/ChromiumTemporal.h"
 #include "builtin/temporal/Duration.h"
 #include "builtin/temporal/Instant.h"
 #include "builtin/temporal/PlainDateTime.h"
@@ -48,6 +49,7 @@
 #include "js/TypeDecls.h"
 #include "js/Value.h"
 #include "vm/BytecodeUtil.h"
+#include "vm/ChromiumErrors.h"
 #include "vm/GlobalObject.h"
 #include "vm/JSAtomState.h"
 #include "vm/JSContext.h"
@@ -111,6 +113,18 @@ bool js::temporal::ISODateWithinLimits(const ISODate& isoDate) {
 
 static void ReportInvalidDateValue(JSContext* cx, const char* name, int32_t min,
                                    int32_t max, double num) {
+  if (UsesChromiumErrors(cx)) {
+    ReportChromiumTemporalError(cx, JSEXN_RANGEERR,
+                                IsRunningChromiumTemporalConstructor(cx)
+                                    ? "Invalid ISO date."
+                                : name[0] == 'm'
+                                    ? "Month out of range."
+                                : name[0] == 'd'
+                                    ? "day value is not in a valid range."
+                                    : "Integer out of range.");
+    return;
+  }
+
   Int32ToCStringBuf minCbuf;
   const char* minStr = Int32ToCString(&minCbuf, min);
 
@@ -299,7 +313,7 @@ static bool ToTemporalDateOptions(JSContext* cx, Handle<Value> options,
   // NOTE: |options| are only passed from `Temporal.PlainDate.from`.
 
   Rooted<JSObject*> resolvedOptions(
-      cx, RequireObjectArg(cx, "options", "from", options));
+      cx, RequireTemporalObjectArg(cx, "options", "from", options));
   if (!resolvedOptions) {
     return false;
   }
@@ -435,6 +449,10 @@ static bool ToTemporalDate(JSContext* cx, Handle<Value> item,
 
   // Step 3.
   if (!item.isString()) {
+    if (UsesChromiumErrors(cx)) {
+      return ReportChromiumTemporalError(cx, JSEXN_TYPEERR,
+          "Date argument must be object or string.");
+    }
     ReportValueError(cx, JSMSG_UNEXPECTED_TYPE, JSDVG_IGNORE_STACK, item,
                      nullptr, "not a string");
     return false;
@@ -592,7 +610,7 @@ static bool DifferenceTemporalPlainDate(JSContext* cx,
   if (args.hasDefined(1)) {
     // Step 3.
     Rooted<JSObject*> options(
-        cx, RequireObjectArg(cx, "options", ToName(operation), args[1]));
+        cx, RequireTemporalObjectArg(cx, "options", ToName(operation), args[1]));
     if (!options) {
       return false;
     }
@@ -711,7 +729,7 @@ static bool AddDurationToDate(JSContext* cx, TemporalAddDuration operation,
   if (args.hasDefined(1)) {
     // Step 6.
     Rooted<JSObject*> options(
-        cx, RequireObjectArg(cx, "options", ToName(operation), args[1]));
+        cx, RequireTemporalObjectArg(cx, "options", ToName(operation), args[1]));
     if (!options) {
       return false;
     }
@@ -744,6 +762,7 @@ static bool AddDurationToDate(JSContext* cx, TemporalAddDuration operation,
  */
 static bool PlainDateConstructor(JSContext* cx, unsigned argc, Value* vp) {
   CallArgs args = CallArgsFromVp(argc, vp);
+  AutoChromiumBuiltin builtin(cx, args);
 
   // Step 1.
   if (!ThrowIfNotConstructing(cx, args, "Temporal.PlainDate")) {
@@ -773,6 +792,10 @@ static bool PlainDateConstructor(JSContext* cx, unsigned argc, Value* vp) {
   if (args.hasDefined(3)) {
     // Step 6.
     if (!args[3].isString()) {
+      if (UsesChromiumErrors(cx)) {
+        return ReportChromiumTemporalError(cx, JSEXN_TYPEERR,
+            "Calendar must be string.");
+      }
       ReportValueError(cx, JSMSG_UNEXPECTED_TYPE, JSDVG_IGNORE_STACK, args[3],
                        nullptr, "not a string");
       return false;
@@ -808,6 +831,7 @@ static bool PlainDateConstructor(JSContext* cx, unsigned argc, Value* vp) {
  */
 static bool PlainDate_from(JSContext* cx, unsigned argc, Value* vp) {
   CallArgs args = CallArgsFromVp(argc, vp);
+  AutoChromiumBuiltin builtin(cx, args);
 
   // Step 1.
   Rooted<PlainDate> date(cx);
@@ -829,6 +853,7 @@ static bool PlainDate_from(JSContext* cx, unsigned argc, Value* vp) {
  */
 static bool PlainDate_compare(JSContext* cx, unsigned argc, Value* vp) {
   CallArgs args = CallArgsFromVp(argc, vp);
+  AutoChromiumBuiltin builtin(cx, args);
 
   // Step 1.
   Rooted<PlainDate> one(cx);
@@ -870,6 +895,7 @@ static bool PlainDate_calendarId(JSContext* cx, const CallArgs& args) {
 static bool PlainDate_calendarId(JSContext* cx, unsigned argc, Value* vp) {
   // Steps 1-2.
   CallArgs args = CallArgsFromVp(argc, vp);
+  AutoChromiumBuiltin builtin(cx, args);
   return CallNonGenericMethod<IsPlainDate, PlainDate_calendarId>(cx, args);
 }
 
@@ -890,6 +916,7 @@ static bool PlainDate_era(JSContext* cx, const CallArgs& args) {
 static bool PlainDate_era(JSContext* cx, unsigned argc, Value* vp) {
   // Steps 1-2.
   CallArgs args = CallArgsFromVp(argc, vp);
+  AutoChromiumBuiltin builtin(cx, args);
   return CallNonGenericMethod<IsPlainDate, PlainDate_era>(cx, args);
 }
 
@@ -910,6 +937,7 @@ static bool PlainDate_eraYear(JSContext* cx, const CallArgs& args) {
 static bool PlainDate_eraYear(JSContext* cx, unsigned argc, Value* vp) {
   // Steps 1-2.
   CallArgs args = CallArgsFromVp(argc, vp);
+  AutoChromiumBuiltin builtin(cx, args);
   return CallNonGenericMethod<IsPlainDate, PlainDate_eraYear>(cx, args);
 }
 
@@ -930,6 +958,7 @@ static bool PlainDate_year(JSContext* cx, const CallArgs& args) {
 static bool PlainDate_year(JSContext* cx, unsigned argc, Value* vp) {
   // Steps 1-2.
   CallArgs args = CallArgsFromVp(argc, vp);
+  AutoChromiumBuiltin builtin(cx, args);
   return CallNonGenericMethod<IsPlainDate, PlainDate_year>(cx, args);
 }
 
@@ -950,6 +979,7 @@ static bool PlainDate_month(JSContext* cx, const CallArgs& args) {
 static bool PlainDate_month(JSContext* cx, unsigned argc, Value* vp) {
   // Steps 1-2.
   CallArgs args = CallArgsFromVp(argc, vp);
+  AutoChromiumBuiltin builtin(cx, args);
   return CallNonGenericMethod<IsPlainDate, PlainDate_month>(cx, args);
 }
 
@@ -970,6 +1000,7 @@ static bool PlainDate_monthCode(JSContext* cx, const CallArgs& args) {
 static bool PlainDate_monthCode(JSContext* cx, unsigned argc, Value* vp) {
   // Steps 1-2.
   CallArgs args = CallArgsFromVp(argc, vp);
+  AutoChromiumBuiltin builtin(cx, args);
   return CallNonGenericMethod<IsPlainDate, PlainDate_monthCode>(cx, args);
 }
 
@@ -990,6 +1021,7 @@ static bool PlainDate_day(JSContext* cx, const CallArgs& args) {
 static bool PlainDate_day(JSContext* cx, unsigned argc, Value* vp) {
   // Steps 1-2.
   CallArgs args = CallArgsFromVp(argc, vp);
+  AutoChromiumBuiltin builtin(cx, args);
   return CallNonGenericMethod<IsPlainDate, PlainDate_day>(cx, args);
 }
 
@@ -1010,6 +1042,7 @@ static bool PlainDate_dayOfWeek(JSContext* cx, const CallArgs& args) {
 static bool PlainDate_dayOfWeek(JSContext* cx, unsigned argc, Value* vp) {
   // Steps 1-2.
   CallArgs args = CallArgsFromVp(argc, vp);
+  AutoChromiumBuiltin builtin(cx, args);
   return CallNonGenericMethod<IsPlainDate, PlainDate_dayOfWeek>(cx, args);
 }
 
@@ -1030,6 +1063,7 @@ static bool PlainDate_dayOfYear(JSContext* cx, const CallArgs& args) {
 static bool PlainDate_dayOfYear(JSContext* cx, unsigned argc, Value* vp) {
   // Steps 1-2.
   CallArgs args = CallArgsFromVp(argc, vp);
+  AutoChromiumBuiltin builtin(cx, args);
   return CallNonGenericMethod<IsPlainDate, PlainDate_dayOfYear>(cx, args);
 }
 
@@ -1050,6 +1084,7 @@ static bool PlainDate_weekOfYear(JSContext* cx, const CallArgs& args) {
 static bool PlainDate_weekOfYear(JSContext* cx, unsigned argc, Value* vp) {
   // Steps 1-2.
   CallArgs args = CallArgsFromVp(argc, vp);
+  AutoChromiumBuiltin builtin(cx, args);
   return CallNonGenericMethod<IsPlainDate, PlainDate_weekOfYear>(cx, args);
 }
 
@@ -1070,6 +1105,7 @@ static bool PlainDate_yearOfWeek(JSContext* cx, const CallArgs& args) {
 static bool PlainDate_yearOfWeek(JSContext* cx, unsigned argc, Value* vp) {
   // Steps 1-2.
   CallArgs args = CallArgsFromVp(argc, vp);
+  AutoChromiumBuiltin builtin(cx, args);
   return CallNonGenericMethod<IsPlainDate, PlainDate_yearOfWeek>(cx, args);
 }
 
@@ -1090,6 +1126,7 @@ static bool PlainDate_daysInWeek(JSContext* cx, const CallArgs& args) {
 static bool PlainDate_daysInWeek(JSContext* cx, unsigned argc, Value* vp) {
   // Steps 1-2.
   CallArgs args = CallArgsFromVp(argc, vp);
+  AutoChromiumBuiltin builtin(cx, args);
   return CallNonGenericMethod<IsPlainDate, PlainDate_daysInWeek>(cx, args);
 }
 
@@ -1110,6 +1147,7 @@ static bool PlainDate_daysInMonth(JSContext* cx, const CallArgs& args) {
 static bool PlainDate_daysInMonth(JSContext* cx, unsigned argc, Value* vp) {
   // Steps 1-2.
   CallArgs args = CallArgsFromVp(argc, vp);
+  AutoChromiumBuiltin builtin(cx, args);
   return CallNonGenericMethod<IsPlainDate, PlainDate_daysInMonth>(cx, args);
 }
 
@@ -1130,6 +1168,7 @@ static bool PlainDate_daysInYear(JSContext* cx, const CallArgs& args) {
 static bool PlainDate_daysInYear(JSContext* cx, unsigned argc, Value* vp) {
   // Steps 1-2.
   CallArgs args = CallArgsFromVp(argc, vp);
+  AutoChromiumBuiltin builtin(cx, args);
   return CallNonGenericMethod<IsPlainDate, PlainDate_daysInYear>(cx, args);
 }
 
@@ -1150,6 +1189,7 @@ static bool PlainDate_monthsInYear(JSContext* cx, const CallArgs& args) {
 static bool PlainDate_monthsInYear(JSContext* cx, unsigned argc, Value* vp) {
   // Steps 1-2.
   CallArgs args = CallArgsFromVp(argc, vp);
+  AutoChromiumBuiltin builtin(cx, args);
   return CallNonGenericMethod<IsPlainDate, PlainDate_monthsInYear>(cx, args);
 }
 
@@ -1170,6 +1210,7 @@ static bool PlainDate_inLeapYear(JSContext* cx, const CallArgs& args) {
 static bool PlainDate_inLeapYear(JSContext* cx, unsigned argc, Value* vp) {
   // Steps 1-2.
   CallArgs args = CallArgsFromVp(argc, vp);
+  AutoChromiumBuiltin builtin(cx, args);
   return CallNonGenericMethod<IsPlainDate, PlainDate_inLeapYear>(cx, args);
 }
 
@@ -1213,6 +1254,7 @@ static bool PlainDate_toPlainYearMonth(JSContext* cx, unsigned argc,
                                        Value* vp) {
   // Steps 1-2.
   CallArgs args = CallArgsFromVp(argc, vp);
+  AutoChromiumBuiltin builtin(cx, args);
   return CallNonGenericMethod<IsPlainDate, PlainDate_toPlainYearMonth>(cx,
                                                                        args);
 }
@@ -1256,6 +1298,7 @@ static bool PlainDate_toPlainMonthDay(JSContext* cx, const CallArgs& args) {
 static bool PlainDate_toPlainMonthDay(JSContext* cx, unsigned argc, Value* vp) {
   // Steps 1-2.
   CallArgs args = CallArgsFromVp(argc, vp);
+  AutoChromiumBuiltin builtin(cx, args);
   return CallNonGenericMethod<IsPlainDate, PlainDate_toPlainMonthDay>(cx, args);
 }
 
@@ -1296,6 +1339,7 @@ static bool PlainDate_toPlainDateTime(JSContext* cx, const CallArgs& args) {
 static bool PlainDate_toPlainDateTime(JSContext* cx, unsigned argc, Value* vp) {
   // Steps 1-2.
   CallArgs args = CallArgsFromVp(argc, vp);
+  AutoChromiumBuiltin builtin(cx, args);
   return CallNonGenericMethod<IsPlainDate, PlainDate_toPlainDateTime>(cx, args);
 }
 
@@ -1313,6 +1357,7 @@ static bool PlainDate_add(JSContext* cx, const CallArgs& args) {
 static bool PlainDate_add(JSContext* cx, unsigned argc, Value* vp) {
   // Steps 1-2.
   CallArgs args = CallArgsFromVp(argc, vp);
+  AutoChromiumBuiltin builtin(cx, args);
   return CallNonGenericMethod<IsPlainDate, PlainDate_add>(cx, args);
 }
 
@@ -1330,6 +1375,7 @@ static bool PlainDate_subtract(JSContext* cx, const CallArgs& args) {
 static bool PlainDate_subtract(JSContext* cx, unsigned argc, Value* vp) {
   // Steps 1-2.
   CallArgs args = CallArgsFromVp(argc, vp);
+  AutoChromiumBuiltin builtin(cx, args);
   return CallNonGenericMethod<IsPlainDate, PlainDate_subtract>(cx, args);
 }
 
@@ -1342,7 +1388,7 @@ static bool PlainDate_with(JSContext* cx, const CallArgs& args) {
 
   // Step 3.
   Rooted<JSObject*> temporalDateLike(
-      cx, RequireObjectArg(cx, "temporalDateLike", "with", args.get(0)));
+      cx, RequireTemporalObjectArg(cx, "temporalDateLike", "with", args.get(0)));
   if (!temporalDateLike) {
     return false;
   }
@@ -1381,7 +1427,7 @@ static bool PlainDate_with(JSContext* cx, const CallArgs& args) {
   if (args.hasDefined(1)) {
     // Step 8.
     Rooted<JSObject*> options(cx,
-                              RequireObjectArg(cx, "options", "with", args[1]));
+                              RequireTemporalObjectArg(cx, "options", "with", args[1]));
     if (!options) {
       return false;
     }
@@ -1414,6 +1460,7 @@ static bool PlainDate_with(JSContext* cx, const CallArgs& args) {
 static bool PlainDate_with(JSContext* cx, unsigned argc, Value* vp) {
   // Steps 1-2.
   CallArgs args = CallArgsFromVp(argc, vp);
+  AutoChromiumBuiltin builtin(cx, args);
   return CallNonGenericMethod<IsPlainDate, PlainDate_with>(cx, args);
 }
 
@@ -1446,6 +1493,7 @@ static bool PlainDate_withCalendar(JSContext* cx, const CallArgs& args) {
 static bool PlainDate_withCalendar(JSContext* cx, unsigned argc, Value* vp) {
   // Steps 1-2.
   CallArgs args = CallArgsFromVp(argc, vp);
+  AutoChromiumBuiltin builtin(cx, args);
   return CallNonGenericMethod<IsPlainDate, PlainDate_withCalendar>(cx, args);
 }
 
@@ -1463,6 +1511,7 @@ static bool PlainDate_until(JSContext* cx, const CallArgs& args) {
 static bool PlainDate_until(JSContext* cx, unsigned argc, Value* vp) {
   // Steps 1-2.
   CallArgs args = CallArgsFromVp(argc, vp);
+  AutoChromiumBuiltin builtin(cx, args);
   return CallNonGenericMethod<IsPlainDate, PlainDate_until>(cx, args);
 }
 
@@ -1480,6 +1529,7 @@ static bool PlainDate_since(JSContext* cx, const CallArgs& args) {
 static bool PlainDate_since(JSContext* cx, unsigned argc, Value* vp) {
   // Steps 1-2.
   CallArgs args = CallArgsFromVp(argc, vp);
+  AutoChromiumBuiltin builtin(cx, args);
   return CallNonGenericMethod<IsPlainDate, PlainDate_since>(cx, args);
 }
 
@@ -1511,6 +1561,7 @@ static bool PlainDate_equals(JSContext* cx, const CallArgs& args) {
 static bool PlainDate_equals(JSContext* cx, unsigned argc, Value* vp) {
   // Steps 1-2.
   CallArgs args = CallArgsFromVp(argc, vp);
+  AutoChromiumBuiltin builtin(cx, args);
   return CallNonGenericMethod<IsPlainDate, PlainDate_equals>(cx, args);
 }
 
@@ -1616,6 +1667,7 @@ static bool PlainDate_toZonedDateTime(JSContext* cx, const CallArgs& args) {
 static bool PlainDate_toZonedDateTime(JSContext* cx, unsigned argc, Value* vp) {
   // Steps 1-2.
   CallArgs args = CallArgsFromVp(argc, vp);
+  AutoChromiumBuiltin builtin(cx, args);
   return CallNonGenericMethod<IsPlainDate, PlainDate_toZonedDateTime>(cx, args);
 }
 
@@ -1630,7 +1682,7 @@ static bool PlainDate_toString(JSContext* cx, const CallArgs& args) {
   if (args.hasDefined(0)) {
     // Step 3.
     Rooted<JSObject*> options(
-        cx, RequireObjectArg(cx, "options", "toString", args[0]));
+        cx, RequireTemporalObjectArg(cx, "options", "toString", args[0]));
     if (!options) {
       return false;
     }
@@ -1657,6 +1709,7 @@ static bool PlainDate_toString(JSContext* cx, const CallArgs& args) {
 static bool PlainDate_toString(JSContext* cx, unsigned argc, Value* vp) {
   // Steps 1-2.
   CallArgs args = CallArgsFromVp(argc, vp);
+  AutoChromiumBuiltin builtin(cx, args);
   return CallNonGenericMethod<IsPlainDate, PlainDate_toString>(cx, args);
 }
 
@@ -1675,6 +1728,7 @@ static bool PlainDate_toLocaleString(JSContext* cx, const CallArgs& args) {
 static bool PlainDate_toLocaleString(JSContext* cx, unsigned argc, Value* vp) {
   // Steps 1-2.
   CallArgs args = CallArgsFromVp(argc, vp);
+  AutoChromiumBuiltin builtin(cx, args);
   return CallNonGenericMethod<IsPlainDate, PlainDate_toLocaleString>(cx, args);
 }
 
@@ -1701,6 +1755,7 @@ static bool PlainDate_toJSON(JSContext* cx, const CallArgs& args) {
 static bool PlainDate_toJSON(JSContext* cx, unsigned argc, Value* vp) {
   // Steps 1-2.
   CallArgs args = CallArgsFromVp(argc, vp);
+  AutoChromiumBuiltin builtin(cx, args);
   return CallNonGenericMethod<IsPlainDate, PlainDate_toJSON>(cx, args);
 }
 
@@ -1708,6 +1763,12 @@ static bool PlainDate_toJSON(JSContext* cx, unsigned argc, Value* vp) {
  *  Temporal.PlainDate.prototype.valueOf ( )
  */
 static bool PlainDate_valueOf(JSContext* cx, unsigned argc, Value* vp) {
+  if (UsesChromiumErrors(cx)) {
+    return ReportChromiumError(
+        cx, JSEXN_TYPEERR,
+        "Do not use %.valueOf; use %.compare for comparison.",
+        {"Temporal.PlainDate.prototype", "Temporal.PlainDate.prototype"});
+  }
   JS_ReportErrorNumberASCII(cx, GetErrorMessage, nullptr, JSMSG_CANT_CONVERT_TO,
                             "PlainDate", "primitive type");
   return false;

@@ -24,6 +24,7 @@
 #include "builtin/intl/FormatBuffer.h"
 #include "builtin/intl/SharedIntlData.h"
 #include "builtin/temporal/Calendar.h"
+#include "builtin/temporal/ChromiumTemporal.h"
 #include "builtin/temporal/Instant.h"
 #include "builtin/temporal/PlainDate.h"
 #include "builtin/temporal/PlainDateTime.h"
@@ -45,6 +46,7 @@
 #include "js/RootingAPI.h"
 #include "js/StableStringChars.h"
 #include "vm/BytecodeUtil.h"
+#include "vm/ChromiumErrors.h"
 #include "vm/Compartment.h"
 #include "vm/DateTime.h"
 #include "vm/JSAtomState.h"
@@ -195,6 +197,13 @@ static mozilla::intl::TimeZone* GetOrCreateIntlTimeZone(
  * IsAvailableTimeZoneName ( timeZone )
  * CanonicalizeTimeZoneName ( timeZone )
  */
+static bool ReportChromiumInvalidTimeZone(JSContext* cx,
+                                          Handle<JSString*> timeZone) {
+  UniqueChars chars = EncodeChromiumMessage(cx, timeZone);
+  return ReportChromiumError(cx, JSEXN_RANGEERR,
+                             "Invalid time zone specified: %", {chars.get()});
+}
+
 static bool ValidateAndCanonicalizeTimeZoneName(
     JSContext* cx, Handle<JSLinearString*> timeZone,
     MutableHandle<JSLinearString*> identifier,
@@ -208,6 +217,13 @@ static bool ValidateAndCanonicalizeTimeZoneName(
   }
 
   if (!primaryTimeZone) {
+    if (UsesChromiumErrors(cx) && AutoChromiumBuiltin::current()) {
+      return ReportChromiumTemporalError(cx, JSEXN_RANGEERR,
+                                         "Unknown time zone identifier");
+    }
+    if (UsesChromiumErrors(cx)) {
+      return ReportChromiumInvalidTimeZone(cx, timeZone);
+    }
     if (auto chars = QuoteString(cx, timeZone)) {
       JS_ReportErrorNumberUTF8(cx, GetErrorMessage, nullptr,
                                JSMSG_TEMPORAL_TIMEZONE_INVALID_IDENTIFIER,
@@ -717,6 +733,11 @@ bool js::temporal::ToTemporalTimeZone(JSContext* cx,
 
   // Step 2.
   if (!temporalTimeZoneLike.isString()) {
+    if (UsesChromiumErrors(cx)) {
+      return ReportChromiumTemporalError(
+          cx, JSEXN_TYPEERR,
+          "Time zone must be string or ZonedDateTime object.");
+    }
     ReportValueError(cx, JSMSG_UNEXPECTED_TYPE, JSDVG_IGNORE_STACK,
                      temporalTimeZoneLike, nullptr, "not a string");
     return false;
@@ -730,7 +751,11 @@ bool js::temporal::ToTemporalTimeZone(JSContext* cx,
   }
 
   // Steps 4-9.
-  return ToTemporalTimeZone(cx, timeZoneName, result);
+  if (!ToTemporalTimeZone(cx, timeZoneName, result)) {
+    return UsesChromiumErrors(cx) &&
+           ReplaceChromiumTemporalError(cx, "Not a valid time zone string");
+  }
+  return true;
 }
 
 JSLinearString* js::temporal::ToValidCanonicalTimeZoneIdentifier(
@@ -748,6 +773,10 @@ JSLinearString* js::temporal::ToValidCanonicalTimeZoneIdentifier(
     // Clear the previous exception to ensure the error stack is recomputed.
     cx->clearPendingException();
 
+    if (UsesChromiumErrors(cx)) {
+      ReportChromiumInvalidTimeZone(cx, timeZone);
+      return nullptr;
+    }
     if (auto chars = QuoteString(cx, timeZone)) {
       JS_ReportErrorNumberUTF8(cx, GetErrorMessage, nullptr,
                                JSMSG_TEMPORAL_TIMEZONE_INVALID_IDENTIFIER,
@@ -920,6 +949,15 @@ bool js::temporal::GetPossibleEpochNanoseconds(
     const ISODateTime& isoDateTime, PossibleEpochNanoseconds* result) {
   // TODO: https://github.com/tc39/proposal-temporal/pull/3014
   if (!ISODateTimeWithinLimits(isoDateTime)) {
+    if (UsesChromiumErrors(cx)) {
+      return ReportChromiumTemporalError(
+          cx, JSEXN_RANGEERR,
+          !ISODateWithinLimits(isoDateTime.date)
+              ? "Date is not within ISO date time limits."
+          : timeZone.isOffset()
+              ? "Not in a valid ISO day range."
+              : "Instant nanoseconds are not within a valid epoch range.");
+    }
     JS_ReportErrorNumberASCII(cx, GetErrorMessage, nullptr,
                               JSMSG_TEMPORAL_PLAIN_DATE_TIME_INVALID);
     return false;
@@ -936,6 +974,10 @@ bool js::temporal::GetPossibleEpochNanoseconds(
     // Step 2.a.
     auto epochInstant = GetUTCEpochNanoseconds(isoDateTime) -
                         EpochDuration::fromMinutes(offsetMin);
+    if (UsesChromiumErrors(cx) &&
+        !CheckChromiumTemporalDayRange(cx, epochInstant)) {
+      return false;
+    }
 
     // Step 2.b.
     possibleEpochNanoseconds = PossibleEpochNanoseconds{epochInstant};

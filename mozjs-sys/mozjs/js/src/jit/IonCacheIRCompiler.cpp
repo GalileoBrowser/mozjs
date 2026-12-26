@@ -2213,7 +2213,8 @@ bool IonCacheIRCompiler::emitCloseIterScriptedResult(ObjOperandId iterId,
   masm.freeStack(masm.framePushed() - stubFramePushed);
 
   masm.push(Imm32(int32_t(CheckIsObjectKind::IteratorReturn)));
-  using Fn = bool (*)(JSContext*, CheckIsObjectKind);
+  masm.pushValue(JSReturnOperand);
+  using Fn = bool (*)(JSContext*, HandleValue, CheckIsObjectKind);
   callVM<Fn, ThrowCheckIsObject>(masm);
 
   masm.bind(&success);

@@ -19,7 +19,7 @@ function MapConstructorInit(iterable) {
   for (var nextItem of allowContentIter(iterable)) {
     // Step 8.d.
     if (!IsObject(nextItem)) {
-      ThrowTypeError(JSMSG_INVALID_MAP_ITERABLE, "Map");
+      ThrowTypeError(JSMSG_INVALID_MAP_ITERABLE, "Map", nextItem);
     }
 
     // Steps 8.e-j.

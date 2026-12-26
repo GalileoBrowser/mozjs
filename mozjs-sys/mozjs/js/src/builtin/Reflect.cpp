@@ -10,6 +10,7 @@
 #include "jit/InlinableNatives.h"
 #include "js/friend/ErrorMessages.h"  // js::GetErrorMessage, JSMSG_NOT_EXPECTED_TYPE
 #include "js/PropertySpec.h"
+#include "vm/ChromiumErrors.h"
 #include "vm/GlobalObject.h"
 #include "vm/JSContext.h"
 #include "vm/PlainObject.h"
@@ -180,6 +181,12 @@ static bool Reflect_setPrototypeOf(JSContext* cx, unsigned argc, Value* vp) {
 
   // Step 2.
   if (!args.get(1).isObjectOrNull()) {
+    if (UsesChromiumErrors(cx)) {
+      UniqueChars value = ChromiumReceiverDescription(cx, args.get(1));
+      return ReportChromiumError(
+          cx, JSEXN_TYPEERR,
+          "Object prototype may only be an Object or null: %", {value.get()});
+    }
     JS_ReportErrorNumberASCII(cx, GetErrorMessage, nullptr,
                               JSMSG_NOT_EXPECTED_TYPE, "Reflect.setPrototypeOf",
                               "an object or null",

@@ -7,6 +7,8 @@
  */
 
 #include "vm/JSObject-inl.h"
+#include "vm/ChromiumCallSite.h"
+#include "vm/ChromiumErrors.h"
 #include "vm/NativeBuiltinMetadata.h"
 #include "vm/ConversionFailure.h"
 
@@ -89,6 +91,11 @@ using mozilla::Maybe;
 void js::ReportNotObject(JSContext* cx, JSErrNum err, int spindex,
                          HandleValue v) {
   MOZ_ASSERT(!v.isObject());
+  if (err == JSMSG_OBJECT_REQUIRED_PROP_DESC && UsesChromiumErrors(cx)) {
+    ReportChromiumValueError(cx, JSEXN_TYPEERR,
+                             "Property description must be an object: %", v);
+    return;
+  }
   ReportValueError(cx, err, spindex, v, nullptr);
 }
 
@@ -104,6 +111,22 @@ void js::ReportNotObject(JSContext* cx, const Value& v) {
 void js::ReportNotObjectArg(JSContext* cx, const char* nth, const char* fun,
                             HandleValue v) {
   MOZ_ASSERT(!v.isObject());
+
+  if (UsesChromiumErrors(cx)) {
+    // V8 uses the same text for the options of some functions.
+    if (strcmp(fun, "Error.captureStackTrace") == 0 ||
+        strcmp(nth, "options") == 0) {
+      ReportChromiumError(cx, JSEXN_TYPEERR, "invalid_argument");
+      return;
+    }
+    if (strcmp(nth, "`argumentsList`") == 0) {
+      ReportChromiumError(cx, JSEXN_TYPEERR,
+                          "CreateListFromArrayLike called on non-object");
+      return;
+    }
+    ReportChromiumError(cx, JSEXN_TYPEERR, "% called on non-object", {fun});
+    return;
+  }
 
   UniqueChars bytes;
   const char* chars = ValueToSourceForError(cx, v, bytes);
@@ -238,6 +261,10 @@ bool js::GetFirstArgumentAsObject(JSContext* cx, const CallArgs& args,
 
   HandleValue v = args[0];
   if (!v.isObject()) {
+    if (UsesChromiumErrors(cx)) {
+      return ReportChromiumError(cx, JSEXN_TYPEERR, "% called on non-object",
+                                 {method});
+    }
     UniqueChars bytes =
         DecompileValueGenerator(cx, JSDVG_SEARCH_STACK, v, nullptr);
     if (!bytes) {
@@ -534,6 +561,14 @@ bool js::ReadPropertyDescriptors(
 bool js::SetIntegrityLevel(JSContext* cx, HandleObject obj,
                            IntegrityLevel level) {
   cx->check(obj);
+
+  if (level == IntegrityLevel::Frozen && obj->is<TypedArrayObject>() &&
+      obj->as<TypedArrayObject>().length().valueOr(0) &&
+      UsesChromiumErrors(cx)) {
+    return ReportChromiumError(
+        cx, JSEXN_TYPEERR,
+        "Cannot freeze array buffer views with elements");
+  }
 
   // Steps 3-5. (Steps 1-2 are redundant assertions.)
   if (!PreventExtensions(cx, obj)) {
@@ -1720,6 +1755,12 @@ bool js::DefineDataProperty(JSContext* cx, HandleObject obj, HandleId id,
     return false;
   }
   if (!result) {
+    if (UsesChromiumErrors(cx) && obj->is<TypedArrayObject>()) {
+      // An element that isn't there. Object.defineProperty has another error.
+      UniqueChars key = ChromiumKeyDescription(cx, id);
+      return ReportChromiumError(cx, JSEXN_TYPEERR,
+                                 "Cannot redefine property: %", {key.get()});
+    }
     result.reportError(cx, obj, id);
     return false;
   }
@@ -1963,6 +2004,11 @@ static bool MaybeCallMethod(JSContext* cx, HandleObject obj, HandleId id,
 
 static bool ReportCantConvert(JSContext* cx, unsigned errorNumber,
                               HandleObject obj, JSType hint) {
+  if (UsesChromiumErrors(cx)) {
+    return ReportChromiumError(cx, JSEXN_TYPEERR,
+                               "Cannot convert object to primitive value");
+  }
+
   const JSClass* clasp = obj->getClass();
 
   // Avoid recursive death when decompiling in ReportValueError.
@@ -2118,6 +2164,10 @@ static bool ToPrimitiveSlowImpl(JSContext* cx, JSType preferredType,
       if (failure) {
         *failure = PrimitiveConversionFailure::MethodNotCallable;
         diagnostic.set(method);
+        return false;
+      }
+      if (UsesChromiumErrors(cx)) {
+        ReportChromiumNotCallable(cx, method, false);
         return false;
       }
       return ReportCantConvert(cx, JSMSG_TOPRIMITIVE_NOT_CALLABLE, obj,
@@ -3102,6 +3152,11 @@ void JSObject::traceChildren(JSTracer* trc) {
 
   // Step 4.
   if (!ctor.isObject()) {
+    if (UsesChromiumErrors(cx)) {
+      ReportChromiumError(cx, JSEXN_TYPEERR,
+                          "The .constructor property is not an object");
+      return nullptr;
+    }
     JS_ReportErrorNumberASCII(cx, GetErrorMessage, nullptr,
                               JSMSG_OBJECT_REQUIRED,
                               "object's 'constructor' property");
@@ -3127,6 +3182,12 @@ void JSObject::traceChildren(JSTracer* trc) {
   }
 
   // Step 8.
+  if (UsesChromiumErrors(cx)) {
+    ReportChromiumError(
+        cx, JSEXN_TYPEERR,
+        "object.constructor[Symbol.species] is not a constructor");
+    return nullptr;
+  }
   JS_ReportErrorNumberASCII(
       cx, GetErrorMessage, nullptr, JSMSG_NOT_CONSTRUCTOR,
       "[Symbol.species] property of object's constructor");

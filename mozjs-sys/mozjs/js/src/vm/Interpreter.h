@@ -702,7 +702,8 @@ void ReportRuntimeLexicalError(JSContext* cx, unsigned errorNumber,
 
 void ReportInNotObjectError(JSContext* cx, HandleValue lref, HandleValue rref);
 
-bool ThrowCheckIsObject(JSContext* cx, CheckIsObjectKind kind);
+bool ThrowCheckIsObject(JSContext* cx, HandleValue value,
+                        CheckIsObjectKind kind);
 
 bool ThrowUninitializedThis(JSContext* cx);
 

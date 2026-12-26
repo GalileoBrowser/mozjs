@@ -121,8 +121,11 @@ class ScriptedProxyHandler : public NurseryAllocableProxyHandler {
                                                     JS::HandleId id,
                                                     JS::HandleValue trapResult);
 
+  // |target| is null if it is no longer known.
   static void reportGetTrapValidationError(JSContext* cx, JS::HandleId id,
-                                           GetTrapValidationResult validation);
+                                           GetTrapValidationResult validation,
+                                           JS::HandleObject target,
+                                           JS::HandleValue trapResult);
 
   static const char family;
   static const ScriptedProxyHandler singleton;

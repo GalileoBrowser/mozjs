@@ -39,8 +39,9 @@
 #include "util/Text.h"
 #include "vm/BooleanObject.h"
 #include "vm/BoundFunctionObject.h"
+#include "vm/ChromiumErrors.h"
 #include "vm/Compartment.h"
-#include "vm/ErrorReporting.h"         // js::AutoCompilingDynamicFunction
+#include "vm/ErrorReporting.h"         // js::AutoCompilingDynamicCode
 #include "vm/FunctionFlags.h"          // js::FunctionFlags
 #include "vm/GeneratorAndAsyncKind.h"  // js::GeneratorKind, js::FunctionAsyncKind
 #include "vm/GlobalObject.h"
@@ -825,6 +826,13 @@ bool JS::OrdinaryHasInstance(JSContext* cx, HandleObject objArg, HandleValue v,
      * Throw a runtime error if instanceof is called on a function that
      * has a non-object as its .prototype value.
      */
+    if (UsesChromiumErrors(cx)) {
+      UniqueChars value = ChromiumReceiverDescription(cx, pval);
+      return ReportChromiumError(
+          cx, JSEXN_TYPEERR,
+          "Function has non-object prototype '%' in instanceof check",
+          {value.get()});
+    }
     RootedValue val(cx, ObjectValue(*obj));
     ReportValueError(cx, JSMSG_BAD_PROTOTYPE, -1, val, nullptr);
     return false;
@@ -1112,7 +1120,8 @@ JSString* js::FunctionToString(JSContext* cx, HandleFunction fun,
 JSString* js::fun_toStringHelper(JSContext* cx, HandleObject obj,
                                  bool isToSource) {
   if (!obj->is<JSFunction>()) {
-    if (JSFunToStringOp op = obj->getOpsFunToString()) {
+    JSFunToStringOp op = obj->getOpsFunToString();
+    if (op && (obj->isCallable() || !UsesChromiumErrors(cx))) {
       return op(cx, obj, isToSource);
     }
 
@@ -1131,6 +1140,12 @@ JSString* js::fun_toStringHelper(JSContext* cx, HandleObject obj,
 bool js::fun_toString(JSContext* cx, unsigned argc, Value* vp) {
   CallArgs args = CallArgsFromVp(argc, vp);
   MOZ_ASSERT(IsFunctionObject(args.calleev()));
+
+  if (args.thisv().isNullOrUndefined() && UsesChromiumErrors(cx)) {
+    JS_ReportErrorNumberASCII(cx, GetErrorMessage, nullptr,
+                              JSMSG_CHROMIUM_FUNCTION_TO_STRING);
+    return false;
+  }
 
   RootedObject obj(cx, ToObject(cx, args.thisv()));
   if (!obj) {
@@ -1630,7 +1645,7 @@ static bool CreateDynamicFunction(JSContext* cx, const CallArgs& args,
 
   RootedFunction fun(cx);
   JSProtoKey protoKey;
-  AutoCompilingDynamicFunction compilingDynamicFunction;
+  AutoCompilingDynamicCode compilingDynamicCode(*parameterListEnd);
   if (isAsync) {
     if (isGenerator) {
       fun = CompileStandaloneAsyncGenerator(cx, options, srcBuf,
@@ -2234,148 +2249,6 @@ JSFunction* js::DefineFunction(
   return fun;
 }
 
-// V8's diagnostics for a builtin method called on the wrong receiver.
-// |owner| is the builtin the method belongs to ("ArrayBuffer",
-// "Intl.NumberFormat", "%TypedArray%"); |funName| may carry a "get " prefix.
-static void ReportChromiumIncompatibleReceiver(JSContext* cx, HandleValue thisv,
-                                               const char* owner,
-                                               const char* funName) {
-  UniqueChars receiver = ChromiumReceiverDescription(cx, thisv);
-  if (!receiver) {
-    return;
-  }
-  if (strcmp(owner, "Function") == 0) {
-    if (strcmp(funName, "bind") == 0) {
-      JS_ReportErrorNumberASCII(cx, GetErrorMessage, nullptr,
-                                JSMSG_CHROMIUM_BIND_NON_FUNCTION);
-      return;
-    }
-    if (strcmp(funName, "apply") == 0 || strcmp(funName, "call") == 0) {
-      const char* kind;
-      switch (thisv.type()) {
-        case ValueType::Undefined:
-          kind = "undefined";
-          break;
-        case ValueType::Null:
-          kind = "null";
-          break;
-        case ValueType::Boolean:
-          kind = "a boolean";
-          break;
-        case ValueType::String:
-          kind = "a string";
-          break;
-        case ValueType::Symbol:
-          kind = "a symbol";
-          break;
-        case ValueType::BigInt:
-          kind = "a bigint";
-          break;
-        case ValueType::Double:
-        case ValueType::Int32:
-          kind = "a number";
-          break;
-        default:
-          kind = "an object";
-          break;
-      }
-      JS_ReportErrorNumberUTF8(cx, GetErrorMessage, nullptr,
-                               JSMSG_CHROMIUM_APPLY_NON_FUNCTION, funName,
-                               receiver.get(), kind);
-      return;
-    }
-  }
-
-  // V8 reports an object that is not a DateTimeFormat from the abstract
-  // operation the `format` getter calls.
-  if (thisv.isObject() && strcmp(owner, "Intl.DateTimeFormat") == 0 &&
-      strcmp(funName, "get format") == 0) {
-    JS_ReportErrorNumberUTF8(cx, GetErrorMessage, nullptr,
-                             JSMSG_CHROMIUM_INCOMPATIBLE_RECEIVER,
-                             "UnwrapDateTimeFormat", receiver.get());
-    return;
-  }
-
-  const bool getter = strncmp(funName, "get ", 4) == 0;
-  Sprinter method(cx);
-  if (!method.init()) {
-    return;
-  }
-  method.printf("%s%s.prototype.%s", getter ? "get " : "", owner,
-                getter ? funName + 4 : funName);
-  UniqueChars methodBytes = method.release();
-  if (!methodBytes) {
-    return;
-  }
-  JS_ReportErrorNumberUTF8(cx, GetErrorMessage, nullptr,
-                           JSMSG_CHROMIUM_INCOMPATIBLE_RECEIVER,
-                           methodBytes.get(), receiver.get());
-}
-
-void js::ReportChromiumApplyNonFunction(JSContext* cx, HandleValue target) {
-  ReportChromiumIncompatibleReceiver(cx, target, "Function", "apply");
-}
-
-// The builtin whose prototype holds |fun| as a method or getter, in the
-// spelling V8 uses for it, or null when no resolved builtin does. Only data
-// already present on the standard prototypes is examined.
-static const char* ChromiumBuiltinOwnerName(JSContext* cx, JSFunction* fun) {
-  JSAtom* name = fun->fullExplicitName();
-  if (!name) {
-    return nullptr;
-  }
-  Rooted<GlobalObject*> global(cx, cx->global());
-  for (size_t index = 1; index < JSProto_LIMIT; index++) {
-    JSProtoKey key = JSProtoKey(index);
-    JSObject* proto = global->maybeGetPrototype(key);
-    if (!proto || !proto->is<NativeObject>()) {
-      continue;
-    }
-    NativeObject* native = &proto->as<NativeObject>();
-    bool found = false;
-    for (ShapePropertyIter<NoGC> iter(native->shape()); !iter.done(); iter++) {
-      if (iter->isDataProperty()) {
-        const Value& value = native->getSlot(iter->slot());
-        found = value.isObject() && &value.toObject() == fun;
-      } else if (iter->isAccessorProperty()) {
-        found = native->getGetter(*iter) == fun;
-      }
-      if (found) {
-        break;
-      }
-    }
-    if (!found) {
-      continue;
-    }
-    switch (key) {
-      case JSProto_TypedArray:
-        return "%TypedArray%";
-      case JSProto_Collator:
-        return "Intl.Collator";
-      case JSProto_DateTimeFormat:
-        return "Intl.DateTimeFormat";
-      case JSProto_DisplayNames:
-        return "Intl.DisplayNames";
-      case JSProto_ListFormat:
-        return "Intl.ListFormat";
-      case JSProto_Locale:
-        return "Intl.Locale";
-      case JSProto_NumberFormat:
-        return "Intl.NumberFormat";
-      case JSProto_PluralRules:
-        return "Intl.PluralRules";
-      case JSProto_RelativeTimeFormat:
-        return "Intl.RelativeTimeFormat";
-      case JSProto_Segmenter:
-        return "Intl.Segmenter";
-      default:
-        return ProtoKeyToClass(key) ? ProtoKeyToClass(key)->name
-                                    : nullptr;
-    }
-  }
-  return nullptr;
-}
-
 void js::ReportIncompatibleMethod(JSContext* cx, const CallArgs& args,
                                   const JSClass* clasp) {
   HandleValue thisv = args.thisv();
@@ -2417,7 +2290,8 @@ void js::ReportIncompatibleMethod(JSContext* cx, const CallArgs& args,
     UniqueChars funNameBytes;
     if (const char* funName = GetFunctionNameBytes(cx, fun, &funNameBytes)) {
       if (cx->realm()->creationOptions().chromiumProfile()) {
-        ReportChromiumIncompatibleReceiver(cx, thisv, clasp->name, funName);
+        RootedFunction callee(cx, fun);
+        ReportChromiumIncompatibleReceiver(cx, callee, thisv, clasp->name);
         return;
       }
       JS_ReportErrorNumberUTF8(cx, GetErrorMessage, nullptr,
@@ -2432,10 +2306,9 @@ void js::ReportIncompatible(JSContext* cx, const CallArgs& args) {
     UniqueChars funNameBytes;
     if (const char* funName = GetFunctionNameBytes(cx, fun, &funNameBytes)) {
       if (cx->realm()->creationOptions().chromiumProfile()) {
-        if (const char* owner = ChromiumBuiltinOwnerName(cx, fun)) {
-          ReportChromiumIncompatibleReceiver(cx, args.thisv(), owner, funName);
-          return;
-        }
+        RootedFunction callee(cx, fun);
+        ReportChromiumIncompatibleReceiver(cx, callee, args.thisv());
+        return;
       }
       JS_ReportErrorNumberUTF8(cx, GetErrorMessage, nullptr,
                                JSMSG_INCOMPATIBLE_METHOD, funName, "method",

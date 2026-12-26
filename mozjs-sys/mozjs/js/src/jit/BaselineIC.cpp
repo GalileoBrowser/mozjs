@@ -28,6 +28,7 @@
 #include "vm/BytecodeIterator.h"
 #include "vm/BytecodeLocation.h"
 #include "vm/BytecodeUtil.h"
+#include "vm/ChromiumCallSite.h"
 #include "vm/EqualityOperations.h"
 #include "vm/JSFunction.h"
 #include "vm/JSScript.h"
@@ -1706,6 +1707,10 @@ bool DoCallFallback(JSContext* cx, BaselineFrame* frame, ICFallbackStub* stub,
     if ((op == JSOp::CallIter || op == JSOp::CallContentIter) &&
         callee.isPrimitive()) {
       MOZ_ASSERT(argc == 0, "thisv must be on top of the stack");
+      if (cx->realm()->creationOptions().chromiumProfile()) {
+        ReportChromiumNotIterable(cx, callArgs.thisv(), callArgs.calleev());
+        return false;
+      }
       ReportValueError(cx, JSMSG_NOT_ITERABLE, -1, callArgs.thisv(), nullptr);
       return false;
     }

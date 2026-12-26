@@ -99,8 +99,7 @@ using namespace js;
   // Step 3. If asyncDisposableStack.[[AsyncDisposableState]] is disposed, throw
   // a ReferenceError exception.
   if (asyncDisposableStack->state() == DisposableState::Disposed) {
-    JS_ReportErrorNumberASCII(cx, GetErrorMessage, nullptr,
-                              JSMSG_DISPOSABLE_STACK_DISPOSED);
+    ReportDisposableStackDisposed(cx, args);
     return false;
   }
 
@@ -175,8 +174,7 @@ using namespace js;
   // Step 3. If asyncDisposableStack.[[AsyncDisposableState]] is disposed, throw
   // a ReferenceError exception.
   if (asyncDisposableStack->state() == DisposableState::Disposed) {
-    JS_ReportErrorNumberASCII(cx, GetErrorMessage, nullptr,
-                              JSMSG_DISPOSABLE_STACK_DISPOSED);
+    ReportDisposableStackDisposed(cx, args);
     return false;
   }
 
@@ -233,8 +231,7 @@ using namespace js;
   // Step 3. If asyncDisposableStack.[[AsyncDisposableState]] is disposed,
   // throw a ReferenceError exception.
   if (asyncDisposableStack->state() == DisposableState::Disposed) {
-    JS_ReportErrorNumberASCII(cx, GetErrorMessage, nullptr,
-                              JSMSG_DISPOSABLE_STACK_DISPOSED);
+    ReportDisposableStackDisposed(cx, args);
     return false;
   }
 
@@ -289,8 +286,7 @@ using namespace js;
   // Step 3. If asyncDisposableStack.[[AsyncDisposableState]] is disposed, throw
   // a ReferenceError exception.
   if (asyncDisposableStack->state() == DisposableState::Disposed) {
-    JS_ReportErrorNumberASCII(cx, GetErrorMessage, nullptr,
-                              JSMSG_DISPOSABLE_STACK_DISPOSED);
+    ReportDisposableStackDisposed(cx, args);
     return false;
   }
 

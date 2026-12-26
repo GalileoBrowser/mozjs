@@ -41,6 +41,7 @@ UNIFIED_SOURCES += [
     "BytecodeSection.cpp",
     "CallOrNewEmitter.cpp",
     "CForEmitter.cpp",
+    "ChromiumSyntaxError.cpp",
     "DefaultEmitter.cpp",
     "DoWhileEmitter.cpp",
     "ElemOpEmitter.cpp",

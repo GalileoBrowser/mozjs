@@ -1134,6 +1134,7 @@ static bool segmenter_resolvedOptions(JSContext* cx, unsigned argc, Value* vp) {
  */
 static bool segmenter_supportedLocalesOf(JSContext* cx, unsigned argc,
                                          Value* vp) {
+  AutoIntlServiceName serviceName(cx, "Intl.Segmenter.supportedLocalesOf");
   CallArgs args = CallArgsFromVp(argc, vp);
 
   // Steps 1-3.

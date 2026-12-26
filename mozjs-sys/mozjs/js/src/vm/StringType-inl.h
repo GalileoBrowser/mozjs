@@ -255,7 +255,8 @@ MOZ_ALWAYS_INLINE bool JSString::validateLength(JSContext* cx, size_t length) {
 template <js::AllowGC allowGC>
 MOZ_ALWAYS_INLINE bool JSString::validateLengthInternal(JSContext* cx,
                                                         size_t length) {
-  if (MOZ_UNLIKELY(length > JSString::MAX_LENGTH)) {
+  if (MOZ_UNLIKELY(length > JSString::CHROMIUM_MAX_LENGTH) &&
+      length > maxLengthOfRealm(cx)) {
     if constexpr (allowGC) {
       js::ReportOversizedAllocation(cx, JSMSG_ALLOC_OVERFLOW);
     }

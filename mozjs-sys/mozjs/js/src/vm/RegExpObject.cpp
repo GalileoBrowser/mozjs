@@ -33,6 +33,7 @@
 #include "vm/JSObject-inl.h"
 #include "vm/NativeObject-inl.h"
 #include "vm/Shape-inl.h"
+#include "vm/ChromiumErrors.h"
 
 using namespace js;
 
@@ -1168,7 +1169,7 @@ bool js::ParseRegExpFlags(JSContext* cx, JSString* flagStr,
 
   if (!ok) {
     if (cx->realm()->creationOptions().compactNativeFunctionSource()) {
-      if (UniqueChars flags = StringToNewUTF8CharsZ(cx, *linear)) {
+      if (UniqueChars flags = EncodeErrorArgument(cx, linear)) {
         JS_ReportErrorNumberUTF8(cx, GetErrorMessage, nullptr,
                                  JSMSG_CHROMIUM_REGEXP_FLAGS, flags.get());
       }

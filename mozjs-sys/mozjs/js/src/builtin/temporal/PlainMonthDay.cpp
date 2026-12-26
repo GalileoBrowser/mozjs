@@ -12,6 +12,7 @@
 #include "builtin/intl/DateTimeFormat.h"
 #include "builtin/temporal/Calendar.h"
 #include "builtin/temporal/CalendarFields.h"
+#include "builtin/temporal/ChromiumTemporal.h"
 #include "builtin/temporal/PlainDate.h"
 #include "builtin/temporal/PlainDateTime.h"
 #include "builtin/temporal/PlainYearMonth.h"
@@ -33,6 +34,7 @@
 #include "js/TypeDecls.h"
 #include "js/Value.h"
 #include "vm/BytecodeUtil.h"
+#include "vm/ChromiumErrors.h"
 #include "vm/GlobalObject.h"
 #include "vm/JSAtomState.h"
 #include "vm/JSContext.h"
@@ -154,7 +156,7 @@ static bool ToTemporalMonthDayOptions(JSContext* cx, Handle<Value> options,
   // NOTE: |options| are only passed from `Temporal.PlainMonthDay.from`.
 
   Rooted<JSObject*> resolvedOptions(
-      cx, RequireObjectArg(cx, "options", "from", options));
+      cx, RequireTemporalObjectArg(cx, "options", "from", options));
   if (!resolvedOptions) {
     return false;
   }
@@ -239,6 +241,10 @@ static bool ToTemporalMonthDay(JSContext* cx, Handle<Value> item,
 
   // Step 3.
   if (!item.isString()) {
+    if (UsesChromiumErrors(cx)) {
+      return ReportChromiumTemporalError(cx, JSEXN_TYPEERR,
+          "MonthDay argument must be object or string.");
+    }
     ReportValueError(cx, JSMSG_UNEXPECTED_TYPE, JSDVG_IGNORE_STACK, item,
                      nullptr, "not a string");
     return false;
@@ -311,6 +317,7 @@ static bool ToTemporalMonthDay(JSContext* cx, Handle<Value> item,
  */
 static bool PlainMonthDayConstructor(JSContext* cx, unsigned argc, Value* vp) {
   CallArgs args = CallArgsFromVp(argc, vp);
+  AutoChromiumBuiltin builtin(cx, args);
 
   // Step 1.
   if (!ThrowIfNotConstructing(cx, args, "Temporal.PlainMonthDay")) {
@@ -334,6 +341,10 @@ static bool PlainMonthDayConstructor(JSContext* cx, unsigned argc, Value* vp) {
   if (args.hasDefined(2)) {
     // Step 6.
     if (!args[2].isString()) {
+      if (UsesChromiumErrors(cx)) {
+        return ReportChromiumTemporalError(cx, JSEXN_TYPEERR,
+            "Calendar must be string.");
+      }
       ReportValueError(cx, JSMSG_UNEXPECTED_TYPE, JSDVG_IGNORE_STACK, args[2],
                        nullptr, "not a string");
       return false;
@@ -377,6 +388,7 @@ static bool PlainMonthDayConstructor(JSContext* cx, unsigned argc, Value* vp) {
  */
 static bool PlainMonthDay_from(JSContext* cx, unsigned argc, Value* vp) {
   CallArgs args = CallArgsFromVp(argc, vp);
+  AutoChromiumBuiltin builtin(cx, args);
 
   // Step 1.
   Rooted<PlainMonthDay> monthDay(cx);
@@ -416,6 +428,7 @@ static bool PlainMonthDay_calendarId(JSContext* cx, const CallArgs& args) {
 static bool PlainMonthDay_calendarId(JSContext* cx, unsigned argc, Value* vp) {
   // Steps 1-2.
   CallArgs args = CallArgsFromVp(argc, vp);
+  AutoChromiumBuiltin builtin(cx, args);
   return CallNonGenericMethod<IsPlainMonthDay, PlainMonthDay_calendarId>(cx,
                                                                          args);
 }
@@ -437,6 +450,7 @@ static bool PlainMonthDay_monthCode(JSContext* cx, const CallArgs& args) {
 static bool PlainMonthDay_monthCode(JSContext* cx, unsigned argc, Value* vp) {
   // Steps 1-2.
   CallArgs args = CallArgsFromVp(argc, vp);
+  AutoChromiumBuiltin builtin(cx, args);
   return CallNonGenericMethod<IsPlainMonthDay, PlainMonthDay_monthCode>(cx,
                                                                         args);
 }
@@ -458,6 +472,7 @@ static bool PlainMonthDay_day(JSContext* cx, const CallArgs& args) {
 static bool PlainMonthDay_day(JSContext* cx, unsigned argc, Value* vp) {
   // Steps 1-2.
   CallArgs args = CallArgsFromVp(argc, vp);
+  AutoChromiumBuiltin builtin(cx, args);
   return CallNonGenericMethod<IsPlainMonthDay, PlainMonthDay_day>(cx, args);
 }
 
@@ -470,7 +485,7 @@ static bool PlainMonthDay_with(JSContext* cx, const CallArgs& args) {
 
   // Step 3.
   Rooted<JSObject*> temporalMonthDayLike(
-      cx, RequireObjectArg(cx, "temporalMonthDayLike", "with", args.get(0)));
+      cx, RequireTemporalObjectArg(cx, "temporalMonthDayLike", "with", args.get(0)));
   if (!temporalMonthDayLike) {
     return false;
   }
@@ -509,7 +524,7 @@ static bool PlainMonthDay_with(JSContext* cx, const CallArgs& args) {
   if (args.hasDefined(1)) {
     // Step 8.
     Rooted<JSObject*> options(cx,
-                              RequireObjectArg(cx, "options", "with", args[1]));
+                              RequireTemporalObjectArg(cx, "options", "with", args[1]));
     if (!options) {
       return false;
     }
@@ -543,6 +558,7 @@ static bool PlainMonthDay_with(JSContext* cx, const CallArgs& args) {
 static bool PlainMonthDay_with(JSContext* cx, unsigned argc, Value* vp) {
   // Steps 1-2.
   CallArgs args = CallArgsFromVp(argc, vp);
+  AutoChromiumBuiltin builtin(cx, args);
   return CallNonGenericMethod<IsPlainMonthDay, PlainMonthDay_with>(cx, args);
 }
 
@@ -574,6 +590,7 @@ static bool PlainMonthDay_equals(JSContext* cx, const CallArgs& args) {
 static bool PlainMonthDay_equals(JSContext* cx, unsigned argc, Value* vp) {
   // Steps 1-2.
   CallArgs args = CallArgsFromVp(argc, vp);
+  AutoChromiumBuiltin builtin(cx, args);
   return CallNonGenericMethod<IsPlainMonthDay, PlainMonthDay_equals>(cx, args);
 }
 
@@ -588,7 +605,7 @@ static bool PlainMonthDay_toString(JSContext* cx, const CallArgs& args) {
   if (args.hasDefined(0)) {
     // Step 3.
     Rooted<JSObject*> options(
-        cx, RequireObjectArg(cx, "options", "toString", args[0]));
+        cx, RequireTemporalObjectArg(cx, "options", "toString", args[0]));
     if (!options) {
       return false;
     }
@@ -615,6 +632,7 @@ static bool PlainMonthDay_toString(JSContext* cx, const CallArgs& args) {
 static bool PlainMonthDay_toString(JSContext* cx, unsigned argc, Value* vp) {
   // Steps 1-2.
   CallArgs args = CallArgsFromVp(argc, vp);
+  AutoChromiumBuiltin builtin(cx, args);
   return CallNonGenericMethod<IsPlainMonthDay, PlainMonthDay_toString>(cx,
                                                                        args);
 }
@@ -635,6 +653,7 @@ static bool PlainMonthDay_toLocaleString(JSContext* cx, unsigned argc,
                                          Value* vp) {
   // Steps 1-2.
   CallArgs args = CallArgsFromVp(argc, vp);
+  AutoChromiumBuiltin builtin(cx, args);
   return CallNonGenericMethod<IsPlainMonthDay, PlainMonthDay_toLocaleString>(
       cx, args);
 }
@@ -662,6 +681,7 @@ static bool PlainMonthDay_toJSON(JSContext* cx, const CallArgs& args) {
 static bool PlainMonthDay_toJSON(JSContext* cx, unsigned argc, Value* vp) {
   // Steps 1-2.
   CallArgs args = CallArgsFromVp(argc, vp);
+  AutoChromiumBuiltin builtin(cx, args);
   return CallNonGenericMethod<IsPlainMonthDay, PlainMonthDay_toJSON>(cx, args);
 }
 
@@ -669,6 +689,12 @@ static bool PlainMonthDay_toJSON(JSContext* cx, unsigned argc, Value* vp) {
  *  Temporal.PlainMonthDay.prototype.valueOf ( )
  */
 static bool PlainMonthDay_valueOf(JSContext* cx, unsigned argc, Value* vp) {
+  if (UsesChromiumErrors(cx)) {
+    return ReportChromiumError(
+        cx, JSEXN_TYPEERR,
+        "Do not use %.valueOf; use %.compare for comparison.",
+        {"Temporal.PlainMonthDay.prototype", "Temporal.PlainMonthDay.prototype"});
+  }
   JS_ReportErrorNumberASCII(cx, GetErrorMessage, nullptr, JSMSG_CANT_CONVERT_TO,
                             "PlainMonthDay", "primitive type");
   return false;
@@ -683,7 +709,7 @@ static bool PlainMonthDay_toPlainDate(JSContext* cx, const CallArgs& args) {
 
   // Step 3.
   Rooted<JSObject*> item(
-      cx, RequireObjectArg(cx, "item", "toPlainDate", args.get(0)));
+      cx, RequireTemporalObjectArg(cx, "item", "toPlainDate", args.get(0)));
   if (!item) {
     return false;
   }
@@ -734,6 +760,7 @@ static bool PlainMonthDay_toPlainDate(JSContext* cx, const CallArgs& args) {
 static bool PlainMonthDay_toPlainDate(JSContext* cx, unsigned argc, Value* vp) {
   // Steps 1-2.
   CallArgs args = CallArgsFromVp(argc, vp);
+  AutoChromiumBuiltin builtin(cx, args);
   return CallNonGenericMethod<IsPlainMonthDay, PlainMonthDay_toPlainDate>(cx,
                                                                           args);
 }

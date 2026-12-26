@@ -53,6 +53,7 @@
 #include "util/LanguageId.h"
 #include "util/StringBuilder.h"
 #include "util/Unicode.h"
+#include "vm/ChromiumErrors.h"
 #include "vm/GlobalObject.h"
 #include "vm/JSContext.h"
 #include "vm/JSObject.h"
@@ -478,6 +479,10 @@ static MOZ_ALWAYS_INLINE JSString* ToStringForStringFunction(
       }
     }
   } else if (thisv.isNullOrUndefined()) {
+    if (UsesChromiumErrors(cx)) {
+      ReportChromiumNullStringReceiver(cx, funName);
+      return nullptr;
+    }
     JS_ReportErrorNumberASCII(cx, GetErrorMessage, nullptr,
                               JSMSG_INCOMPATIBLE_PROTO, "String", funName,
                               thisv.isNull() ? "null" : "undefined");
@@ -1482,6 +1487,7 @@ static JSString* NormalizeString(JSContext* cx, NormalizationForm form,
  * ES2025 Intl draft rev 6827e6e40b45fb313472595be31352451a2d85fa
  */
 static bool str_localeCompare(JSContext* cx, unsigned argc, Value* vp) {
+  AutoIntlServiceName serviceName(cx, "String.prototype.localeCompare");
   AutoJSMethodProfilerEntry pseudoFrame(cx, "String.prototype",
                                         "localeCompare");
   CallArgs args = CallArgsFromVp(argc, vp);
@@ -2385,6 +2391,15 @@ static MOZ_ALWAYS_INLINE bool ReportErrorIfFirstArgIsRegExp(
   }
 
   if (isRegExp) {
+    if (UsesChromiumErrors(cx)) {
+      RootedFunction callee(cx, &args.callee().as<JSFunction>());
+      UniqueChars name = StringToNewUTF8CharsZ(cx, *callee->fullExplicitName());
+      return ReportChromiumError(
+          cx, JSEXN_TYPEERR,
+          "First argument to String.prototype.% must not be a regular "
+          "expression",
+          {name.get()});
+    }
     JS_ReportErrorNumberASCII(cx, GetErrorMessage, nullptr,
                               JSMSG_INVALID_ARG_TYPE, "first", "",
                               "Regular Expression");

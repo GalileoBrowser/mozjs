@@ -16,6 +16,7 @@
 #include "builtin/intl/DateTimeFormat.h"
 #include "builtin/temporal/Calendar.h"
 #include "builtin/temporal/CalendarFields.h"
+#include "builtin/temporal/ChromiumTemporal.h"
 #include "builtin/temporal/Duration.h"
 #include "builtin/temporal/Instant.h"
 #include "builtin/temporal/PlainDate.h"
@@ -45,6 +46,7 @@
 #include "js/Value.h"
 #include "vm/BigIntType.h"
 #include "vm/BytecodeUtil.h"
+#include "vm/ChromiumErrors.h"
 #include "vm/GlobalObject.h"
 #include "vm/Int128.h"
 #include "vm/JSAtomState.h"
@@ -91,10 +93,15 @@ bool js::temporal::InterpretISODateTimeOffset(
 
   // FIXME: spec issue - avoid calling with date-time outside of limits
   // https://github.com/tc39/proposal-temporal/pull/3014
-  if (!ISODateTimeWithinLimits(dateTime)) {
+  if (!ISODateTimeWithinLimits(dateTime) && !UsesChromiumErrors(cx)) {
     JS_ReportErrorNumberASCII(cx, GetErrorMessage, nullptr,
                               JSMSG_TEMPORAL_PLAIN_DATE_TIME_INVALID);
     return false;
+  }
+  if (!ISODateWithinLimits(dateTime.date)) {
+    // Only with V8's errors, which are different for the other steps.
+    return ReportChromiumTemporalError(
+        cx, JSEXN_RANGEERR, "Date is not within ISO date time limits.");
   }
 
   // Steps 1-2. (Not applicable in our implementation.)
@@ -117,6 +124,10 @@ bool js::temporal::InterpretISODateTimeOffset(
                             EpochDuration::fromNanoseconds(offsetNanoseconds);
 
     // Step 4.b.
+    if (UsesChromiumErrors(cx) &&
+        !CheckChromiumTemporalDayRange(cx, epochNanoseconds)) {
+      return false;
+    }
     if (!IsValidEpochNanoseconds(epochNanoseconds)) {
       JS_ReportErrorNumberASCII(cx, GetErrorMessage, nullptr,
                                 JSMSG_TEMPORAL_INSTANT_INVALID);
@@ -136,6 +147,11 @@ bool js::temporal::InterpretISODateTimeOffset(
              offsetOption == TemporalOffset::Reject);
 
   // Step 7.
+  if (UsesChromiumErrors(cx) &&
+      !CheckChromiumTemporalDayRange(
+          cx, GetUTCEpochNanoseconds(ISODateTime{dateTime.date, {}}))) {
+    return false;
+  }
   PossibleEpochNanoseconds possibleEpochNs;
   if (!GetPossibleEpochNanoseconds(cx, timeZone, dateTime, &possibleEpochNs)) {
     return false;
@@ -228,7 +244,7 @@ static bool ToTemporalZonedDateTimeOptions(JSContext* cx, Handle<Value> options,
   // NOTE: |options| are only passed from `Temporal.ZonedDateTime.from`.
 
   Rooted<JSObject*> resolvedOptions(
-      cx, RequireObjectArg(cx, "options", "from", options));
+      cx, RequireTemporalObjectArg(cx, "options", "from", options));
   if (!resolvedOptions) {
     return false;
   }
@@ -383,6 +399,10 @@ static bool ToTemporalZonedDateTime(JSContext* cx, Handle<Value> item,
 
   // Step 5.a.
   if (!item.isString()) {
+    if (UsesChromiumErrors(cx)) {
+      return ReportChromiumTemporalError(cx, JSEXN_TYPEERR,
+          "ZonedDateTime argument must be object or string.");
+    }
     ReportValueError(cx, JSMSG_UNEXPECTED_TYPE, JSDVG_IGNORE_STACK, item,
                      nullptr, "not a string");
     return false;
@@ -621,6 +641,11 @@ static bool AddZonedDateTime(JSContext* cx, Handle<ZonedDateTime> zonedDateTime,
 
   // Step 5.
   if (!ISODateTimeWithinLimits(intermediateDateTime)) {
+    if (UsesChromiumErrors(cx)) {
+      return ReportChromiumTemporalError(
+          cx, JSEXN_RANGEERR,
+          "Intermediate ISO datetime was not within a valid range.");
+    }
     JS_ReportErrorNumberASCII(cx, GetErrorMessage, nullptr,
                               JSMSG_TEMPORAL_PLAIN_DATE_TIME_INVALID);
     return false;
@@ -890,7 +915,7 @@ static bool DifferenceTemporalZonedDateTime(JSContext* cx,
   if (args.hasDefined(1)) {
     // Step 3.
     Rooted<JSObject*> options(
-        cx, RequireObjectArg(cx, "options", ToName(operation), args[1]));
+        cx, RequireTemporalObjectArg(cx, "options", ToName(operation), args[1]));
     if (!options) {
       return false;
     }
@@ -1023,7 +1048,7 @@ static bool AddDurationToZonedDateTime(JSContext* cx,
   if (args.hasDefined(1)) {
     // Step 3.
     Rooted<JSObject*> options(
-        cx, RequireObjectArg(cx, "options", ToName(operation), args[1]));
+        cx, RequireTemporalObjectArg(cx, "options", ToName(operation), args[1]));
     if (!options) {
       return false;
     }
@@ -1132,6 +1157,7 @@ static JSString* FormatUTCOffsetNanoseconds(JSContext* cx,
  */
 static bool ZonedDateTimeConstructor(JSContext* cx, unsigned argc, Value* vp) {
   CallArgs args = CallArgsFromVp(argc, vp);
+  AutoChromiumBuiltin builtin(cx, args);
 
   // Step 1.
   if (!ThrowIfNotConstructing(cx, args, "Temporal.ZonedDateTime")) {
@@ -1146,6 +1172,10 @@ static bool ZonedDateTimeConstructor(JSContext* cx, unsigned argc, Value* vp) {
 
   // Step 3.
   if (!IsValidEpochNanoseconds(epochNanoseconds)) {
+    if (UsesChromiumErrors(cx)) {
+      return ReportChromiumTemporalError(cx, JSEXN_RANGEERR,
+                                         "Nanoseconds out of range.");
+    }
     JS_ReportErrorNumberASCII(cx, GetErrorMessage, nullptr,
                               JSMSG_TEMPORAL_INSTANT_INVALID);
     return false;
@@ -1153,6 +1183,10 @@ static bool ZonedDateTimeConstructor(JSContext* cx, unsigned argc, Value* vp) {
 
   // Step 4.
   if (!args.get(1).isString()) {
+    if (UsesChromiumErrors(cx)) {
+      return ReportChromiumTemporalError(cx, JSEXN_TYPEERR,
+          "Time zone must be string");
+    }
     ReportValueError(cx, JSMSG_UNEXPECTED_TYPE, JSDVG_IGNORE_STACK, args.get(1),
                      nullptr, "not a string");
     return false;
@@ -1176,6 +1210,10 @@ static bool ZonedDateTimeConstructor(JSContext* cx, unsigned argc, Value* vp) {
   if (args.hasDefined(2)) {
     // Step 9.
     if (!args[2].isString()) {
+      if (UsesChromiumErrors(cx)) {
+        return ReportChromiumTemporalError(cx, JSEXN_TYPEERR,
+            "Calendar must be string.");
+      }
       ReportValueError(cx, JSMSG_UNEXPECTED_TYPE, JSDVG_IGNORE_STACK, args[2],
                        nullptr, "not a string");
       return false;
@@ -1204,6 +1242,7 @@ static bool ZonedDateTimeConstructor(JSContext* cx, unsigned argc, Value* vp) {
  */
 static bool ZonedDateTime_from(JSContext* cx, unsigned argc, Value* vp) {
   CallArgs args = CallArgsFromVp(argc, vp);
+  AutoChromiumBuiltin builtin(cx, args);
 
   // Step 1.
   Rooted<ZonedDateTime> zonedDateTime(cx);
@@ -1225,6 +1264,7 @@ static bool ZonedDateTime_from(JSContext* cx, unsigned argc, Value* vp) {
  */
 static bool ZonedDateTime_compare(JSContext* cx, unsigned argc, Value* vp) {
   CallArgs args = CallArgsFromVp(argc, vp);
+  AutoChromiumBuiltin builtin(cx, args);
 
   // Step 1.
   Rooted<ZonedDateTime> one(cx);
@@ -1268,6 +1308,7 @@ static bool ZonedDateTime_calendarId(JSContext* cx, const CallArgs& args) {
 static bool ZonedDateTime_calendarId(JSContext* cx, unsigned argc, Value* vp) {
   // Steps 1-2.
   CallArgs args = CallArgsFromVp(argc, vp);
+  AutoChromiumBuiltin builtin(cx, args);
   return CallNonGenericMethod<IsZonedDateTime, ZonedDateTime_calendarId>(cx,
                                                                          args);
 }
@@ -1289,6 +1330,7 @@ static bool ZonedDateTime_timeZoneId(JSContext* cx, const CallArgs& args) {
 static bool ZonedDateTime_timeZoneId(JSContext* cx, unsigned argc, Value* vp) {
   // Steps 1-2.
   CallArgs args = CallArgsFromVp(argc, vp);
+  AutoChromiumBuiltin builtin(cx, args);
   return CallNonGenericMethod<IsZonedDateTime, ZonedDateTime_timeZoneId>(cx,
                                                                          args);
 }
@@ -1317,6 +1359,7 @@ static bool ZonedDateTime_era(JSContext* cx, const CallArgs& args) {
 static bool ZonedDateTime_era(JSContext* cx, unsigned argc, Value* vp) {
   // Steps 1-2.
   CallArgs args = CallArgsFromVp(argc, vp);
+  AutoChromiumBuiltin builtin(cx, args);
   return CallNonGenericMethod<IsZonedDateTime, ZonedDateTime_era>(cx, args);
 }
 
@@ -1345,6 +1388,7 @@ static bool ZonedDateTime_eraYear(JSContext* cx, const CallArgs& args) {
 static bool ZonedDateTime_eraYear(JSContext* cx, unsigned argc, Value* vp) {
   // Steps 1-2.
   CallArgs args = CallArgsFromVp(argc, vp);
+  AutoChromiumBuiltin builtin(cx, args);
   return CallNonGenericMethod<IsZonedDateTime, ZonedDateTime_eraYear>(cx, args);
 }
 
@@ -1372,6 +1416,7 @@ static bool ZonedDateTime_year(JSContext* cx, const CallArgs& args) {
 static bool ZonedDateTime_year(JSContext* cx, unsigned argc, Value* vp) {
   // Steps 1-2.
   CallArgs args = CallArgsFromVp(argc, vp);
+  AutoChromiumBuiltin builtin(cx, args);
   return CallNonGenericMethod<IsZonedDateTime, ZonedDateTime_year>(cx, args);
 }
 
@@ -1400,6 +1445,7 @@ static bool ZonedDateTime_month(JSContext* cx, const CallArgs& args) {
 static bool ZonedDateTime_month(JSContext* cx, unsigned argc, Value* vp) {
   // Steps 1-2.
   CallArgs args = CallArgsFromVp(argc, vp);
+  AutoChromiumBuiltin builtin(cx, args);
   return CallNonGenericMethod<IsZonedDateTime, ZonedDateTime_month>(cx, args);
 }
 
@@ -1428,6 +1474,7 @@ static bool ZonedDateTime_monthCode(JSContext* cx, const CallArgs& args) {
 static bool ZonedDateTime_monthCode(JSContext* cx, unsigned argc, Value* vp) {
   // Steps 1-2.
   CallArgs args = CallArgsFromVp(argc, vp);
+  AutoChromiumBuiltin builtin(cx, args);
   return CallNonGenericMethod<IsZonedDateTime, ZonedDateTime_monthCode>(cx,
                                                                         args);
 }
@@ -1456,6 +1503,7 @@ static bool ZonedDateTime_day(JSContext* cx, const CallArgs& args) {
 static bool ZonedDateTime_day(JSContext* cx, unsigned argc, Value* vp) {
   // Steps 1-2.
   CallArgs args = CallArgsFromVp(argc, vp);
+  AutoChromiumBuiltin builtin(cx, args);
   return CallNonGenericMethod<IsZonedDateTime, ZonedDateTime_day>(cx, args);
 }
 
@@ -1484,6 +1532,7 @@ static bool ZonedDateTime_hour(JSContext* cx, const CallArgs& args) {
 static bool ZonedDateTime_hour(JSContext* cx, unsigned argc, Value* vp) {
   // Steps 1-2.
   CallArgs args = CallArgsFromVp(argc, vp);
+  AutoChromiumBuiltin builtin(cx, args);
   return CallNonGenericMethod<IsZonedDateTime, ZonedDateTime_hour>(cx, args);
 }
 
@@ -1512,6 +1561,7 @@ static bool ZonedDateTime_minute(JSContext* cx, const CallArgs& args) {
 static bool ZonedDateTime_minute(JSContext* cx, unsigned argc, Value* vp) {
   // Steps 1-2.
   CallArgs args = CallArgsFromVp(argc, vp);
+  AutoChromiumBuiltin builtin(cx, args);
   return CallNonGenericMethod<IsZonedDateTime, ZonedDateTime_minute>(cx, args);
 }
 
@@ -1540,6 +1590,7 @@ static bool ZonedDateTime_second(JSContext* cx, const CallArgs& args) {
 static bool ZonedDateTime_second(JSContext* cx, unsigned argc, Value* vp) {
   // Steps 1-2.
   CallArgs args = CallArgsFromVp(argc, vp);
+  AutoChromiumBuiltin builtin(cx, args);
   return CallNonGenericMethod<IsZonedDateTime, ZonedDateTime_second>(cx, args);
 }
 
@@ -1568,6 +1619,7 @@ static bool ZonedDateTime_millisecond(JSContext* cx, const CallArgs& args) {
 static bool ZonedDateTime_millisecond(JSContext* cx, unsigned argc, Value* vp) {
   // Steps 1-2.
   CallArgs args = CallArgsFromVp(argc, vp);
+  AutoChromiumBuiltin builtin(cx, args);
   return CallNonGenericMethod<IsZonedDateTime, ZonedDateTime_millisecond>(cx,
                                                                           args);
 }
@@ -1597,6 +1649,7 @@ static bool ZonedDateTime_microsecond(JSContext* cx, const CallArgs& args) {
 static bool ZonedDateTime_microsecond(JSContext* cx, unsigned argc, Value* vp) {
   // Steps 1-2.
   CallArgs args = CallArgsFromVp(argc, vp);
+  AutoChromiumBuiltin builtin(cx, args);
   return CallNonGenericMethod<IsZonedDateTime, ZonedDateTime_microsecond>(cx,
                                                                           args);
 }
@@ -1626,6 +1679,7 @@ static bool ZonedDateTime_nanosecond(JSContext* cx, const CallArgs& args) {
 static bool ZonedDateTime_nanosecond(JSContext* cx, unsigned argc, Value* vp) {
   // Steps 1-2.
   CallArgs args = CallArgsFromVp(argc, vp);
+  AutoChromiumBuiltin builtin(cx, args);
   return CallNonGenericMethod<IsZonedDateTime, ZonedDateTime_nanosecond>(cx,
                                                                          args);
 }
@@ -1652,6 +1706,7 @@ static bool ZonedDateTime_epochMilliseconds(JSContext* cx, unsigned argc,
                                             Value* vp) {
   // Steps 1-2.
   CallArgs args = CallArgsFromVp(argc, vp);
+  AutoChromiumBuiltin builtin(cx, args);
   return CallNonGenericMethod<IsZonedDateTime, ZonedDateTime_epochMilliseconds>(
       cx, args);
 }
@@ -1680,6 +1735,7 @@ static bool ZonedDateTime_epochNanoseconds(JSContext* cx, unsigned argc,
                                            Value* vp) {
   // Steps 1-2.
   CallArgs args = CallArgsFromVp(argc, vp);
+  AutoChromiumBuiltin builtin(cx, args);
   return CallNonGenericMethod<IsZonedDateTime, ZonedDateTime_epochNanoseconds>(
       cx, args);
 }
@@ -1709,6 +1765,7 @@ static bool ZonedDateTime_dayOfWeek(JSContext* cx, const CallArgs& args) {
 static bool ZonedDateTime_dayOfWeek(JSContext* cx, unsigned argc, Value* vp) {
   // Steps 1-2.
   CallArgs args = CallArgsFromVp(argc, vp);
+  AutoChromiumBuiltin builtin(cx, args);
   return CallNonGenericMethod<IsZonedDateTime, ZonedDateTime_dayOfWeek>(cx,
                                                                         args);
 }
@@ -1738,6 +1795,7 @@ static bool ZonedDateTime_dayOfYear(JSContext* cx, const CallArgs& args) {
 static bool ZonedDateTime_dayOfYear(JSContext* cx, unsigned argc, Value* vp) {
   // Steps 1-2.
   CallArgs args = CallArgsFromVp(argc, vp);
+  AutoChromiumBuiltin builtin(cx, args);
   return CallNonGenericMethod<IsZonedDateTime, ZonedDateTime_dayOfYear>(cx,
                                                                         args);
 }
@@ -1767,6 +1825,7 @@ static bool ZonedDateTime_weekOfYear(JSContext* cx, const CallArgs& args) {
 static bool ZonedDateTime_weekOfYear(JSContext* cx, unsigned argc, Value* vp) {
   // Steps 1-2.
   CallArgs args = CallArgsFromVp(argc, vp);
+  AutoChromiumBuiltin builtin(cx, args);
   return CallNonGenericMethod<IsZonedDateTime, ZonedDateTime_weekOfYear>(cx,
                                                                          args);
 }
@@ -1796,6 +1855,7 @@ static bool ZonedDateTime_yearOfWeek(JSContext* cx, const CallArgs& args) {
 static bool ZonedDateTime_yearOfWeek(JSContext* cx, unsigned argc, Value* vp) {
   // Steps 1-2.
   CallArgs args = CallArgsFromVp(argc, vp);
+  AutoChromiumBuiltin builtin(cx, args);
   return CallNonGenericMethod<IsZonedDateTime, ZonedDateTime_yearOfWeek>(cx,
                                                                          args);
 }
@@ -1823,6 +1883,11 @@ static bool ZonedDateTime_hoursInDay(JSContext* cx, const CallArgs& args) {
   // Step 6.
   auto tomorrow = BalanceISODate(today, 1);
   if (!ISODateWithinLimits(tomorrow)) {
+    if (UsesChromiumErrors(cx)) {
+      return ReportChromiumTemporalError(
+          cx, JSEXN_RANGEERR,
+          "Instant nanoseconds are not within a valid epoch range.");
+    }
     JS_ReportErrorNumberASCII(cx, GetErrorMessage, nullptr,
                               JSMSG_TEMPORAL_PLAIN_DATE_INVALID);
     return false;
@@ -1861,6 +1926,7 @@ static bool ZonedDateTime_hoursInDay(JSContext* cx, const CallArgs& args) {
 static bool ZonedDateTime_hoursInDay(JSContext* cx, unsigned argc, Value* vp) {
   // Steps 1-2.
   CallArgs args = CallArgsFromVp(argc, vp);
+  AutoChromiumBuiltin builtin(cx, args);
   return CallNonGenericMethod<IsZonedDateTime, ZonedDateTime_hoursInDay>(cx,
                                                                          args);
 }
@@ -1890,6 +1956,7 @@ static bool ZonedDateTime_daysInWeek(JSContext* cx, const CallArgs& args) {
 static bool ZonedDateTime_daysInWeek(JSContext* cx, unsigned argc, Value* vp) {
   // Steps 1-2.
   CallArgs args = CallArgsFromVp(argc, vp);
+  AutoChromiumBuiltin builtin(cx, args);
   return CallNonGenericMethod<IsZonedDateTime, ZonedDateTime_daysInWeek>(cx,
                                                                          args);
 }
@@ -1919,6 +1986,7 @@ static bool ZonedDateTime_daysInMonth(JSContext* cx, const CallArgs& args) {
 static bool ZonedDateTime_daysInMonth(JSContext* cx, unsigned argc, Value* vp) {
   // Steps 1-2.
   CallArgs args = CallArgsFromVp(argc, vp);
+  AutoChromiumBuiltin builtin(cx, args);
   return CallNonGenericMethod<IsZonedDateTime, ZonedDateTime_daysInMonth>(cx,
                                                                           args);
 }
@@ -1948,6 +2016,7 @@ static bool ZonedDateTime_daysInYear(JSContext* cx, const CallArgs& args) {
 static bool ZonedDateTime_daysInYear(JSContext* cx, unsigned argc, Value* vp) {
   // Steps 1-2.
   CallArgs args = CallArgsFromVp(argc, vp);
+  AutoChromiumBuiltin builtin(cx, args);
   return CallNonGenericMethod<IsZonedDateTime, ZonedDateTime_daysInYear>(cx,
                                                                          args);
 }
@@ -1978,6 +2047,7 @@ static bool ZonedDateTime_monthsInYear(JSContext* cx, unsigned argc,
                                        Value* vp) {
   // Steps 1-2.
   CallArgs args = CallArgsFromVp(argc, vp);
+  AutoChromiumBuiltin builtin(cx, args);
   return CallNonGenericMethod<IsZonedDateTime, ZonedDateTime_monthsInYear>(
       cx, args);
 }
@@ -2007,6 +2077,7 @@ static bool ZonedDateTime_inLeapYear(JSContext* cx, const CallArgs& args) {
 static bool ZonedDateTime_inLeapYear(JSContext* cx, unsigned argc, Value* vp) {
   // Steps 1-2.
   CallArgs args = CallArgsFromVp(argc, vp);
+  AutoChromiumBuiltin builtin(cx, args);
   return CallNonGenericMethod<IsZonedDateTime, ZonedDateTime_inLeapYear>(cx,
                                                                          args);
 }
@@ -2039,6 +2110,7 @@ static bool ZonedDateTime_offsetNanoseconds(JSContext* cx, unsigned argc,
                                             Value* vp) {
   // Steps 1-2.
   CallArgs args = CallArgsFromVp(argc, vp);
+  AutoChromiumBuiltin builtin(cx, args);
   return CallNonGenericMethod<IsZonedDateTime, ZonedDateTime_offsetNanoseconds>(
       cx, args);
 }
@@ -2075,6 +2147,7 @@ static bool ZonedDateTime_offset(JSContext* cx, const CallArgs& args) {
 static bool ZonedDateTime_offset(JSContext* cx, unsigned argc, Value* vp) {
   // Steps 1-2.
   CallArgs args = CallArgsFromVp(argc, vp);
+  AutoChromiumBuiltin builtin(cx, args);
   return CallNonGenericMethod<IsZonedDateTime, ZonedDateTime_offset>(cx, args);
 }
 
@@ -2089,7 +2162,7 @@ static bool ZonedDateTime_with(JSContext* cx, const CallArgs& args) {
   // Step 3.
   Rooted<JSObject*> temporalZonedDateTimeLike(
       cx,
-      RequireObjectArg(cx, "temporalZonedDateTimeLike", "with", args.get(0)));
+      RequireTemporalObjectArg(cx, "temporalZonedDateTimeLike", "with", args.get(0)));
   if (!temporalZonedDateTimeLike) {
     return false;
   }
@@ -2163,7 +2236,7 @@ static bool ZonedDateTime_with(JSContext* cx, const CallArgs& args) {
   if (args.hasDefined(1)) {
     // Step 19.
     Rooted<JSObject*> options(cx,
-                              RequireObjectArg(cx, "options", "with", args[1]));
+                              RequireTemporalObjectArg(cx, "options", "with", args[1]));
     if (!options) {
       return false;
     }
@@ -2221,6 +2294,7 @@ static bool ZonedDateTime_with(JSContext* cx, const CallArgs& args) {
 static bool ZonedDateTime_with(JSContext* cx, unsigned argc, Value* vp) {
   // Steps 1-2.
   CallArgs args = CallArgsFromVp(argc, vp);
+  AutoChromiumBuiltin builtin(cx, args);
   return CallNonGenericMethod<IsZonedDateTime, ZonedDateTime_with>(cx, args);
 }
 
@@ -2290,6 +2364,7 @@ static bool ZonedDateTime_withPlainTime(JSContext* cx, unsigned argc,
                                         Value* vp) {
   // Steps 1-2.
   CallArgs args = CallArgsFromVp(argc, vp);
+  AutoChromiumBuiltin builtin(cx, args);
   return CallNonGenericMethod<IsZonedDateTime, ZonedDateTime_withPlainTime>(
       cx, args);
 }
@@ -2325,6 +2400,7 @@ static bool ZonedDateTime_withTimeZone(JSContext* cx, unsigned argc,
                                        Value* vp) {
   // Steps 1-2.
   CallArgs args = CallArgsFromVp(argc, vp);
+  AutoChromiumBuiltin builtin(cx, args);
   return CallNonGenericMethod<IsZonedDateTime, ZonedDateTime_withTimeZone>(
       cx, args);
 }
@@ -2360,6 +2436,7 @@ static bool ZonedDateTime_withCalendar(JSContext* cx, unsigned argc,
                                        Value* vp) {
   // Steps 1-2.
   CallArgs args = CallArgsFromVp(argc, vp);
+  AutoChromiumBuiltin builtin(cx, args);
   return CallNonGenericMethod<IsZonedDateTime, ZonedDateTime_withCalendar>(
       cx, args);
 }
@@ -2378,6 +2455,7 @@ static bool ZonedDateTime_add(JSContext* cx, const CallArgs& args) {
 static bool ZonedDateTime_add(JSContext* cx, unsigned argc, Value* vp) {
   // Steps 1-2.
   CallArgs args = CallArgsFromVp(argc, vp);
+  AutoChromiumBuiltin builtin(cx, args);
   return CallNonGenericMethod<IsZonedDateTime, ZonedDateTime_add>(cx, args);
 }
 
@@ -2397,6 +2475,7 @@ static bool ZonedDateTime_subtract(JSContext* cx, const CallArgs& args) {
 static bool ZonedDateTime_subtract(JSContext* cx, unsigned argc, Value* vp) {
   // Steps 1-2.
   CallArgs args = CallArgsFromVp(argc, vp);
+  AutoChromiumBuiltin builtin(cx, args);
   return CallNonGenericMethod<IsZonedDateTime, ZonedDateTime_subtract>(cx,
                                                                        args);
 }
@@ -2415,6 +2494,7 @@ static bool ZonedDateTime_until(JSContext* cx, const CallArgs& args) {
 static bool ZonedDateTime_until(JSContext* cx, unsigned argc, Value* vp) {
   // Steps 1-2.
   CallArgs args = CallArgsFromVp(argc, vp);
+  AutoChromiumBuiltin builtin(cx, args);
   return CallNonGenericMethod<IsZonedDateTime, ZonedDateTime_until>(cx, args);
 }
 
@@ -2432,6 +2512,7 @@ static bool ZonedDateTime_since(JSContext* cx, const CallArgs& args) {
 static bool ZonedDateTime_since(JSContext* cx, unsigned argc, Value* vp) {
   // Steps 1-2.
   CallArgs args = CallArgsFromVp(argc, vp);
+  AutoChromiumBuiltin builtin(cx, args);
   return CallNonGenericMethod<IsZonedDateTime, ZonedDateTime_since>(cx, args);
 }
 
@@ -2466,7 +2547,7 @@ static bool ZonedDateTime_round(JSContext* cx, const CallArgs& args) {
   } else {
     // Steps 3 and 5.a
     Rooted<JSObject*> roundTo(
-        cx, RequireObjectArg(cx, "roundTo", "round", args.get(0)));
+        cx, RequireTemporalObjectArg(cx, "roundTo", "round", args.get(0)));
     if (!roundTo) {
       return false;
     }
@@ -2488,6 +2569,9 @@ static bool ZonedDateTime_round(JSContext* cx, const CallArgs& args) {
     }
 
     if (smallestUnit == TemporalUnit::Unset) {
+      if (UsesChromiumErrors(cx)) {
+        return ReportMissingChromiumTemporalOption(cx, "smallestUnit");
+      }
       JS_ReportErrorNumberASCII(cx, GetErrorMessage, nullptr,
                                 JSMSG_TEMPORAL_MISSING_OPTION, "smallestUnit");
       return false;
@@ -2555,6 +2639,11 @@ static bool ZonedDateTime_round(JSContext* cx, const CallArgs& args) {
     // Step 19.b.
     auto dateEnd = BalanceISODate(dateStart, 1);
     if (!ISODateWithinLimits(dateEnd)) {
+      if (UsesChromiumErrors(cx)) {
+        return ReportChromiumTemporalError(
+            cx, JSEXN_RANGEERR,
+            "Instant nanoseconds are not within a valid epoch range.");
+      }
       JS_ReportErrorNumberASCII(cx, GetErrorMessage, nullptr,
                                 JSMSG_TEMPORAL_PLAIN_DATE_INVALID);
       return false;
@@ -2646,6 +2735,7 @@ static bool ZonedDateTime_round(JSContext* cx, const CallArgs& args) {
 static bool ZonedDateTime_round(JSContext* cx, unsigned argc, Value* vp) {
   // Steps 1-2.
   CallArgs args = CallArgsFromVp(argc, vp);
+  AutoChromiumBuiltin builtin(cx, args);
   return CallNonGenericMethod<IsZonedDateTime, ZonedDateTime_round>(cx, args);
 }
 
@@ -2677,6 +2767,7 @@ static bool ZonedDateTime_equals(JSContext* cx, const CallArgs& args) {
 static bool ZonedDateTime_equals(JSContext* cx, unsigned argc, Value* vp) {
   // Steps 1-2.
   CallArgs args = CallArgsFromVp(argc, vp);
+  AutoChromiumBuiltin builtin(cx, args);
   return CallNonGenericMethod<IsZonedDateTime, ZonedDateTime_equals>(cx, args);
 }
 
@@ -2696,7 +2787,7 @@ static bool ZonedDateTime_toString(JSContext* cx, const CallArgs& args) {
   if (args.hasDefined(0)) {
     // Step 3.
     Rooted<JSObject*> options(
-        cx, RequireObjectArg(cx, "options", "toString", args[0]));
+        cx, RequireTemporalObjectArg(cx, "options", "toString", args[0]));
     if (!options) {
       return false;
     }
@@ -2742,6 +2833,10 @@ static bool ZonedDateTime_toString(JSContext* cx, const CallArgs& args) {
 
     // Step 12.
     if (smallestUnit == TemporalUnit::Hour) {
+      if (UsesChromiumErrors(cx)) {
+        return ReportChromiumTemporalError(cx, JSEXN_RANGEERR,
+                                           "smallestUnit cannot be Hour.");
+      }
       JS_ReportErrorNumberASCII(cx, GetErrorMessage, nullptr,
                                 JSMSG_TEMPORAL_INVALID_UNIT_OPTION, "hour",
                                 "smallestUnit");
@@ -2770,6 +2865,7 @@ static bool ZonedDateTime_toString(JSContext* cx, const CallArgs& args) {
 static bool ZonedDateTime_toString(JSContext* cx, unsigned argc, Value* vp) {
   // Steps 1-2.
   CallArgs args = CallArgsFromVp(argc, vp);
+  AutoChromiumBuiltin builtin(cx, args);
   return CallNonGenericMethod<IsZonedDateTime, ZonedDateTime_toString>(cx,
                                                                        args);
 }
@@ -2794,6 +2890,7 @@ static bool ZonedDateTime_toLocaleString(JSContext* cx, unsigned argc,
                                          Value* vp) {
   // Steps 1-2.
   CallArgs args = CallArgsFromVp(argc, vp);
+  AutoChromiumBuiltin builtin(cx, args);
   return CallNonGenericMethod<IsZonedDateTime, ZonedDateTime_toLocaleString>(
       cx, args);
 }
@@ -2823,6 +2920,7 @@ static bool ZonedDateTime_toJSON(JSContext* cx, const CallArgs& args) {
 static bool ZonedDateTime_toJSON(JSContext* cx, unsigned argc, Value* vp) {
   // Steps 1-2.
   CallArgs args = CallArgsFromVp(argc, vp);
+  AutoChromiumBuiltin builtin(cx, args);
   return CallNonGenericMethod<IsZonedDateTime, ZonedDateTime_toJSON>(cx, args);
 }
 
@@ -2830,6 +2928,12 @@ static bool ZonedDateTime_toJSON(JSContext* cx, unsigned argc, Value* vp) {
  * Temporal.ZonedDateTime.prototype.valueOf ( )
  */
 static bool ZonedDateTime_valueOf(JSContext* cx, unsigned argc, Value* vp) {
+  if (UsesChromiumErrors(cx)) {
+    return ReportChromiumError(
+        cx, JSEXN_TYPEERR,
+        "Do not use %.valueOf; use %.compare for comparison.",
+        {"Temporal.ZonedDateTime.prototype", "Temporal.ZonedDateTime.prototype"});
+  }
   JS_ReportErrorNumberASCII(cx, GetErrorMessage, nullptr, JSMSG_CANT_CONVERT_TO,
                             "ZonedDateTime", "primitive type");
   return false;
@@ -2877,6 +2981,7 @@ static bool ZonedDateTime_startOfDay(JSContext* cx, const CallArgs& args) {
 static bool ZonedDateTime_startOfDay(JSContext* cx, unsigned argc, Value* vp) {
   // Steps 1-2.
   CallArgs args = CallArgsFromVp(argc, vp);
+  AutoChromiumBuiltin builtin(cx, args);
   return CallNonGenericMethod<IsZonedDateTime, ZonedDateTime_startOfDay>(cx,
                                                                          args);
 }
@@ -2902,7 +3007,7 @@ static bool ZonedDateTime_getTimeZoneTransition(JSContext* cx,
     }
   } else {
     // Steps 4 and 6.
-    Rooted<JSObject*> options(cx, RequireObjectArg(cx, "getTimeZoneTransition",
+    Rooted<JSObject*> options(cx, RequireTemporalObjectArg(cx, "getTimeZoneTransition",
                                                    "direction", args.get(0)));
     if (!options) {
       return false;
@@ -2958,6 +3063,7 @@ static bool ZonedDateTime_getTimeZoneTransition(JSContext* cx, unsigned argc,
                                                 Value* vp) {
   // Steps 1-2.
   CallArgs args = CallArgsFromVp(argc, vp);
+  AutoChromiumBuiltin builtin(cx, args);
   return CallNonGenericMethod<IsZonedDateTime,
                               ZonedDateTime_getTimeZoneTransition>(cx, args);
 }
@@ -2985,6 +3091,7 @@ static bool ZonedDateTime_toInstant(JSContext* cx, const CallArgs& args) {
 static bool ZonedDateTime_toInstant(JSContext* cx, unsigned argc, Value* vp) {
   // Steps 1-2.
   CallArgs args = CallArgsFromVp(argc, vp);
+  AutoChromiumBuiltin builtin(cx, args);
   return CallNonGenericMethod<IsZonedDateTime, ZonedDateTime_toInstant>(cx,
                                                                         args);
 }
@@ -3020,6 +3127,7 @@ static bool ZonedDateTime_toPlainDate(JSContext* cx, const CallArgs& args) {
 static bool ZonedDateTime_toPlainDate(JSContext* cx, unsigned argc, Value* vp) {
   // Steps 1-2.
   CallArgs args = CallArgsFromVp(argc, vp);
+  AutoChromiumBuiltin builtin(cx, args);
   return CallNonGenericMethod<IsZonedDateTime, ZonedDateTime_toPlainDate>(cx,
                                                                           args);
 }
@@ -3054,6 +3162,7 @@ static bool ZonedDateTime_toPlainTime(JSContext* cx, const CallArgs& args) {
 static bool ZonedDateTime_toPlainTime(JSContext* cx, unsigned argc, Value* vp) {
   // Steps 1-2.
   CallArgs args = CallArgsFromVp(argc, vp);
+  AutoChromiumBuiltin builtin(cx, args);
   return CallNonGenericMethod<IsZonedDateTime, ZonedDateTime_toPlainTime>(cx,
                                                                           args);
 }
@@ -3090,6 +3199,7 @@ static bool ZonedDateTime_toPlainDateTime(JSContext* cx, unsigned argc,
                                           Value* vp) {
   // Steps 1-2.
   CallArgs args = CallArgsFromVp(argc, vp);
+  AutoChromiumBuiltin builtin(cx, args);
   return CallNonGenericMethod<IsZonedDateTime, ZonedDateTime_toPlainDateTime>(
       cx, args);
 }

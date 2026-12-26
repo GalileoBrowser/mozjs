@@ -48,6 +48,7 @@
 
 #include "vm/JSObject-inl.h"
 #include "vm/NativeObject-inl.h"
+#include "vm/ChromiumErrors.h"
 
 using namespace js;
 using namespace js::intl;
@@ -298,6 +299,19 @@ static JSLinearString* WeekdayToUValue(JSContext* cx, JSLinearString* fw) {
   return fw;
 }
 
+static void ReportInvalidSubtag(JSContext* cx, const char* name,
+                                Handle<JSLinearString*> option) {
+  if (UsesChromiumErrors(cx)) {
+    ReportChromiumError(cx, JSEXN_RANGEERR,
+                        "Incorrect locale information provided");
+    return;
+  }
+  if (UniqueChars str = QuoteString(cx, option, '"')) {
+    JS_ReportErrorNumberASCII(cx, js::GetErrorMessage, nullptr,
+                              JSMSG_INVALID_OPTION_VALUE, name, str.get());
+  }
+}
+
 /**
  * ApplyOptionsToTag ( tag, options )
  */
@@ -315,11 +329,7 @@ static bool ApplyOptionsToTag(JSContext* cx, mozilla::intl::Locale& tag,
   // Step 3.
   mozilla::intl::LanguageSubtag language;
   if (option && !ParseStandaloneLanguageTag(option, language)) {
-    if (UniqueChars str = QuoteString(cx, option, '"')) {
-      JS_ReportErrorNumberASCII(cx, js::GetErrorMessage, nullptr,
-                                JSMSG_INVALID_OPTION_VALUE, "language",
-                                str.get());
-    }
+    ReportInvalidSubtag(cx, "language", option);
     return false;
   }
 
@@ -331,11 +341,7 @@ static bool ApplyOptionsToTag(JSContext* cx, mozilla::intl::Locale& tag,
   // Step 5.
   mozilla::intl::ScriptSubtag script;
   if (option && !ParseStandaloneScriptTag(option, script)) {
-    if (UniqueChars str = QuoteString(cx, option, '"')) {
-      JS_ReportErrorNumberASCII(cx, js::GetErrorMessage, nullptr,
-                                JSMSG_INVALID_OPTION_VALUE, "script",
-                                str.get());
-    }
+    ReportInvalidSubtag(cx, "script", option);
     return false;
   }
 
@@ -347,11 +353,7 @@ static bool ApplyOptionsToTag(JSContext* cx, mozilla::intl::Locale& tag,
   // Step 7.
   mozilla::intl::RegionSubtag region;
   if (option && !ParseStandaloneRegionTag(option, region)) {
-    if (UniqueChars str = QuoteString(cx, option, '"')) {
-      JS_ReportErrorNumberASCII(cx, js::GetErrorMessage, nullptr,
-                                JSMSG_INVALID_OPTION_VALUE, "region",
-                                str.get());
-    }
+    ReportInvalidSubtag(cx, "region", option);
     return false;
   }
 
@@ -369,11 +371,7 @@ static bool ApplyOptionsToTag(JSContext* cx, mozilla::intl::Locale& tag,
       return false;
     }
     if (!ok) {
-      if (UniqueChars str = QuoteString(cx, option, '"')) {
-        JS_ReportErrorNumberASCII(cx, js::GetErrorMessage, nullptr,
-                                  JSMSG_INVALID_OPTION_VALUE, "variants",
-                                  str.get());
-      }
+      ReportInvalidSubtag(cx, "variants", option);
       return false;
     }
   }
@@ -539,6 +537,7 @@ static JS::Result<JSLinearString*> LanguageTagFromMaybeWrappedLocale(
  * Intl.Locale( tag[, options] )
  */
 static bool Locale(JSContext* cx, unsigned argc, Value* vp) {
+  AutoIntlServiceName serviceName(cx, "Intl.Locale");
   CallArgs args = CallArgsFromVp(argc, vp);
 
   // Step 1.
@@ -590,7 +589,7 @@ static bool Locale(JSContext* cx, unsigned argc, Value* vp) {
   // Step 10.
   Rooted<JSObject*> options(cx);
   if (args.hasDefined(1)) {
-    options = ToObject(cx, args[1]);
+    options = OptionsToObject(cx, args[1]);
     if (!options) {
       return false;
     }

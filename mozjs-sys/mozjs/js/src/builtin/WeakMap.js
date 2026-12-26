@@ -19,7 +19,7 @@ function WeakMapConstructorInit(iterable) {
   for (var nextItem of allowContentIter(iterable)) {
     // Step 8.d.
     if (!IsObject(nextItem)) {
-      ThrowTypeError(JSMSG_INVALID_MAP_ITERABLE, "WeakMap");
+      ThrowTypeError(JSMSG_INVALID_MAP_ITERABLE, "WeakMap", nextItem);
     }
 
     // Steps 8.e-j.

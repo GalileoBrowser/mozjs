@@ -4424,6 +4424,7 @@ static bool ToLocaleFormatHelper(JSContext* cx, DateObject* unwrapped,
  * ES2025 Intl draft rev 6827e6e40b45fb313472595be31352451a2d85fa
  */
 static bool date_toLocaleString(JSContext* cx, unsigned argc, Value* vp) {
+  AutoIntlServiceName serviceName(cx, "Date.prototype.toLocaleString");
   AutoJSMethodProfilerEntry pseudoFrame(cx, "Date.prototype", "toLocaleString");
   CallArgs args = CallArgsFromVp(argc, vp);
 
@@ -4463,6 +4464,7 @@ static bool date_toLocaleString(JSContext* cx, unsigned argc, Value* vp) {
  * ES2025 Intl draft rev 6827e6e40b45fb313472595be31352451a2d85fa
  */
 static bool date_toLocaleDateString(JSContext* cx, unsigned argc, Value* vp) {
+  AutoIntlServiceName serviceName(cx, "Date.prototype.toLocaleDateString");
   AutoJSMethodProfilerEntry pseudoFrame(cx, "Date.prototype",
                                         "toLocaleDateString");
   CallArgs args = CallArgsFromVp(argc, vp);
@@ -4503,6 +4505,7 @@ static bool date_toLocaleDateString(JSContext* cx, unsigned argc, Value* vp) {
  * ES2025 Intl draft rev 6827e6e40b45fb313472595be31352451a2d85fa
  */
 static bool date_toLocaleTimeString(JSContext* cx, unsigned argc, Value* vp) {
+  AutoIntlServiceName serviceName(cx, "Date.prototype.toLocaleTimeString");
   AutoJSMethodProfilerEntry pseudoFrame(cx, "Date.prototype",
                                         "toLocaleTimeString");
   CallArgs args = CallArgsFromVp(argc, vp);
@@ -4680,6 +4683,12 @@ static bool date_toTemporalInstant(JSContext* cx, unsigned argc, Value* vp) {
 
   // Step 4.
   if (std::isnan(t)) {
+    if (UsesChromiumErrors(cx)) {
+      return ReportChromiumError(
+          cx, JSEXN_RANGEERR,
+          "The number NaN cannot be converted to a BigInt because it is not an "
+          "integer");
+    }
     JS_ReportErrorNumberASCII(cx, js::GetErrorMessage, nullptr,
                               JSMSG_INVALID_DATE);
     return false;

@@ -1560,17 +1560,6 @@ void JSContext::setPendingException(HandleValue v, Handle<SavedFrame*> stack) {
   this->unwrappedExceptionStack() = stack;
 }
 
-// Whether |value| is no error that the running script has made.
-static bool IsThrownByOtherScript(JSContext* cx, const Value& value) {
-  if (!value.isObject() || !value.toObject().is<ErrorObject>()) {
-    return true;
-  }
-  NonBuiltinFrameIter iter(cx);
-  return !iter.done() && iter.hasScript() &&
-         iter.script()->scriptSource()->id() !=
-             value.toObject().as<ErrorObject>().sourceId();
-}
-
 void JSContext::keepChromiumThrowSite(HandleValue exception,
                                       Handle<SavedFrame*> stack) {
   if (!chromiumCaughtException_.initialized()) {
@@ -1608,8 +1597,7 @@ void JSContext::setPendingException(HandleValue value,
     if (stack) {
       nstack = &stack->as<SavedFrame>();
     }
-  } else if (realm()->creationOptions().chromiumProfile() &&
-             IsThrownByOtherScript(this, value)) {
+  } else if (realm()->creationOptions().chromiumProfile()) {
     // Chrome tells a page where any exception was thrown that nobody catches.
     RootedObject stack(this);
     if (!JS::CaptureCurrentStack(

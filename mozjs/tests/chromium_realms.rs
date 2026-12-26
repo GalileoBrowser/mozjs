@@ -128,6 +128,8 @@ unsafe extern "C" fn handler(cx: *mut RawJSContext, argc: u32, vp: *mut JSVal) -
     rooted!(&in(cx) let mut result = UndefinedValue());
     let ok = unsafe {
         let scopes = EnvironmentChain::new(cx, mozjs::jsapi::JS::SupportUnscopables::Yes);
+        // The attributes of the element are in scope.
+        scopes.append(args.get(3).to_object());
         rooted!(&in(cx) let function = CompileFunction(
             cx,
             scopes.get(),

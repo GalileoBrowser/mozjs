@@ -1,317 +1,318 @@
 // What Chrome 158 tells the error handlers of a page: a script's name and text,
-// and the message, URL and position. PAGE is for errors that have no URL of their
-// own. Evaluates to true, or to a list of what this realm does differently.
+// and the message, URL and position. PAGE is for code that has no name; there the
+// event has the address of the page. Recorded without DevTools, which change the
+// positions. Evaluates to true, or to a list of what this realm does differently.
 (() => {
   const programs = [
  [
   "",
   "\n  throw 5",
-  "Uncaught 5 |  | 2:3"
+  "Uncaught 5 | PAGE | 2:3"
  ],
  [
   "",
   "\n  throw NaN",
-  "Uncaught NaN |  | 2:3"
+  "Uncaught NaN | PAGE | 2:3"
  ],
  [
   "",
   "\n  throw -0",
-  "Uncaught 0 |  | 2:3"
+  "Uncaught 0 | PAGE | 2:3"
  ],
  [
   "",
   "\n  throw 'abc'",
-  "Uncaught abc |  | 2:3"
+  "Uncaught abc | PAGE | 2:3"
  ],
  [
   "",
   "\n  throw ''",
-  "Uncaught  |  | 2:3"
+  "Uncaught  | PAGE | 2:3"
  ],
  [
   "",
   "\n  throw 'a\\nb'",
-  "Uncaught a\nb |  | 2:3"
+  "Uncaught a\nb | PAGE | 2:3"
  ],
  [
   "",
   "\n  throw null",
-  "Uncaught null |  | 2:3"
+  "Uncaught null | PAGE | 2:3"
  ],
  [
   "",
   "\n  throw undefined",
-  "Uncaught undefined |  | 2:3"
+  "Uncaught undefined | PAGE | 2:3"
  ],
  [
   "",
   "\n  throw true",
-  "Uncaught true |  | 2:3"
+  "Uncaught true | PAGE | 2:3"
  ],
  [
   "",
   "\n  throw 10n",
-  "Uncaught 10 |  | 2:3"
+  "Uncaught 10 | PAGE | 2:3"
  ],
  [
   "",
   "\n  throw Symbol('q')",
-  "Uncaught Symbol(q) |  | 2:3"
+  "Uncaught Symbol(q) | PAGE | 2:3"
  ],
  [
   "",
   "\n  throw Symbol()",
-  "Uncaught Symbol() |  | 2:3"
+  "Uncaught Symbol() | PAGE | 2:3"
  ],
  [
   "",
   "\n  throw {}",
-  "Uncaught [object Object] |  | 2:3"
+  "Uncaught [object Object] | PAGE | 2:3"
  ],
  [
   "",
   "\n  throw {a:1}",
-  "Uncaught [object Object] |  | 2:3"
+  "Uncaught [object Object] | PAGE | 2:3"
  ],
  [
   "",
   "\n  throw [1,2]",
-  "Uncaught 1,2 |  | 2:3"
+  "Uncaught 1,2 | PAGE | 2:3"
  ],
  [
   "",
   "\n  throw []",
-  "Uncaught  |  | 2:3"
+  "Uncaught  | PAGE | 2:3"
  ],
  [
   "",
   "\n  throw function ff(){}",
-  "Uncaught function ff(){} |  | 2:3"
+  "Uncaught function ff(){} | PAGE | 2:3"
  ],
  [
   "",
   "\n  throw ()=>1",
-  "Uncaught ()=>1 |  | 2:3"
+  "Uncaught ()=>1 | PAGE | 2:3"
  ],
  [
   "",
   "\n  throw class KK{}",
-  "Uncaught class KK{} |  | 2:3"
+  "Uncaught class KK{} | PAGE | 2:3"
  ],
  [
   "",
   "\n  throw new Date(0)",
-  "Uncaught Thu Jan 01 1970 01:00:00 GMT+0100 (Greenwich Mean Time) |  | 2:3"
+  "Uncaught Thu Jan 01 1970 01:00:00 GMT+0100 (Greenwich Mean Time) | PAGE | 2:3"
  ],
  [
   "",
   "\n  throw /r/g",
-  "Uncaught /r/g |  | 2:3"
+  "Uncaught /r/g | PAGE | 2:3"
  ],
  [
   "",
   "\n  throw new Map",
-  "Uncaught [object Map] |  | 2:3"
+  "Uncaught [object Map] | PAGE | 2:3"
  ],
  [
   "",
   "\n  throw Promise.resolve()",
-  "Uncaught [object Promise] |  | 2:3"
+  "Uncaught [object Promise] | PAGE | 2:3"
  ],
  [
   "",
   "\n  throw Object.create(null)",
-  "Uncaught exception |  | 2:3"
+  "Uncaught exception | PAGE | 2:3"
  ],
  [
   "",
   "\n  throw {toString(){return 'TS'}}",
-  "Uncaught TS |  | 2:3"
+  "Uncaught TS | PAGE | 2:3"
  ],
  [
   "",
   "\n  throw {toString(){throw 1}}",
-  "Uncaught exception |  | 2:3"
+  "Uncaught exception | PAGE | 2:3"
  ],
  [
   "",
   "\n  throw {message:'m'}",
-  "Uncaught [object Object] |  | 2:3"
+  "Uncaught [object Object] | PAGE | 2:3"
  ],
  [
   "",
   "\n  throw {name:'N',message:'m'}",
-  "Uncaught [object Object] |  | 2:3"
+  "Uncaught [object Object] | PAGE | 2:3"
  ],
  [
   "",
   "\n  throw {stack:'s'}",
-  "Uncaught [object Object] |  | 2:3"
+  "Uncaught [object Object] | PAGE | 2:3"
  ],
  [
   "",
   "\n  throw new (class QQ{})",
-  "Uncaught [object Object] |  | 2:3"
+  "Uncaught [object Object] | PAGE | 2:3"
  ],
  [
   "",
   "\n  throw new (class QQ{toString(){return 'qq'}})",
-  "Uncaught qq |  | 2:3"
+  "Uncaught qq | PAGE | 2:3"
  ],
  [
   "",
   "\n  throw {[Symbol.toStringTag]:'TT'}",
-  "Uncaught [object TT] |  | 2:3"
+  "Uncaught [object TT] | PAGE | 2:3"
  ],
  [
   "",
   "\n  throw new Proxy({},{})",
-  "Uncaught #<Object> |  | 2:3"
+  "Uncaught #<Object> | PAGE | 2:3"
  ],
  [
   "",
   "\n  throw new Proxy(new Error('pe'),{})",
-  "Uncaught Error: pe |  | 2:3"
+  "Uncaught Error: pe | PAGE | 2:3"
  ],
  [
   "",
   "\n  throw new ArrayBuffer(1)",
-  "Uncaught [object ArrayBuffer] |  | 2:3"
+  "Uncaught [object ArrayBuffer] | PAGE | 2:3"
  ],
  [
   "",
   "\n  throw new Number(3)",
-  "Uncaught 3 |  | 2:3"
+  "Uncaught 3 | PAGE | 2:3"
  ],
  [
   "",
   "\n  throw new String('s2')",
-  "Uncaught s2 |  | 2:3"
+  "Uncaught s2 | PAGE | 2:3"
  ],
  [
   "",
   "\n  throw new Error('x')",
-  "Uncaught Error: x |  | 2:9"
+  "Uncaught Error: x | PAGE | 2:3"
  ],
  [
   "",
   "\n  throw new Error",
-  "Uncaught Error |  | 2:9"
+  "Uncaught Error | PAGE | 2:3"
  ],
  [
   "",
   "\n  throw Object.assign(new Error('x'),{name:'NN'})",
-  "Uncaught NN: x |  | 2:23"
+  "Uncaught NN: x | PAGE | 2:3"
  ],
  [
   "",
   "\n  throw Object.assign(new Error('x'),{name:''})",
-  "Uncaught x |  | 2:23"
+  "Uncaught x | PAGE | 2:3"
  ],
  [
   "",
   "\n  throw Object.assign(new Error('x'),{message:'changed'})",
-  "Uncaught Error: changed |  | 2:23"
+  "Uncaught Error: changed | PAGE | 2:3"
  ],
  [
   "",
   "\n  throw Object.assign(new Error('x'),{message:{a:1}})",
-  "Uncaught Error |  | 2:23"
+  "Uncaught Error | PAGE | 2:3"
  ],
  [
   "",
   "\n  throw Object.assign(new Error('x'),{toString(){return 'own'}})",
-  "Uncaught Error: x |  | 2:23"
+  "Uncaught Error: x | PAGE | 2:3"
  ],
  [
   "",
   "\n  throw new (class EE extends Error{})('y')",
-  "Uncaught Error: y |  | 2:9"
+  "Uncaught Error: y | PAGE | 2:3"
  ],
  [
   "",
   "\n  throw new (class EE extends Error{get name(){return 'GN'}})('y')",
-  "Uncaught y |  | 2:9"
+  "Uncaught y | PAGE | 2:3"
  ],
  [
   "",
   "\n  throw new (class EE extends Error{constructor(m){super(m);this.name='CN'}})('y')",
-  "Uncaught CN: y |  | 2:9"
+  "Uncaught CN: y | PAGE | 2:3"
  ],
  [
   "",
   "\n  throw Object.create(new Error('proto'))",
-  "Uncaught Error: proto |  | 2:3"
+  "Uncaught Error: proto | PAGE | 2:3"
  ],
  [
   "",
   "\n  throw new Error('l1\\nl2')",
-  "Uncaught Error: l1\nl2 |  | 2:9"
+  "Uncaught Error: l1\nl2 | PAGE | 2:3"
  ],
  [
   "",
   "\n  throw new TypeError('t')",
-  "Uncaught TypeError: t |  | 2:9"
+  "Uncaught TypeError: t | PAGE | 2:3"
  ],
  [
   "",
   "\n  throw new AggregateError([1],'ag')",
-  "Uncaught AggregateError: ag |  | 2:9"
+  "Uncaught AggregateError: ag | PAGE | 2:3"
  ],
  [
   "",
   "\n  throw new SuppressedError(1,2,'su')",
-  "Uncaught SuppressedError: su |  | 2:9"
+  "Uncaught SuppressedError: su | PAGE | 2:3"
  ],
  [
   "",
   "\n  throw new EvalError('e')",
-  "Uncaught EvalError: e |  | 2:9"
+  "Uncaught EvalError: e | PAGE | 2:3"
  ],
  [
   "",
   "\n  throw new Error('c',{cause:1})",
-  "Uncaught Error: c |  | 2:9"
+  "Uncaught Error: c | PAGE | 2:3"
  ],
  [
   "",
   "\n  throw new WebAssembly.RuntimeError('wr')",
-  "Uncaught RuntimeError: wr |  | 2:9"
+  "Uncaught RuntimeError: wr | PAGE | 2:3"
  ],
  [
   "",
   "\n  throw new WebAssembly.Exception(new WebAssembly.Tag({parameters:[]}),[])",
-  "Uncaught [object WebAssembly.Exception] |  | 2:3"
+  "Uncaught [object WebAssembly.Exception] | PAGE | 2:3"
  ],
  [
   "",
   "\n  throw Object.freeze(new Error('fz'))",
-  "Uncaught Error: fz |  | 2:23"
+  "Uncaught Error: fz | PAGE | 2:3"
  ],
  [
   "",
   "\n  throw (()=>{const e=new Error('ns');delete e.stack;return e})()",
-  "Uncaught Error: ns |  | 2:23"
+  "Uncaught Error: ns | PAGE | 2:3"
  ],
  [
   "",
   "\n  throw Object.assign(new Error('x'),{stack:'custom'})",
-  "Uncaught Error: x |  | 2:23"
+  "Uncaught Error: x | PAGE | 2:3"
  ],
  [
   "",
   "\n  throw (globalThis.__re=globalThis.__re||new Error(\"re\"))",
-  "Uncaught Error: re |  | 2:43"
+  "Uncaught Error: re | PAGE | 2:3"
  ],
  [
   "",
   "\n  throw JSON.parse('{\"message\":\"jm\",\"stack\":\"js\"}')",
-  "Uncaught [object Object] |  | 2:3"
+  "Uncaught [object Object] | PAGE | 2:3"
  ],
  [
   "",
   "\nzz1",
-  "Uncaught ReferenceError: zz1 is not defined |  | 2:1"
+  "Uncaught ReferenceError: zz1 is not defined | PAGE | 2:1"
  ],
  [
   "https://example.test/a.js",
@@ -321,7 +322,7 @@
  [
   "",
   "\n(void 0)()",
-  "Uncaught TypeError: (void 0) is not a function |  | 2:9"
+  "Uncaught TypeError: (void 0) is not a function | PAGE | 2:9"
  ],
  [
   "https://example.test/a.js",
@@ -331,7 +332,7 @@
  [
   "",
   "\nzz1()",
-  "Uncaught ReferenceError: zz1 is not defined |  | 2:1"
+  "Uncaught ReferenceError: zz1 is not defined | PAGE | 2:1"
  ],
  [
   "https://example.test/a.js",
@@ -341,7 +342,7 @@
  [
   "",
   "\nnull.x",
-  "Uncaught TypeError: Cannot read properties of null (reading 'x') |  | 2:6"
+  "Uncaught TypeError: Cannot read properties of null (reading 'x') | PAGE | 2:6"
  ],
  [
   "https://example.test/a.js",
@@ -351,7 +352,7 @@
  [
   "",
   "\nfunction a1(){b1()}\nfunction b1(){\n    null.q}\na1()",
-  "Uncaught TypeError: Cannot read properties of null (reading 'q') |  | 4:10"
+  "Uncaught TypeError: Cannot read properties of null (reading 'q') | PAGE | 4:10"
  ],
  [
   "https://example.test/a.js",
@@ -401,32 +402,32 @@
  [
   "",
   "\neval('\\n null.x')",
-  "Uncaught TypeError: Cannot read properties of null (reading 'x') |  | 2:7"
+  "Uncaught TypeError: Cannot read properties of null (reading 'x') | PAGE | 2:7"
  ],
  [
   "https://example.test/a.js",
   "\neval('\\n null.x')",
-  "Uncaught TypeError: Cannot read properties of null (reading 'x') |  | 2:7"
+  "Uncaught TypeError: Cannot read properties of null (reading 'x') | PAGE | 2:7"
  ],
  [
   "",
   "\n(0,eval)('\\n null.x')",
-  "Uncaught TypeError: Cannot read properties of null (reading 'x') |  | 2:7"
+  "Uncaught TypeError: Cannot read properties of null (reading 'x') | PAGE | 2:7"
  ],
  [
   "https://example.test/a.js",
   "\n(0,eval)('\\n null.x')",
-  "Uncaught TypeError: Cannot read properties of null (reading 'x') |  | 2:7"
+  "Uncaught TypeError: Cannot read properties of null (reading 'x') | PAGE | 2:7"
  ],
  [
   "",
   "\nnew Function('null.x')()",
-  "Uncaught TypeError: Cannot read properties of null (reading 'x') |  | 3:6"
+  "Uncaught TypeError: Cannot read properties of null (reading 'x') | PAGE | 3:6"
  ],
  [
   "https://example.test/a.js",
   "\nnew Function('null.x')()",
-  "Uncaught TypeError: Cannot read properties of null (reading 'x') |  | 3:6"
+  "Uncaught TypeError: Cannot read properties of null (reading 'x') | PAGE | 3:6"
  ],
  [
   "",
@@ -441,17 +442,17 @@
  [
   "",
   "\n[1,2].sort(()=>{throw new Error(\"s\")})",
-  "Uncaught Error: s |  | 2:23"
+  "Uncaught Error: s | PAGE | 2:17"
  ],
  [
   "https://example.test/a.js",
   "\n[1,2].sort(()=>{throw new Error(\"s\")})",
-  "Uncaught Error: s | https://example.test/a.js | 2:23"
+  "Uncaught Error: s | https://example.test/a.js | 2:17"
  ],
  [
   "",
   "\nnew Array(-1)",
-  "Uncaught RangeError: Invalid array length |  | 2:1"
+  "Uncaught RangeError: Invalid array length | PAGE | 2:1"
  ],
  [
   "https://example.test/a.js",
@@ -461,7 +462,7 @@
  [
   "",
   "\ndecodeURIComponent('%')",
-  "Uncaught URIError: URI malformed |  | 2:1"
+  "Uncaught URIError: URI malformed | PAGE | 2:1"
  ],
  [
   "https://example.test/a.js",
@@ -471,7 +472,7 @@
  [
   "",
   "\nnew RegExp('(')",
-  "Uncaught SyntaxError: Invalid regular expression: /(/: Unterminated group |  | 2:1"
+  "Uncaught SyntaxError: Invalid regular expression: /(/: Unterminated group | PAGE | 2:1"
  ],
  [
   "https://example.test/a.js",
@@ -481,17 +482,17 @@
  [
   "",
   "\n(function r(){r()})()",
-  "Uncaught RangeError: Maximum call stack size exceeded |  | 1:1"
+  "Uncaught RangeError: Maximum call stack size exceeded | PAGE | 2:12"
  ],
  [
   "https://example.test/a.js",
   "\n(function r(){r()})()",
-  "Uncaught RangeError: Maximum call stack size exceeded | https://example.test/a.js | 1:1"
+  "Uncaught RangeError: Maximum call stack size exceeded | https://example.test/a.js | 2:12"
  ],
  [
   "",
   "\nnew WebAssembly.Module(new Uint8Array([1,2,3,4]))",
-  "Uncaught CompileError: WebAssembly.Module(): expected magic word 00 61 73 6d, found 01 02 03 04 @+0 |  | 2:1"
+  "Uncaught CompileError: WebAssembly.Module(): expected magic word 00 61 73 6d, found 01 02 03 04 @+0 | PAGE | 2:1"
  ],
  [
   "https://example.test/a.js",
@@ -521,7 +522,7 @@
  [
   "",
   "\n''+Symbol()",
-  "Uncaught TypeError: Cannot convert a Symbol value to a string |  | 2:3"
+  "Uncaught TypeError: Cannot convert a Symbol value to a string | PAGE | 2:3"
  ],
  [
   "https://example.test/a.js",
@@ -531,7 +532,7 @@
  [
   "",
   "\nclass A extends B2{}",
-  "Uncaught ReferenceError: B2 is not defined |  | 2:17"
+  "Uncaught ReferenceError: B2 is not defined | PAGE | 2:17"
  ],
  [
   "https://example.test/a.js",
@@ -541,7 +542,7 @@
  [
   "",
   "\nt1;let t1",
-  "Uncaught ReferenceError: Cannot access 't1' before initialization |  | 2:1"
+  "Uncaught ReferenceError: Cannot access 't1' before initialization | PAGE | 2:1"
  ],
  [
   "https://example.test/a.js",
@@ -551,7 +552,7 @@
  [
   "",
   "\nconst c1=1;c1=2",
-  "Uncaught TypeError: Assignment to constant variable. |  | 2:14"
+  "Uncaught TypeError: Assignment to constant variable. | PAGE | 2:14"
  ],
  [
   "https://example.test/a.js",
@@ -561,7 +562,7 @@
  [
   "",
   "\n({get g(){null.z}}).g",
-  "Uncaught TypeError: Cannot read properties of null (reading 'z') |  | 2:16"
+  "Uncaught TypeError: Cannot read properties of null (reading 'z') | PAGE | 2:16"
  ],
  [
   "https://example.test/a.js",
@@ -571,7 +572,7 @@
  [
   "",
   "\nnew Proxy({},{get(){null.p}}).q",
-  "Uncaught TypeError: Cannot read properties of null (reading 'p') |  | 2:26"
+  "Uncaught TypeError: Cannot read properties of null (reading 'p') | PAGE | 2:26"
  ],
  [
   "https://example.test/a.js",
@@ -581,7 +582,7 @@
  [
   "",
   "\n[...{}]",
-  "Uncaught TypeError: {} is not iterable |  | 2:5"
+  "Uncaught TypeError: {} is not iterable | PAGE | 2:5"
  ],
  [
   "https://example.test/a.js",
@@ -591,7 +592,7 @@
  [
   "",
   "\nvar {a}=null",
-  "Uncaught TypeError: Cannot destructure property 'a' of 'null' as it is null. |  | 2:6"
+  "Uncaught TypeError: Cannot destructure property 'a' of 'null' as it is null. | PAGE | 2:6"
  ],
  [
   "https://example.test/a.js",
@@ -601,7 +602,7 @@
  [
   "",
   "\n(function*(){null.g})().next()",
-  "Uncaught TypeError: Cannot read properties of null (reading 'g') |  | 2:19"
+  "Uncaught TypeError: Cannot read properties of null (reading 'g') | PAGE | 2:19"
  ],
  [
   "https://example.test/a.js",
@@ -611,7 +612,7 @@
  [
   "",
   "\n(()=>null.w)()",
-  "Uncaught TypeError: Cannot read properties of null (reading 'w') |  | 2:11"
+  "Uncaught TypeError: Cannot read properties of null (reading 'w') | PAGE | 2:11"
  ],
  [
   "https://example.test/a.js",
@@ -621,7 +622,7 @@
  [
   "",
   "\n     1;    null  .  x",
-  "Uncaught TypeError: Cannot read properties of null (reading 'x') |  | 2:21"
+  "Uncaught TypeError: Cannot read properties of null (reading 'x') | PAGE | 2:21"
  ],
  [
   "https://example.test/a.js",
@@ -706,282 +707,282 @@
  [
   "",
   "\n  throw Object.assign(new Error('x'),{name:undefined})",
-  "Uncaught x |  | 2:23"
+  "Uncaught x | PAGE | 2:3"
  ],
  [
   "",
   "\n  throw Object.assign(new Error('x'),{name:null})",
-  "Uncaught x |  | 2:23"
+  "Uncaught x | PAGE | 2:3"
  ],
  [
   "",
   "\n  throw Object.assign(new Error('x'),{name:5})",
-  "Uncaught x |  | 2:23"
+  "Uncaught x | PAGE | 2:3"
  ],
  [
   "",
   "\n  throw Object.assign(new Error('x'),{name:{}})",
-  "Uncaught x |  | 2:23"
+  "Uncaught x | PAGE | 2:3"
  ],
  [
   "",
   "\n  throw Object.assign(new Error('x'),{name:Symbol('s')})",
-  "Uncaught x |  | 2:23"
+  "Uncaught x | PAGE | 2:3"
  ],
  [
   "",
   "\n  throw Object.defineProperty(new Error('x'),'name',{get(){return 'G'}})",
-  "Uncaught x |  | 2:31"
+  "Uncaught x | PAGE | 2:3"
  ],
  [
   "",
   "\n  throw Object.assign(new Error('x'),{message:undefined})",
-  "Uncaught Error |  | 2:23"
+  "Uncaught Error | PAGE | 2:3"
  ],
  [
   "",
   "\n  throw Object.assign(new Error('x'),{message:null})",
-  "Uncaught Error |  | 2:23"
+  "Uncaught Error | PAGE | 2:3"
  ],
  [
   "",
   "\n  throw Object.assign(new Error('x'),{message:5})",
-  "Uncaught Error |  | 2:23"
+  "Uncaught Error | PAGE | 2:3"
  ],
  [
   "",
   "\n  throw Object.assign(new Error('x'),{message:''})",
-  "Uncaught Error |  | 2:23"
+  "Uncaught Error | PAGE | 2:3"
  ],
  [
   "",
   "\n  throw Object.defineProperty(new Error('x'),'message',{get(){return 'G'}})",
-  "Uncaught Error |  | 2:31"
+  "Uncaught Error | PAGE | 2:3"
  ],
  [
   "",
   "\n  throw (()=>{const e=new Error('x');delete e.message;return e})()",
-  "Uncaught Error |  | 2:23"
+  "Uncaught Error | PAGE | 2:3"
  ],
  [
   "",
   "\n  throw Object.setPrototypeOf(new Error,{message:'pm',name:'pn'})",
-  "Uncaught pn: pm |  | 2:31"
+  "Uncaught pn: pm | PAGE | 2:3"
  ],
  [
   "",
   "\n  throw Object.setPrototypeOf(new Error('x'),null)",
-  "Uncaught x |  | 2:31"
+  "Uncaught x | PAGE | 2:3"
  ],
  [
   "",
   "\n  throw Object.setPrototypeOf(new Error('x'),new Proxy({},{get(){return 'px'}}))",
-  "Uncaught x |  | 2:31"
+  "Uncaught x | PAGE | 2:3"
  ],
  [
   "",
   "\n  throw new (class E3 extends Error{toString(){return 'Z'}})('x')",
-  "Uncaught Error: x |  | 2:9"
+  "Uncaught Error: x | PAGE | 2:3"
  ],
  [
   "",
   "\n  throw new (class E3 extends Error{})('')",
-  "Uncaught Error |  | 2:9"
+  "Uncaught Error | PAGE | 2:3"
  ],
  [
   "",
   "\n  throw new String('')",
-  "Uncaught  |  | 2:3"
+  "Uncaught  | PAGE | 2:3"
  ],
  [
   "",
   "\n  throw {[Symbol.toPrimitive](h){return 'h:'+h}}",
-  "Uncaught h:string |  | 2:3"
+  "Uncaught h:string | PAGE | 2:3"
  ],
  [
   "",
   "\n  throw {[Symbol.toPrimitive](){throw new Error('in')}}",
-  "Uncaught exception |  | 2:3"
+  "Uncaught exception | PAGE | 2:3"
  ],
  [
   "",
   "\n  throw {valueOf(){return 'vo'}}",
-  "Uncaught [object Object] |  | 2:3"
+  "Uncaught [object Object] | PAGE | 2:3"
  ],
  [
   "",
   "\n  throw {toString:null,valueOf:null}",
-  "Uncaught exception |  | 2:3"
+  "Uncaught exception | PAGE | 2:3"
  ],
  [
   "",
   "\n  throw [1,[2,3],null]",
-  "Uncaught 1,2,3, |  | 2:3"
+  "Uncaught 1,2,3, | PAGE | 2:3"
  ],
  [
   "",
   "\n  throw (()=>{try{JSON.parse('{x')}catch(e){return e}})()",
-  "Uncaught SyntaxError: Expected property name or '}' in JSON at position 1 (line 1 column 2) |  | 2:24"
+  "Uncaught SyntaxError: Expected property name or '}' in JSON at position 1 (line 1 column 2) | PAGE | 2:3"
  ],
  [
   "",
   "\n  throw (()=>{try{(0,eval)('\\n\\n a b')}catch(e){return e}})()",
-  "Uncaught SyntaxError: Unexpected identifier 'b' |  | 2:27"
+  "Uncaught SyntaxError: Unexpected identifier 'b' | PAGE | 2:3"
  ],
  [
   "",
   "\n  throw (()=>{try{new RegExp('(')}catch(e){return e}})()",
-  "Uncaught SyntaxError: Invalid regular expression: /(/: Unterminated group |  | 2:19"
+  "Uncaught SyntaxError: Invalid regular expression: /(/: Unterminated group | PAGE | 2:3"
  ],
  [
   "",
   "\n  throw new Proxy(new Proxy([1],{}),{})",
-  "Uncaught [object Object] |  | 2:3"
+  "Uncaught [object Object] | PAGE | 2:3"
  ],
  [
   "",
   "\n  throw new Proxy(function pf(){},{})",
-  "Uncaught function pf(){} |  | 2:3"
+  "Uncaught function pf(){} | PAGE | 2:3"
  ],
  [
   "",
   "\n  throw (function*(){})()",
-  "Uncaught [object Generator] |  | 2:3"
+  "Uncaught [object Generator] | PAGE | 2:3"
  ],
  [
   "",
   "\n  throw Symbol.iterator",
-  "Uncaught Symbol(Symbol.iterator) |  | 2:3"
+  "Uncaught Symbol(Symbol.iterator) | PAGE | 2:3"
  ],
  [
   "",
   "\n  throw 'q'.repeat(3000)",
-  "Uncaught qqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqq |  | 2:3"
+  "Uncaught qqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqq | PAGE | 2:3"
  ],
  [
   "",
   "\n  throw (()=>{const o={};Error.captureStackTrace(o);return o})()",
-  "Uncaught [object Object] |  | 2:32"
+  "Uncaught [object Object] | PAGE | 2:3"
  ],
  [
   "",
   "\n  throw (()=>{const o={name:'cn',message:'cm'};Error.captureStackTrace(o);return o})()",
-  "Uncaught [object Object] |  | 2:54"
+  "Uncaught [object Object] | PAGE | 2:3"
  ],
  [
   "",
   "\n  throw Object.create(Error.prototype)",
-  "Uncaught Error |  | 2:3"
+  "Uncaught Error | PAGE | 2:3"
  ],
  [
   "",
   "\n  throw Error.prototype",
-  "Uncaught Error |  | 2:3"
+  "Uncaught Error | PAGE | 2:3"
  ],
  [
   "",
   "\n  throw new AggregateError([new Error('i')])",
-  "Uncaught AggregateError |  | 2:9"
+  "Uncaught AggregateError | PAGE | 2:3"
  ],
  [
   "",
   "\n  throw new WebAssembly.CompileError('wc')",
-  "Uncaught CompileError: wc |  | 2:9"
+  "Uncaught CompileError: wc | PAGE | 2:3"
  ],
  [
   "",
   "\ntry{\n throw 5}finally{\n 1}",
-  "Uncaught 5 |  | 3:2"
+  "Uncaught 5 | PAGE | 3:2"
  ],
  [
   "",
   "\ntry{\n throw 5}catch(e){\n   throw e}",
-  "Uncaught 5 |  | 4:4"
+  "Uncaught 5 | PAGE | 4:4"
  ],
  [
   "",
   "\ntry{\n null.x}catch(e){\n   throw e}",
-  "Uncaught TypeError: Cannot read properties of null (reading 'x') |  | 3:7"
+  "Uncaught TypeError: Cannot read properties of null (reading 'x') | PAGE | 4:4"
  ],
  [
   "",
   "\ntry{\n null.x}finally{\n  1}",
-  "Uncaught TypeError: Cannot read properties of null (reading 'x') |  | 3:7"
+  "Uncaught TypeError: Cannot read properties of null (reading 'x') | PAGE | 3:7"
  ],
  [
   "",
   "\n(function*(){\n throw 5})().next()",
-  "Uncaught 5 |  | 3:2"
+  "Uncaught 5 | PAGE | 3:2"
  ],
  [
   "",
   "\nconst g1=(function*(){\n yield 1})();g1.next();g1.throw(5)",
-  "Uncaught 5 |  | 3:2"
+  "Uncaught 5 | PAGE | 3:2"
  ],
  [
   "",
   "\n+{valueOf(){\n throw 5}}",
-  "Uncaught 5 |  | 3:2"
+  "Uncaught 5 | PAGE | 3:2"
  ],
  [
   "",
   "\n[1].forEach(()=>{\n throw 5})",
-  "Uncaught 5 |  | 3:2"
+  "Uncaught 5 | PAGE | 3:2"
  ],
  [
   "",
   "\nArray.from({length:1},()=>{\n throw 5})",
-  "Uncaught 5 |  | 3:2"
+  "Uncaught 5 | PAGE | 3:2"
  ],
  [
   "",
   "\nnew Proxy({},{get(){\n throw 5}}).x",
-  "Uncaught 5 |  | 3:2"
+  "Uncaught 5 | PAGE | 3:2"
  ],
  [
   "",
   "\n'a'.replace(/a/,()=>{\n throw 5})",
-  "Uncaught 5 |  | 3:2"
+  "Uncaught 5 | PAGE | 3:2"
  ],
  [
   "",
   "\nReflect.apply(()=>{\n throw 5})",
-  "Uncaught TypeError: CreateListFromArrayLike called on non-object |  | 2:9"
+  "Uncaught TypeError: CreateListFromArrayLike called on non-object | PAGE | 2:9"
  ],
  [
   "",
   "\nclass S1{static{\n throw 5}}",
-  "Uncaught 5 |  | 3:2"
+  "Uncaught 5 | PAGE | 3:2"
  ],
  [
   "",
   "\nnew (class{a=(()=>{\n throw 5})()})",
-  "Uncaught 5 |  | 3:2"
+  "Uncaught 5 | PAGE | 3:2"
  ],
  [
   "",
   "\n((a=(()=>{\n throw 5})())=>1)()",
-  "Uncaught 5 |  | 3:2"
+  "Uncaught 5 | PAGE | 3:2"
  ],
  [
   "",
   "\nfor(const x of {[Symbol.iterator](){return {next(){return {value:1}},return(){\n throw 5}}}}){break}",
-  "Uncaught 5 |  | 3:2"
+  "Uncaught 5 | PAGE | 3:2"
  ],
  [
   "",
   "\nfor(const x of {[Symbol.iterator](){return {next(){return {value:1}},return(){\n throw 5}}}}){\n throw 6}",
-  "Uncaught 6 |  | 4:2"
+  "Uncaught 6 | PAGE | 4:2"
  ],
  [
   "",
   "\n((a)=>{\n throw 5})`x`",
-  "Uncaught 5 |  | 3:2"
+  "Uncaught 5 | PAGE | 3:2"
  ],
  [
   "",
   "\nMath.max(...{[Symbol.iterator](){\n throw 5}})",
-  "Uncaught 5 |  | 3:2"
+  "Uncaught 5 | PAGE | 3:2"
  ],
  [
   "",
@@ -991,7 +992,7 @@
  [
   "",
   "\nnew RegExp('a','qq')",
-  "Uncaught SyntaxError: Invalid flags supplied to RegExp constructor 'qq' |  | 2:1"
+  "Uncaught SyntaxError: Invalid flags supplied to RegExp constructor 'qq' | PAGE | 2:1"
  ],
  [
   "",
@@ -1001,57 +1002,57 @@
  [
   "",
   "\n'a'.repeat(-1)",
-  "Uncaught RangeError: Invalid count value: -1 |  | 2:5"
+  "Uncaught RangeError: Invalid count value: -1 | PAGE | 2:5"
  ],
  [
   "",
   "\n1n+1",
-  "Uncaught TypeError: Cannot mix BigInt and other types, use explicit conversions |  | 2:3"
+  "Uncaught TypeError: Cannot mix BigInt and other types, use explicit conversions | PAGE | 2:3"
  ],
  [
   "",
   "\nSymbol()+1",
-  "Uncaught TypeError: Cannot convert a Symbol value to a number |  | 2:9"
+  "Uncaught TypeError: Cannot convert a Symbol value to a number | PAGE | 2:9"
  ],
  [
   "",
   "\nclass P1{#a;static t(o){o.#a}}P1.t({})",
-  "Uncaught TypeError: Cannot read private member #a from an object whose class did not declare it |  | 2:27"
+  "Uncaught TypeError: Cannot read private member #a from an object whose class did not declare it | PAGE | 2:27"
  ],
  [
   "",
   "\n'use strict';zz9=1",
-  "Uncaught ReferenceError: zz9 is not defined |  | 2:17"
+  "Uncaught ReferenceError: zz9 is not defined | PAGE | 2:17"
  ],
  [
   "",
   "\nconst c9=1;c9=2",
-  "Uncaught TypeError: Assignment to constant variable. |  | 2:14"
+  "Uncaught TypeError: Assignment to constant variable. | PAGE | 2:14"
  ],
  [
   "",
   "\n1 instanceof 1",
-  "Uncaught TypeError: Right-hand side of 'instanceof' is not an object |  | 2:3"
+  "Uncaught TypeError: Right-hand side of 'instanceof' is not an object | PAGE | 2:3"
  ],
  [
   "",
   "\n'a' in 'b'",
-  "Uncaught TypeError: Cannot use 'in' operator to search for 'a' in b |  | 2:5"
+  "Uncaught TypeError: Cannot use 'in' operator to search for 'a' in b | PAGE | 2:5"
  ],
  [
   "",
   "\nlet u;u()",
-  "Uncaught TypeError: u is not a function |  | 2:7"
+  "Uncaught TypeError: u is not a function | PAGE | 2:7"
  ],
  [
   "",
   "\nlet u2;new u2",
-  "Uncaught TypeError: u2 is not a constructor |  | 2:8"
+  "Uncaught TypeError: u2 is not a constructor | PAGE | 2:8"
  ],
  [
   "",
   "\n'use strict';delete Object.freeze({a:1}).a",
-  "Uncaught TypeError: Cannot delete property 'a' of #<Object> |  | 2:28"
+  "Uncaught TypeError: Cannot delete property 'a' of #<Object> | PAGE | 2:28"
  ],
  [
   "",
@@ -1071,7 +1072,7 @@
  [
   "",
   "\nnull.x\n//# sourceURL=a b.js",
-  "Uncaught TypeError: Cannot read properties of null (reading 'x') |  | 2:6"
+  "Uncaught TypeError: Cannot read properties of null (reading 'x') | PAGE | 2:6"
  ],
  [
   "https://example.test/a.js",
@@ -1091,7 +1092,7 @@
  [
   "",
   "\n throw 5\n//# sourceURL=a b.js",
-  "Uncaught 5 |  | 2:2"
+  "Uncaught 5 | PAGE | 2:2"
  ],
  [
   "https://example.test/a.js",
@@ -1121,22 +1122,22 @@
  [
   "",
   "\n throw new Error(\"se\")\n//# sourceURL=ins.js",
-  "Uncaught Error: se | ins.js | 2:8"
+  "Uncaught Error: se | ins.js | 2:2"
  ],
  [
   "",
   "\n throw new Error(\"se\")\n//# sourceURL=http://ex.test/a.js",
-  "Uncaught Error: se | http://ex.test/a.js | 2:8"
+  "Uncaught Error: se | http://ex.test/a.js | 2:2"
  ],
  [
   "",
   "\n throw new Error(\"se\")\n//# sourceURL=a b.js",
-  "Uncaught Error: se |  | 2:8"
+  "Uncaught Error: se | PAGE | 2:2"
  ],
  [
   "https://example.test/a.js",
   "\n throw new Error(\"se\")\n//# sourceURL=bl.js",
-  "Uncaught Error: se | bl.js | 2:8"
+  "Uncaught Error: se | bl.js | 2:2"
  ],
  [
   "",
@@ -1161,22 +1162,22 @@
  [
   "",
   "\neval(\"null.y\")\n//# sourceURL=ins.js",
-  "Uncaught TypeError: Cannot read properties of null (reading 'y') |  | 1:6"
+  "Uncaught TypeError: Cannot read properties of null (reading 'y') | PAGE | 1:6"
  ],
  [
   "",
   "\neval(\"null.y\")\n//# sourceURL=http://ex.test/a.js",
-  "Uncaught TypeError: Cannot read properties of null (reading 'y') |  | 1:6"
+  "Uncaught TypeError: Cannot read properties of null (reading 'y') | PAGE | 1:6"
  ],
  [
   "",
   "\neval(\"null.y\")\n//# sourceURL=a b.js",
-  "Uncaught TypeError: Cannot read properties of null (reading 'y') |  | 1:6"
+  "Uncaught TypeError: Cannot read properties of null (reading 'y') | PAGE | 1:6"
  ],
  [
   "https://example.test/a.js",
   "\neval(\"null.y\")\n//# sourceURL=bl.js",
-  "Uncaught TypeError: Cannot read properties of null (reading 'y') |  | 1:6"
+  "Uncaught TypeError: Cannot read properties of null (reading 'y') | PAGE | 1:6"
  ],
  [
   "",
@@ -1340,8 +1341,8 @@
  ],
  [
   "",
-  "a b\n//# sourceURL=\u00e9\u4e00",
-  "Uncaught SyntaxError: Unexpected identifier 'b' | \u00e9\u4e00 | 1:3"
+  "a b\n//# sourceURL=é一",
+  "Uncaught SyntaxError: Unexpected identifier 'b' | é一 | 1:3"
  ],
  [
   "",
@@ -1440,18 +1441,18 @@
  ],
  [
   "",
-  "a b\u2028//# sourceURL=s1\u2028x",
+  "a b //# sourceURL=s1 x",
   "Uncaught SyntaxError: Unexpected identifier 'b' | s1 | 1:3"
  ],
  [
   "",
   "\nnew Array(-1)()",
-  "Uncaught RangeError: Invalid array length |  | 2:1"
+  "Uncaught RangeError: Invalid array length | PAGE | 2:1"
  ],
  [
   "",
   "\nfoo(bar())",
-  "Uncaught ReferenceError: foo is not defined |  | 2:1"
+  "Uncaught ReferenceError: foo is not defined | PAGE | 2:1"
  ],
  [
   "",
@@ -1461,82 +1462,82 @@
  [
   "",
   "\nnull.x.y(z)",
-  "Uncaught TypeError: Cannot read properties of null (reading 'x') |  | 2:6"
+  "Uncaught TypeError: Cannot read properties of null (reading 'x') | PAGE | 2:6"
  ],
  [
   "",
   "\nnull[foo()]",
-  "Uncaught ReferenceError: foo is not defined |  | 2:1"
+  "Uncaught ReferenceError: foo is not defined | PAGE | 2:1"
  ],
  [
   "",
   "\n(void 0)(1)\nfoo()",
-  "Uncaught TypeError: (void 0) is not a function |  | 2:9"
+  "Uncaught TypeError: (void 0) is not a function | PAGE | 2:9"
  ],
  [
   "",
   "1;\n[1].map(null)",
-  "Uncaught TypeError: object null is not a function |  | 2:5"
+  "Uncaught TypeError: object null is not a function | PAGE | 2:5"
  ],
  [
   "",
   "\nx1.y1=foo()",
-  "Uncaught ReferenceError: x1 is not defined |  | 2:1"
+  "Uncaught ReferenceError: x1 is not defined | PAGE | 2:1"
  ],
  [
   "",
   "\nthrow new Error(1)",
-  "Uncaught Error: 1 |  | 2:7"
+  "Uncaught Error: 1 | PAGE | 2:1"
  ],
  [
   "",
   "\nif(1)\nnull.x\nelse\nfoo()",
-  "Uncaught TypeError: Cannot read properties of null (reading 'x') |  | 3:6"
+  "Uncaught TypeError: Cannot read properties of null (reading 'x') | PAGE | 3:6"
  ],
  [
   "",
   "var q1;\nq1.a(\nfoo())",
-  "Uncaught TypeError: Cannot read properties of undefined (reading 'a') |  | 2:4"
+  "Uncaught TypeError: Cannot read properties of undefined (reading 'a') | PAGE | 2:4"
  ],
  [
   "",
   "\n\n\n'x'.repeat(-1).y",
-  "Uncaught RangeError: Invalid count value: -1 |  | 4:5"
+  "Uncaught RangeError: Invalid count value: -1 | PAGE | 4:5"
  ],
  [
   "",
   "\ntypeof q2.b\nq2",
-  "Uncaught ReferenceError: q2 is not defined |  | 2:1"
+  "Uncaught ReferenceError: q2 is not defined | PAGE | 2:1"
  ],
  [
   "",
   "\r\nq3+q4",
-  "Uncaught ReferenceError: q3 is not defined |  | 2:1"
+  "Uncaught ReferenceError: q3 is not defined | PAGE | 2:1"
  ],
  [
   "",
-  "\u2028q5(q6)",
-  "Uncaught ReferenceError: q5 is not defined |  | 2:1"
+  " q5(q6)",
+  "Uncaught ReferenceError: q5 is not defined | PAGE | 2:1"
  ],
  [
   "",
   "function f7(){\nnull.x(foo())}\nf7()",
-  "Uncaught TypeError: Cannot read properties of null (reading 'x') |  | 2:6"
+  "Uncaught TypeError: Cannot read properties of null (reading 'x') | PAGE | 2:6"
  ],
  [
   "",
   "(()=>{\n(void 0)(foo2)\n})()",
-  "Uncaught ReferenceError: foo2 is not defined |  | 2:10"
+  "Uncaught ReferenceError: foo2 is not defined | PAGE | 2:10"
  ],
  [
   "",
   "(()=>{\nthrow [1,2]\n})()",
-  "Uncaught 1,2 |  | 2:1"
+  "Uncaught 1,2 | PAGE | 2:1"
  ],
  [
   "",
   "\n`${q8}${q9}`",
-  "Uncaught ReferenceError: q8 is not defined |  | 2:1"
+  "Uncaught ReferenceError: q8 is not defined | PAGE | 2:1"
  ]
 ];
   const different = [];

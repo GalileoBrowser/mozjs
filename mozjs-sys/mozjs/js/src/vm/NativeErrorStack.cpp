@@ -49,6 +49,21 @@ const JSClass NativeStackFrameData::class_ = {
     "NativeStackFrameData",
     JSCLASS_HAS_RESERVED_SLOTS(NativeStackFrameData::SlotCount)};
 
+// What a sloppy function gets for a receiver that is null or undefined.
+static void DefaultReceiver(JSContext* cx, FrameIter& iter,
+                            MutableHandleValue receiver) {
+  if (iter.realm()->creationOptions().chromiumProfile()) {
+    // Always the global, also in the scope of an event handler's element.
+    receiver.setObject(*iter.realm()
+                            ->maybeGlobal()
+                            ->lexicalEnvironment()
+                            .thisObject());
+    return;
+  }
+  RootedObject environment(cx, iter.abstractFramePtr().environmentChain());
+  GetNonSyntacticGlobalThis(cx, environment, receiver);
+}
+
 // Shared by ordinary frame capture and async suspension: retain the actual
 // invocation binding, including its already-initialized boxed sloppy receiver.
 // No authored getter, source-name inspection, or guessed receiver is involved.
@@ -69,9 +84,7 @@ static bool CaptureNativeFrameReceiver(JSContext* cx, FrameIter& iter,
       receiver.set(generator->receiver());
       if (!iter.script()->strict() && !receiver.isObject()) {
         if (receiver.isNullOrUndefined()) {
-          RootedObject environment(
-              cx, iter.abstractFramePtr().environmentChain());
-          GetNonSyntacticGlobalThis(cx, environment, receiver);
+          DefaultReceiver(cx, iter, receiver);
         } else {
           JSObject* boxed = BoxNonStrictThis(cx, receiver);
           if (!boxed) return false;
@@ -105,8 +118,7 @@ static bool CaptureNativeFrameReceiver(JSContext* cx, FrameIter& iter,
   if (!iter.script()->strict() && !receiver.isObject() && !receiver.isMagic()) {
     AbstractFramePtr frame = iter.abstractFramePtr();
     if (receiver.isNullOrUndefined()) {
-      RootedObject environment(cx, frame.environmentChain());
-      GetNonSyntacticGlobalThis(cx, environment, receiver);
+      DefaultReceiver(cx, iter, receiver);
     } else {
       RootedObject boxed(cx, BoxNonStrictThis(cx, receiver));
       if (!boxed) return false;
@@ -372,13 +384,9 @@ bool NativeStackFrameData::capture(JSContext* cx, FrameIter& iter,
           flags &= ~PublicBuiltin;
         }
       } else if (iter.realm()->creationOptions().chromiumProfile()) {
-        // V8 calls code that isn't in a function on the global object, also
-        // when it is evaluated in the scope of an event handler's element.
+        // V8 calls code that isn't in a function on the global object.
         if (!iter.isModuleFrame()) {
-          receiver.setObject(*iter.realm()
-                                  ->maybeGlobal()
-                                  ->lexicalEnvironment()
-                                  .thisObject());
+          DefaultReceiver(cx, iter, &receiver);
         }
       } else if (!iter.isModuleFrame()) {
         MOZ_ASSERT(iter.hasUsableAbstractFramePtr());

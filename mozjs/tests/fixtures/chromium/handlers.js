@@ -206,7 +206,7 @@
   "eval('null.x')",
   43,
   45,
-  "Uncaught TypeError: Cannot read properties of null (reading 'x') |  | 1:6 | eval (eval at onclick (https://example.test/page:1:1), <anonymous>:1:6) < HTMLElement.onclick (https://example.test/page:43:45)"
+  "Uncaught TypeError: Cannot read properties of null (reading 'x') | PAGE | 1:6 | eval (eval at onclick (https://example.test/page:1:1), <anonymous>:1:6) < HTMLElement.onclick (https://example.test/page:43:45)"
  ],
  [
   "\n eval('a b')",
@@ -218,13 +218,13 @@
   "new Function('null.x')()",
   46,
   55,
-  "Uncaught TypeError: Cannot read properties of null (reading 'x') |  | 3:6 | eval (eval at onclick (https://example.test/page:1:1), <anonymous>:3:6) < HTMLElement.onclick (https://example.test/page:46:77)"
+  "Uncaught TypeError: Cannot read properties of null (reading 'x') | PAGE | 3:6 | eval (eval at onclick (https://example.test/page:1:1), <anonymous>:3:6) < HTMLElement.onclick (https://example.test/page:46:77)"
  ],
  [
   "\n(0,eval)('null.x')",
   48,
   21,
-  "Uncaught TypeError: Cannot read properties of null (reading 'x') |  | 1:6 | eval (eval at onclick (https://example.test/page:2:9), <anonymous>:1:6) < eval (<anonymous>) < HTMLElement.onclick (https://example.test/page:49:9)"
+  "Uncaught TypeError: Cannot read properties of null (reading 'x') | PAGE | 1:6 | eval (eval at onclick (https://example.test/page:2:9), <anonymous>:1:6) < eval (<anonymous>) < HTMLElement.onclick (https://example.test/page:49:9)"
  ],
  [
   "[1].map(()=>{null.x})",
@@ -260,7 +260,7 @@
   "throw new Error('e')",
   54,
   51,
-  "Uncaught Error: e | https://example.test/page | 54:57 | HTMLElement.onclick (https://example.test/page:54:57)"
+  "Uncaught Error: e | https://example.test/page | 54:51 | HTMLElement.onclick (https://example.test/page:54:57)"
  ],
  [
   "null.x\n//# sourceURL=zz.js",

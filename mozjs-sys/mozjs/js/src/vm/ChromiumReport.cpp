@@ -143,24 +143,16 @@ bool js::DescribeChromiumException(JSContext* cx, HandleValue exception,
     // It wasn't caught and thrown again.
     url.set(name);
   } else {
-    // An error tells where it was made if the script that throws it did that.
+    // What is thrown tells where that happens, not where an error was made. (It
+    // is the other way round in Chrome while DevTools are attached.)
     const NativeScriptFrame& frame =
-        creation.found && !(site.found && !site.isSameScript(creation))
-            ? creation
-            : site;
-    url.set(frame.url);
+        creation.found && !(thrown && site.found) ? creation : site;
+    url.set(frame.found ? frame.url.get() : nullptr);
     *line = frame.line;
     *column = frame.column;
-    if (!frame.found || (creation.found && &frame == &site && url->empty())) {
+    if (url && url->empty()) {
+      // Code without a name: the page stands for it.
       url.set(nullptr);
-    }
-    if (object && object->is<ErrorObject>()) {
-      JSErrorReport* report = object->as<ErrorObject>().getErrorReport();
-      if (report && report->errorNumber == JSMSG_OVER_RECURSED && *line) {
-        // There is no room to find the position.
-        *line = 1;
-        *column = 1;
-      }
     }
   }
   if (url && !cx->compartment()->wrap(cx, url)) {

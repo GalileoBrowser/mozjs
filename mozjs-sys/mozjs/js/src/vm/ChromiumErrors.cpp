@@ -616,6 +616,13 @@ bool js::ReportChromiumIncompatibleReceiver(JSContext* cx,
   }
 
   if (strcmp(owner, "Function") == 0) {
+    if (IsOneOf(name, {"arguments", "caller"})) {
+      return ReportChromiumError(
+          cx, JSEXN_TYPEERR,
+          "'caller', 'callee', and 'arguments' properties may not be accessed "
+          "on strict mode functions or the arguments objects for calls to "
+          "them");
+    }
     if (strcmp(name, "bind") == 0) {
       return ReportChromiumError(cx, JSEXN_TYPEERR,
                                  "Bind must be called on a function");

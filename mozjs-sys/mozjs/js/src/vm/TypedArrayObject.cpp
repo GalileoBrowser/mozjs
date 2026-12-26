@@ -7545,7 +7545,9 @@ static MOZ_ALWAYS_INLINE bool TypedArraySortPrologue(JSContext* cx,
   }
 
   // Merge sort requires extra scratch space.
-  bool needsScratchSpace = len > ArraySortData::InsertionSortMaxLength;
+  bool needsScratchSpace =
+      len > ArraySortData::InsertionSortMaxLength ||
+      cx->realm()->creationOptions().compactNativeFunctionSource();
 
   Rooted<ArraySortData::ValueVector> vec(cx);
   if (MOZ_UNLIKELY(!vec.resize(needsScratchSpace ? (2 * len) : len))) {

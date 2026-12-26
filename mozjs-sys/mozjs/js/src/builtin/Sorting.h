@@ -91,9 +91,6 @@ class alignas(8) ArraySortData {
   // The state value determines where we resume in sortWithComparator.
   enum class State : uint8_t {
     Initial,
-    CompactRunDirection,
-    CompactRunScan,
-    CompactBinaryInsertion,
     InsertionSortCall1,
     InsertionSortCall2,
     MergeSortCall1,
@@ -101,7 +98,6 @@ class alignas(8) ArraySortData {
   };
   State state = State::Initial;
   ComparatorKind comparatorKind_;
-  bool compactRunDescending_ = false;
 
   // Optional padding to ensure proper alignment of the comparator JIT frame.
 #if !defined(JS_64BIT) && !defined(DEBUG)

@@ -8,6 +8,8 @@
 #include "builtin/Sorting.h"
 
 #include <algorithm>
+#include <bit>
+#include <iterator>
 
 #include "js/Conversions.h"
 #include "vm/JSContext.h"
@@ -154,6 +156,625 @@ static MOZ_ALWAYS_INLINE void CopyValues(Value* out, const Value* list,
   }
 }
 
+namespace chromium_sort {
+
+inline bool Compare(ArraySortData* d, Value x, Value y, bool strictlyLess,
+                    bool* out) {
+  if (CallComparatorSlow(d, x, y) != ArraySortResult::Done) {
+    return false;
+  }
+  return strictlyLess ? RvalIsStrictlyLess(d, out) : RvalIsLessOrEqual(d, out);
+}
+
+inline bool TypedArrayMergeSort(ArraySortData* d,
+                                ArraySortData::ValueVector& vec,
+                                uint32_t scratch, uint32_t lo, uint32_t hi) {
+  if (hi - lo <= 1) {
+    return true;
+  }
+  uint32_t mid = lo + ((hi - lo) >> 1);
+  if (!TypedArrayMergeSort(d, vec, scratch, lo, mid) ||
+      !TypedArrayMergeSort(d, vec, scratch, mid, hi)) {
+    return false;
+  }
+  for (uint32_t idx = lo; idx < hi; idx++) {
+    vec[scratch + idx] = vec[idx];
+  }
+  uint32_t i = lo;
+  uint32_t j = mid;
+  uint32_t k = lo;
+  while (i < mid && j < hi) {
+    bool lessOrEqual = false;
+    if (!Compare(d, vec[scratch + i], vec[scratch + j], false, &lessOrEqual)) {
+      return false;
+    }
+    vec[k++] = lessOrEqual ? vec[scratch + i++] : vec[scratch + j++];
+  }
+  while (i < mid) {
+    vec[k++] = vec[scratch + i++];
+  }
+  while (j < hi) {
+    vec[k++] = vec[scratch + j++];
+  }
+  return true;
+}
+
+inline bool BinaryInsertionSort(ArraySortData* d,
+                                ArraySortData::ValueVector& vec, uint32_t lo,
+                                uint32_t start, uint32_t hi) {
+  Rooted<Value> pivot(d->cx());
+  for (uint32_t i = start; i < hi; i++) {
+    pivot = vec[i];
+    uint32_t l = lo;
+    uint32_t r = i;
+    while (l < r) {
+      uint32_t m = l + ((r - l) >> 1);
+      bool less = false;
+      if (!Compare(d, pivot, vec[m], true, &less)) {
+        return false;
+      }
+      if (less) {
+        r = m;
+      } else {
+        l = m + 1;
+      }
+    }
+    for (uint32_t j = i; j > l; j--) {
+      vec[j] = vec[j - 1];
+    }
+    vec[l] = pivot;
+  }
+  return true;
+}
+
+inline bool CountAndMakeRun(ArraySortData* d, ArraySortData::ValueVector& vec,
+                            uint32_t lo, uint32_t hi, uint32_t* lenOut) {
+  uint32_t runHi = lo + 1;
+  if (runHi == hi) {
+    *lenOut = 1;
+    return true;
+  }
+  bool descending = false;
+  if (!Compare(d, vec[runHi], vec[lo], true, &descending)) {
+    return false;
+  }
+  runHi++;
+  if (descending) {
+    while (runHi < hi) {
+      bool less = false;
+      if (!Compare(d, vec[runHi], vec[runHi - 1], true, &less)) {
+        return false;
+      }
+      if (!less) {
+        break;
+      }
+      runHi++;
+    }
+    for (uint32_t l = lo, r = runHi - 1; l < r; l++, r--) {
+      Value tmp = vec[l];
+      vec[l] = vec[r];
+      vec[r] = tmp;
+    }
+  } else {
+    while (runHi < hi) {
+      bool less = false;
+      if (!Compare(d, vec[runHi], vec[runHi - 1], true, &less)) {
+        return false;
+      }
+      if (less) {
+        break;
+      }
+      runHi++;
+    }
+  }
+  *lenOut = runHi - lo;
+  return true;
+}
+
+inline bool GallopRight(ArraySortData* d, ArraySortData::ValueVector& vec,
+                        Handle<Value> key, uint32_t base, uint32_t len,
+                        uint32_t hint, uint32_t* out) {
+  uint32_t lastOfs = 0;
+  uint32_t ofs = 1;
+  bool less = false;
+  if (!Compare(d, key, vec[base + hint], true, &less)) {
+    return false;
+  }
+  if (less) {
+    uint32_t maxOfs = hint + 1;
+    while (ofs < maxOfs) {
+      if (!Compare(d, key, vec[base + hint - ofs], true, &less)) {
+        return false;
+      }
+      if (!less) {
+        break;
+      }
+      lastOfs = ofs;
+      uint32_t nextOfs = (ofs << 1) + 1;
+      ofs = (nextOfs <= ofs || nextOfs > maxOfs) ? maxOfs : nextOfs;
+    }
+    if (ofs > maxOfs) {
+      ofs = maxOfs;
+    }
+    uint32_t tmp = lastOfs;
+    lastOfs = hint - ofs;
+    ofs = hint - tmp;
+  } else {
+    uint32_t maxOfs = len - hint;
+    while (ofs < maxOfs) {
+      if (!Compare(d, key, vec[base + hint + ofs], true, &less)) {
+        return false;
+      }
+      if (less) {
+        break;
+      }
+      lastOfs = ofs;
+      uint32_t nextOfs = (ofs << 1) + 1;
+      ofs = (nextOfs <= ofs || nextOfs > maxOfs) ? maxOfs : nextOfs;
+    }
+    if (ofs > maxOfs) {
+      ofs = maxOfs;
+    }
+    lastOfs += hint;
+    ofs += hint;
+  }
+  // Note: lastOfs can wrap to UINT32_MAX when hint - ofs == -1; ++lastOfs wraps
+  // cleanly back to 0.
+  lastOfs++;
+  while (lastOfs < ofs) {
+    uint32_t m = lastOfs + ((ofs - lastOfs) >> 1);
+    if (!Compare(d, key, vec[base + m], true, &less)) {
+      return false;
+    }
+    if (less) {
+      ofs = m;
+    } else {
+      lastOfs = m + 1;
+    }
+  }
+  *out = ofs;
+  return true;
+}
+
+inline bool GallopLeft(ArraySortData* d, ArraySortData::ValueVector& vec,
+                       Handle<Value> key, uint32_t base, uint32_t len,
+                       uint32_t hint, uint32_t* out) {
+  uint32_t lastOfs = 0;
+  uint32_t ofs = 1;
+  bool less = false;
+  if (!Compare(d, vec[base + hint], key, true, &less)) {
+    return false;
+  }
+  if (less) {
+    uint32_t maxOfs = len - hint;
+    while (ofs < maxOfs) {
+      if (!Compare(d, vec[base + hint + ofs], key, true, &less)) {
+        return false;
+      }
+      if (!less) {
+        break;
+      }
+      lastOfs = ofs;
+      uint32_t nextOfs = (ofs << 1) + 1;
+      ofs = (nextOfs <= ofs || nextOfs > maxOfs) ? maxOfs : nextOfs;
+    }
+    if (ofs > maxOfs) {
+      ofs = maxOfs;
+    }
+    lastOfs += hint;
+    ofs += hint;
+  } else {
+    uint32_t maxOfs = hint + 1;
+    while (ofs < maxOfs) {
+      if (!Compare(d, vec[base + hint - ofs], key, true, &less)) {
+        return false;
+      }
+      if (less) {
+        break;
+      }
+      lastOfs = ofs;
+      uint32_t nextOfs = (ofs << 1) + 1;
+      ofs = (nextOfs <= ofs || nextOfs > maxOfs) ? maxOfs : nextOfs;
+    }
+    if (ofs > maxOfs) {
+      ofs = maxOfs;
+    }
+    uint32_t tmp = lastOfs;
+    lastOfs = hint - ofs;
+    ofs = hint - tmp;
+  }
+  lastOfs++;
+  while (lastOfs < ofs) {
+    uint32_t m = lastOfs + ((ofs - lastOfs) >> 1);
+    if (!Compare(d, vec[base + m], key, true, &less)) {
+      return false;
+    }
+    if (less) {
+      lastOfs = m + 1;
+    } else {
+      ofs = m;
+    }
+  }
+  *out = ofs;
+  return true;
+}
+
+inline bool MergeLow(ArraySortData* d, ArraySortData::ValueVector& vec,
+                     uint32_t scratch, uint32_t baseA, uint32_t lenA,
+                     uint32_t baseB, uint32_t lenB, int32_t* minGallop) {
+  for (uint32_t i = 0; i < lenA; i++) {
+    vec[scratch + i] = vec[baseA + i];
+  }
+  uint32_t cA = 0;
+  uint32_t cB = baseB;
+  uint32_t dest = baseA;
+  vec[dest++] = vec[cB++];
+  if (--lenB == 0) {
+    for (uint32_t i = 0; i < lenA; i++) {
+      vec[dest + i] = vec[scratch + cA + i];
+    }
+    return true;
+  }
+  if (lenA == 1) {
+    for (uint32_t i = 0; i < lenB; i++) {
+      vec[dest + i] = vec[cB + i];
+    }
+    vec[dest + lenB] = vec[scratch + cA];
+    return true;
+  }
+
+  int32_t mg = *minGallop;
+  Rooted<Value> key(d->cx());
+  while (true) {
+    int32_t countA = 0;
+    int32_t countB = 0;
+    do {
+      bool less = false;
+      if (!Compare(d, vec[cB], vec[scratch + cA], true, &less)) {
+        return false;
+      }
+      if (less) {
+        vec[dest++] = vec[cB++];
+        countB++;
+        countA = 0;
+        if (--lenB == 0) {
+          goto done;
+        }
+      } else {
+        vec[dest++] = vec[scratch + cA++];
+        countA++;
+        countB = 0;
+        if (--lenA == 1) {
+          goto done;
+        }
+      }
+    } while ((countA | countB) < mg);
+
+    do {
+      uint32_t gA = 0;
+      key = vec[cB];
+      if (!GallopRight(d, vec, key, scratch + cA, lenA, 0, &gA)) {
+        return false;
+      }
+      countA = int32_t(gA);
+      if (gA != 0) {
+        for (uint32_t i = 0; i < gA; i++) {
+          vec[dest + i] = vec[scratch + cA + i];
+        }
+        dest += gA;
+        cA += gA;
+        lenA -= gA;
+        if (lenA <= 1) {
+          goto done;
+        }
+      }
+      vec[dest++] = vec[cB++];
+      if (--lenB == 0) {
+        goto done;
+      }
+
+      uint32_t gB = 0;
+      key = vec[scratch + cA];
+      if (!GallopLeft(d, vec, key, cB, lenB, 0, &gB)) {
+        return false;
+      }
+      countB = int32_t(gB);
+      if (gB != 0) {
+        for (uint32_t i = 0; i < gB; i++) {
+          vec[dest + i] = vec[cB + i];
+        }
+        dest += gB;
+        cB += gB;
+        lenB -= gB;
+        if (lenB == 0) {
+          goto done;
+        }
+      }
+      vec[dest++] = vec[scratch + cA++];
+      if (--lenA == 1) {
+        goto done;
+      }
+      mg--;
+    } while (countA >= 7 || countB >= 7);
+    if (mg < 0) {
+      mg = 0;
+    }
+    mg += 2;
+  }
+
+done:
+  *minGallop = mg < 1 ? 1 : mg;
+  if (lenA == 1) {
+    for (uint32_t i = 0; i < lenB; i++) {
+      vec[dest + i] = vec[cB + i];
+    }
+    vec[dest + lenB] = vec[scratch + cA];
+  } else {
+    for (uint32_t i = 0; i < lenA; i++) {
+      vec[dest + i] = vec[scratch + cA + i];
+    }
+  }
+  return true;
+}
+
+inline bool MergeHigh(ArraySortData* d, ArraySortData::ValueVector& vec,
+                      uint32_t scratch, uint32_t baseA, uint32_t lenA,
+                      uint32_t baseB, uint32_t lenB, int32_t* minGallop) {
+  for (uint32_t i = 0; i < lenB; i++) {
+    vec[scratch + i] = vec[baseB + i];
+  }
+  int64_t cA = int64_t(baseA) + int64_t(lenA) - 1;
+  int64_t cB = int64_t(lenB) - 1;
+  int64_t dest = int64_t(baseB) + int64_t(lenB) - 1;
+  vec[dest--] = vec[cA--];
+  if (--lenA == 0) {
+    for (uint32_t i = 0; i < lenB; i++) {
+      vec[dest - int64_t(lenB) + 1 + i] = vec[scratch + i];
+    }
+    return true;
+  }
+  if (lenB == 1) {
+    for (uint32_t i = 0; i < lenA; i++) {
+      vec[dest - i] = vec[cA - i];
+    }
+    vec[dest - int64_t(lenA)] = vec[scratch + cB];
+    return true;
+  }
+
+  int32_t mg = *minGallop;
+  Rooted<Value> key(d->cx());
+  while (true) {
+    int32_t countA = 0;
+    int32_t countB = 0;
+    do {
+      bool less = false;
+      if (!Compare(d, vec[scratch + cB], vec[cA], true, &less)) {
+        return false;
+      }
+      if (less) {
+        vec[dest--] = vec[cA--];
+        countA++;
+        countB = 0;
+        if (--lenA == 0) {
+          goto done;
+        }
+      } else {
+        vec[dest--] = vec[scratch + cB--];
+        countB++;
+        countA = 0;
+        if (--lenB == 1) {
+          goto done;
+        }
+      }
+    } while ((countA | countB) < mg);
+
+    do {
+      uint32_t posA = 0;
+      key = vec[scratch + cB];
+      if (!GallopRight(d, vec, key, baseA, lenA, lenA - 1, &posA)) {
+        return false;
+      }
+      uint32_t gA = lenA - posA;
+      countA = int32_t(gA);
+      if (gA != 0) {
+        dest -= int64_t(gA);
+        cA -= int64_t(gA);
+        lenA -= gA;
+        for (uint32_t i = gA; i >= 1; i--) {
+          vec[dest + i] = vec[cA + i];
+        }
+        if (lenA == 0) {
+          goto done;
+        }
+      }
+      vec[dest--] = vec[scratch + cB--];
+      if (--lenB == 1) {
+        goto done;
+      }
+
+      uint32_t posB = 0;
+      key = vec[cA];
+      if (!GallopLeft(d, vec, key, scratch, lenB, lenB - 1, &posB)) {
+        return false;
+      }
+      uint32_t gB = lenB - posB;
+      countB = int32_t(gB);
+      if (gB != 0) {
+        dest -= int64_t(gB);
+        cB -= int64_t(gB);
+        lenB -= gB;
+        for (uint32_t i = gB; i >= 1; i--) {
+          vec[dest + i] = vec[scratch + cB + i];
+        }
+        if (lenB <= 1) {
+          goto done;
+        }
+      }
+      vec[dest--] = vec[cA--];
+      if (--lenA == 0) {
+        goto done;
+      }
+      mg--;
+    } while (countA >= 7 || countB >= 7);
+    if (mg < 0) {
+      mg = 0;
+    }
+    mg += 2;
+  }
+
+done:
+  *minGallop = mg < 1 ? 1 : mg;
+  if (lenB == 1) {
+    dest -= int64_t(lenA);
+    cA -= int64_t(lenA);
+    for (uint32_t i = lenA; i >= 1; i--) {
+      vec[dest + i] = vec[cA + i];
+    }
+    vec[dest] = vec[scratch + cB];
+  } else {
+    for (uint32_t i = 0; i < lenB; i++) {
+      vec[dest - int64_t(lenB) + 1 + i] = vec[scratch + i];
+    }
+  }
+  return true;
+}
+
+inline bool MergeRuns(ArraySortData* d, ArraySortData::ValueVector& vec,
+                      uint32_t scratch, uint32_t baseA, uint32_t lenA,
+                      uint32_t baseB, uint32_t lenB, int32_t* minGallop) {
+  Rooted<Value> key(d->cx(), vec[baseB]);
+  uint32_t k = 0;
+  if (!GallopRight(d, vec, key, baseA, lenA, 0, &k)) {
+    return false;
+  }
+  baseA += k;
+  lenA -= k;
+  if (lenA == 0) {
+    return true;
+  }
+  key = vec[baseA + lenA - 1];
+  if (!GallopLeft(d, vec, key, baseB, lenB, lenB - 1, &lenB)) {
+    return false;
+  }
+  if (lenB == 0) {
+    return true;
+  }
+  if (lenA <= lenB) {
+    return MergeLow(d, vec, scratch, baseA, lenA, baseB, lenB, minGallop);
+  }
+  return MergeHigh(d, vec, scratch, baseA, lenA, baseB, lenB, minGallop);
+}
+
+inline uint32_t NodePower(uint32_t s1, uint32_t e1, uint32_t e2, uint32_t n) {
+  uint64_t a = ((uint64_t(s1) + uint64_t(e1)) << 30) / n;
+  uint64_t b = ((uint64_t(e1) + uint64_t(e2)) << 30) / n;
+  uint32_t diff = uint32_t(a ^ b);
+  return uint32_t(std::countl_zero(diff));
+}
+
+inline bool ArrayPowerSort(ArraySortData* d, ArraySortData::ValueVector& vec,
+                           uint32_t denseLen) {
+  // Compact non-undefined values before sorting so holes and explicit
+  // undefineds never shift binary-insertion or run boundaries.
+  uint32_t n = 0;
+  for (uint32_t r = 0; r < denseLen; r++) {
+    if (!vec[r].isUndefined()) {
+      if (n != r) {
+        vec[n] = vec[r];
+      }
+      n++;
+    }
+  }
+  for (uint32_t u = n; u < denseLen; u++) {
+    vec[u].setUndefined();
+  }
+  if (n < 2) {
+    return true;
+  }
+  if (n < 16) {
+    return BinaryInsertionSort(d, vec, 0, 1, n);
+  }
+
+  uint32_t chunks = 1;
+  while (uint64_t(n) >= uint64_t(64) * chunks) {
+    chunks <<= 1;
+  }
+  uint32_t q = n / chunks;
+  uint32_t rem = n % chunks;
+  uint32_t acc = 0;
+
+  auto getRun = [&](uint32_t lo, uint32_t* lenOut) -> bool {
+    uint32_t curLen = 0;
+    if (!CountAndMakeRun(d, vec, lo, n, &curLen)) {
+      return false;
+    }
+    acc += rem;
+    uint32_t mr = q;
+    if (acc >= chunks) {
+      acc -= chunks;
+      mr++;
+    }
+    if (curLen < mr) {
+      uint32_t force = std::min<uint32_t>(n - lo, mr);
+      if (!BinaryInsertionSort(d, vec, lo, lo + curLen, lo + force)) {
+        return false;
+      }
+      curLen = force;
+    }
+    *lenOut = curLen;
+    return true;
+  };
+
+  struct PendingRun {
+    uint32_t base;
+    uint32_t len;
+    uint32_t power;
+  };
+  PendingRun stack[64];
+  uint32_t sp = 0;
+  int32_t minGallop = 7;
+
+  uint32_t s1 = 0;
+  uint32_t len1 = 0;
+  if (!getRun(0, &len1)) {
+    return false;
+  }
+  uint32_t e1 = s1 + len1;
+
+  while (e1 < n) {
+    uint32_t len2 = 0;
+    if (!getRun(e1, &len2)) {
+      return false;
+    }
+    uint32_t e2 = e1 + len2;
+    uint32_t p = NodePower(s1, e1, e2, n);
+    while (sp > 0 && stack[sp - 1].power > p) {
+      PendingRun prev = stack[--sp];
+      if (!MergeRuns(d, vec, denseLen, prev.base, prev.len, s1, e1 - s1,
+                     &minGallop)) {
+        return false;
+      }
+      s1 = prev.base;
+    }
+    MOZ_ASSERT(sp < std::size(stack));
+    stack[sp++] = {s1, e1 - s1, p};
+    s1 = e1;
+    e1 = e2;
+  }
+
+  while (sp > 0) {
+    PendingRun prev = stack[--sp];
+    if (!MergeRuns(d, vec, denseLen, prev.base, prev.len, s1, e1 - s1,
+                   &minGallop)) {
+      return false;
+    }
+    s1 = prev.base;
+  }
+  return true;
+}
+
+}  // namespace chromium_sort
+
 // static
 template <ArraySortKind Kind>
 ArraySortResult ArraySortData::sortWithComparatorShared(ArraySortData* d) {
@@ -165,12 +786,6 @@ ArraySortResult ArraySortData::sortWithComparatorShared(ArraySortData* d) {
   switch (d->state) {
     case State::Initial:
       break;
-    case State::CompactRunDirection:
-      goto compact_run_direction;
-    case State::CompactRunScan:
-      goto compact_run_scan;
-    case State::CompactBinaryInsertion:
-      goto compact_binary_insertion;
     case State::InsertionSortCall1:
       goto insertion_sort_call1;
     case State::InsertionSortCall2:
@@ -183,85 +798,19 @@ ArraySortResult ArraySortData::sortWithComparatorShared(ArraySortData* d) {
 
   d->list = vec.begin();
 
-  // Chromium uses direct stable binary insertion for tiny inputs, and its
-  // adaptive sort's minimum run covers the whole remaining input below 64.
-  // Avoid run detection for tiny arrays in compact-source Array realms;
-  // larger inputs and TypedArrays retain the stable merge-sort path below.
-  if (Kind == ArraySortKind::Array && d->denseLen < 64 &&
-      d->cx()->realm()->creationOptions().compactNativeFunctionSource()) {
-    if (d->denseLen < 2) {
-      return ArraySortResult::Done;
+  // Match V8's comparator call order in Chromium compatibility realms:
+  // PowerSort with balanced run sizing for Arrays (compacting out explicit
+  // undefineds first) and top-down recursive merge sort for TypedArrays.
+  if (d->cx()->realm()->creationOptions().compactNativeFunctionSource()) {
+    bool ok;
+    if constexpr (Kind == ArraySortKind::Array) {
+      ok = chromium_sort::ArrayPowerSort(d, vec, d->denseLen);
+    } else {
+      ok = chromium_sort::TypedArrayMergeSort(d, vec, d->denseLen, 0,
+                                              d->denseLen);
     }
-    if (d->denseLen < 16) {
-      d->k = 1;
-      goto compact_insertion_start;
-    }
-    {
-      ArraySortResult result = MaybeYieldToComparator<Kind>(d, vec[1], vec[0]);
-      if (result != ArraySortResult::Done) {
-        d->state = State::CompactRunDirection;
-        return result;
-      }
-    }
-  compact_run_direction:
-    if (!RvalIsStrictlyLess(d, &d->compactRunDescending_)) {
-      return ArraySortResult::Failure;
-    }
-    for (d->k = 2; d->k < d->denseLen; d->k++) {
-      {
-        ArraySortResult result =
-            MaybeYieldToComparator<Kind>(d, vec[d->k], vec[d->k - 1]);
-        if (result != ArraySortResult::Done) {
-          d->state = State::CompactRunScan;
-          return result;
-        }
-      }
-    compact_run_scan: {
-      bool less;
-      if (!RvalIsStrictlyLess(d, &less)) {
-        return ArraySortResult::Failure;
-      }
-      if (less != d->compactRunDescending_) {
-        break;
-      }
-    }
-    }
-    if (d->compactRunDescending_) {
-      std::reverse(vec.begin(), vec.begin() + d->k);
-    }
-  compact_insertion_start:
-    for (d->i = d->k; d->i < d->denseLen; d->i++) {
-      d->item = vec[d->i];
-      d->start = 0;
-      d->end = d->i;
-      while (d->start < d->end) {
-        d->mid = d->start + (d->end - d->start) / 2;
-        {
-          ArraySortResult result =
-              MaybeYieldToComparator<Kind>(d, d->item, vec[d->mid]);
-          if (result != ArraySortResult::Done) {
-            d->state = State::CompactBinaryInsertion;
-            return result;
-          }
-        }
-      compact_binary_insertion: {
-        bool less;
-        if (!RvalIsStrictlyLess(d, &less)) {
-          return ArraySortResult::Failure;
-        }
-        if (less) {
-          d->end = d->mid;
-        } else {
-          d->start = d->mid + 1;
-        }
-      }
-      }
-      for (d->j = d->i; d->j > d->start; d->j--) {
-        vec[d->j] = vec[d->j - 1];
-      }
-      vec[d->start] = d->item;
-    }
-    return ArraySortResult::Done;
+    d->list = vec.begin();
+    return ok ? ArraySortResult::Done : ArraySortResult::Failure;
   }
 
   // Use insertion sort for small arrays.

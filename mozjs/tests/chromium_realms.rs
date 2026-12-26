@@ -423,5 +423,72 @@ fn chromium_realms_behave_like_v8() {
         })()"#;
         let result = evaluate(runtime, "depth", depth);
         assert!(result.starts_with("true,true"), "{result}");
+
+        // Syntax, built-in receiver errors, and V8 PowerSort/TypedArray sort order.
+        let batch4 = r#"(() => {
+            const cap = fn => { try { fn(); return "OK"; } catch (e) { return e.name + ": " + e.message; } };
+            const fnv = text => {
+                let h = 2166136261;
+                for (let i = 0; i < text.length; i++) {
+                    h ^= text.charCodeAt(i);
+                    h = (h + (h << 1) + (h << 4) + (h << 7) + (h << 8) + (h << 24)) >>> 0;
+                }
+                return ("00000000" + h.toString(16)).slice(-8);
+            };
+            const input = (n, seed, shape) => {
+                const a = []; let s = seed;
+                for (let i = 0; i < n; i++) {
+                    s = (s * 1103515245 + 12345) & 0x7fffffff;
+                    a.push(shape === "few" ? s % 4 : shape === "runs" ? (i % 9) + (i > n / 2 ? 100 : 0) : shape === "down" ? n - i : s % 1000);
+                }
+                return a;
+            };
+            const trace = (list, run) => {
+                const calls = [];
+                const r = run(list, (a, b) => { calls.push(a + "<" + b); return a - b; });
+                return calls.length + " " + fnv(calls.join(",")) + " " + fnv(Array.prototype.join.call(r || list, ","));
+            };
+            const holes = input(12, 4); delete holes[3]; delete holes[8]; holes[5] = undefined;
+            return JSON.stringify({
+                importSource: cap(() => new Function('import.source("a")')),
+                regexpAtomic: cap(() => new Function('/(?>a)/')),
+                fnArgs: cap(() => Object.getOwnPropertyDescriptor(Function.prototype, "arguments").get.call({})),
+                fnCaller: cap(() => Object.getOwnPropertyDescriptor(Function.prototype, "caller").set.call({})),
+                promiseCatch: cap(() => Promise.prototype.catch.call(null)),
+                wasmMemFixed: cap(() => WebAssembly.Memory.prototype.toFixedLengthBuffer.call({})),
+                wasmMemResiz: cap(() => WebAssembly.Memory.prototype.toResizableBuffer.call({})),
+                wasmExnStack: cap(() => Object.getOwnPropertyDescriptor(WebAssembly.Exception.prototype, "stack").get.call({})),
+                r64: trace(input(64, 64*7+1), (a, c) => a.sort(c)),
+                r65: trace(input(65, 65*7+1), (a, c) => a.sort(c)),
+                r257: trace(input(257, 257*7+1), (a, c) => a.sort(c)),
+                r600: trace(input(600, 600*7+1), (a, c) => a.sort(c)),
+                few130: trace(input(130, 5, "few"), (a, c) => a.sort(c)),
+                runs130: trace(input(130, 5, "runs"), (a, c) => a.sort(c)),
+                typed40: trace(new Float64Array(input(40, 3)), (a, c) => a.sort(c)),
+                typed300: trace(new Int32Array(input(300, 9)), (a, c) => a.sort(c)),
+                holes12: trace(holes, (a, c) => a.sort(c)),
+            });
+        })()"#;
+        let got = evaluate(runtime, "batch4", batch4);
+        assert!(
+            got.contains(r#""importSource":"SyntaxError: Unexpected identifier 'source'""#)
+                && got.contains(r#""regexpAtomic":"SyntaxError: Invalid regular expression: /(?>a)/: Invalid group""#)
+                && got.contains(r#""fnArgs":"TypeError: 'caller', 'callee', and 'arguments' properties may not be accessed on strict mode functions or the arguments objects for calls to them""#)
+                && got.contains(r#""fnCaller":"TypeError: 'caller', 'callee', and 'arguments' properties may not be accessed on strict mode functions or the arguments objects for calls to them""#)
+                && got.contains(r#""promiseCatch":"TypeError: Cannot read properties of null (reading 'then')""#)
+                && got.contains(r#""wasmMemFixed":"TypeError: WebAssembly.Memory.toFixedLengthBuffer(): Receiver is not a WebAssembly.Memory""#)
+                && got.contains(r#""wasmMemResiz":"TypeError: WebAssembly.Memory.toResizableBuffer(): Receiver is not a WebAssembly.Memory""#)
+                && got.contains(r#""wasmExnStack":"TypeError: WebAssembly.Exception.stack(): Receiver is not a WebAssembly.Exception""#)
+                && got.contains(r#""r64":"304 473caa67 814d8e94""#)
+                && got.contains(r#""r65":"308 c5eaf3a1 2282654f""#)
+                && got.contains(r#""r257":"1728 59187517 0bae90f3""#)
+                && got.contains(r#""r600":"4737 d87d7e4b f9e21dc6""#)
+                && got.contains(r#""few130":"227 3b0678c1 fd2a3351""#)
+                && got.contains(r#""runs130":"614 ad796b78 e4da6533""#)
+                && got.contains(r#""typed40":"165 8edcb16b 2b294d2b""#)
+                && got.contains(r#""typed300":"2092 f46ed280 97dc5cdb""#)
+                && got.contains(r#""holes12":"18 def72d44 0153994c""#),
+            "batch4 mismatch: {got}"
+        );
     });
 }

@@ -12569,7 +12569,7 @@ GeneralParser<ParseHandler, Unit>::importExpr(YieldHandling yieldHandling,
       return handler_.newImportMeta(importHolder, metaHolder);
     }
 
-    if (options().sourcePhaseImports()) {
+    if (options().sourcePhaseImports() && !options().chromiumProfile()) {
       if (next != TokenKind::Source) {
         error(JSMSG_UNEXPECTED_TOKEN, "meta or source", TokenKindToDesc(next));
         return errorResult();

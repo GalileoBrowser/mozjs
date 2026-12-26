@@ -7530,6 +7530,11 @@ static bool Promise_catch_impl(JSContext* cx, unsigned argc, Value* vp,
   }
 
   // Step 2. Return ? Invoke(promise, "then", « undefined, onRejected »).
+  if (thisVal.isNullOrUndefined() && UsesChromiumErrors(cx)) {
+    return ReportChromiumError(
+        cx, JSEXN_TYPEERR, "Cannot read properties of % (reading 'then')",
+        {thisVal.isUndefined() ? "undefined" : "null"});
+  }
   RootedValue thenVal(cx);
   RootedObject thisObj(cx, ToObject(cx, thisVal));
   if (!thisObj) {

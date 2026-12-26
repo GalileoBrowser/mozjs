@@ -3445,7 +3445,9 @@ bool WasmMemoryObject::toFixedLengthBufferImpl(JSContext* cx,
 bool WasmMemoryObject::toFixedLengthBuffer(JSContext* cx, unsigned argc,
                                            Value* vp) {
   CallArgs args = CallArgsFromVp(argc, vp);
-  return CallNonGenericMethod<IsMemory, toFixedLengthBufferImpl>(cx, args);
+  return CallWasmMethod<IsMemory, toFixedLengthBufferImpl>(
+      cx, args, "WebAssembly.Memory.toFixedLengthBuffer()",
+      "WebAssembly.Memory");
 }
 
 /* static */
@@ -3498,7 +3500,8 @@ bool WasmMemoryObject::toResizableBufferImpl(JSContext* cx,
 bool WasmMemoryObject::toResizableBuffer(JSContext* cx, unsigned argc,
                                          Value* vp) {
   CallArgs args = CallArgsFromVp(argc, vp);
-  return CallNonGenericMethod<IsMemory, toResizableBufferImpl>(cx, args);
+  return CallWasmMethod<IsMemory, toResizableBufferImpl>(
+      cx, args, "WebAssembly.Memory.toResizableBuffer()", "WebAssembly.Memory");
 }
 #endif  // ENABLE_WASM_RESIZABLE_ARRAYBUFFER
 
@@ -5160,7 +5163,8 @@ bool WasmExceptionObject::getStack_impl(JSContext* cx, const CallArgs& args) {
 /* static */
 bool WasmExceptionObject::getStack(JSContext* cx, unsigned argc, Value* vp) {
   CallArgs args = CallArgsFromVp(argc, vp);
-  return CallNonGenericMethod<IsException, getStack_impl>(cx, args);
+  return CallWasmMethod<IsException, getStack_impl>(
+      cx, args, "WebAssembly.Exception.stack()", "WebAssembly.Exception");
 }
 
 JSObject* WasmExceptionObject::stack() const {

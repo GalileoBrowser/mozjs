@@ -284,7 +284,8 @@ static void ReportCompileErrorImpl(FrontendContext* fc,
     callback = ChromiumProfileErrorMessage;
   }
   if (callback == ChromiumProfileErrorMessage &&
-      js_ErrorFormatString[errorNumber].exnType == JSEXN_SYNTAXERR) {
+      js_ErrorFormatString[errorNumber].exnType == JSEXN_SYNTAXERR &&
+      errorNumber != JSMSG_CHROMIUM_REGEXP_SYNTAX) {
     JS::UniqueChars message;
     if (FindChromiumCompileError(fc, metadata, &err, &message)) {
       err.errorNumber = JSMSG_CHROMIUM_SYNTAX_ERROR;

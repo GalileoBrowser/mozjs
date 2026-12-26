@@ -23,12 +23,13 @@ use mozjs::jsval::{JSVal, ObjectValue, UndefinedValue};
 use mozjs::realm::{AutoRealm, CurrentRealm};
 use mozjs::{rooted, rooted_vec};
 use mozjs::rust::wrappers2::{
-    Call, CompileFunction, EncodeStringToUTF8, JS_DefineFunction, JS_GetProperty,
-    JS_NewGlobalObject,
+    Call, CompileFunction, EncodeStringToUTF8, JS_DefineFunction, JS_DefineProperty,
+    JS_GetProperty, JS_NewGlobalObject, JS_WrapValue,
 };
 use mozjs::rust::{
     CompileOptionsWrapper, EnvironmentChain, JSEngine, RealmOptions, Runtime,
-    SIMPLE_GLOBAL_CLASS, ToString, evaluate_script, transform_u16_to_source_text,
+    SIMPLE_GLOBAL_CLASS, ToString, evaluate_script, transform_str_to_source_text,
+    transform_u16_to_source_text,
 };
 
 thread_local! {
@@ -165,6 +166,28 @@ unsafe extern "C" fn handler(cx: *mut RawJSContext, argc: u32, vp: *mut JSVal) -
     true
 }
 
+/// `compileModule(source)`: compile a module and return "ok" or the V8-style
+/// syntax error produced by the parser.
+unsafe extern "C" fn compile_module(cx: *mut RawJSContext, argc: u32, vp: *mut JSVal) -> bool {
+    let mut cx = unsafe { JSContext::from_ptr(ptr::NonNull::new(cx).unwrap()) };
+    let cx = &mut cx;
+    let args = unsafe { CallArgs::from_vp(vp, argc) };
+    let source = text(cx, args.get(0).to_string());
+    let compile = CompileOptionsWrapper::new(cx, c"module.mjs".to_owned(), 1);
+    let mut source = transform_str_to_source_text(&source);
+    let module = unsafe { mozjs::rust::wrappers2::CompileModule1(cx, compile.ptr, &mut source) };
+    let result = if module.is_null() {
+        let (report, _) = take_exception(cx);
+        format!("error: {report}")
+    } else {
+        "ok".to_owned()
+    };
+    rooted!(&in(cx) let mut value = UndefinedValue());
+    result.to_jsval(cx, value.handle_mut());
+    args.rval().set(value.get());
+    true
+}
+
 fn run(cx: &mut JSContext, name: &CStr, source: &str) -> bool {
     let compile = CompileOptionsWrapper::new(cx, name.to_owned(), 1);
     let mut realm = CurrentRealm::assert(cx);
@@ -243,6 +266,7 @@ fn evaluate(runtime: &mut Runtime, name: &str, source: &str) -> String {
             (c"uncaught", uncaught as unsafe extern "C" fn(_, _, _) -> _),
             (c"operation", operation),
             (c"handler", handler),
+            (c"compileModule", compile_module),
         ] {
             assert!(
                 !JS_DefineFunction(context, global.handle(), name.as_ptr(), Some(native), 2, 0)
@@ -448,20 +472,37 @@ fn chromium_realms_behave_like_v8() {
                 const r = run(list, (a, b) => { calls.push(a + "<" + b); return a - b; });
                 return calls.length + " " + fnv(calls.join(",")) + " " + fnv(Array.prototype.join.call(r || list, ","));
             };
+            const near = n => {
+                const seed = (n * 2654435761 ^ "almost".length * 97 ^ 12345) >>> 0;
+                let s = seed;
+                const r = () => { s = (Math.imul(s, 1664525) + 1013904223) >>> 0; return s; };
+                const a = Array.from({length: n}, (_, i) => i);
+                for (let i = 0; i < n; i++) {
+                    a[i] = i + ((r() % 17) === 0 ? ((r() % 5) - 2) : 0);
+                }
+                return a;
+            };
             const holes = input(12, 4); delete holes[3]; delete holes[8]; holes[5] = undefined;
             return JSON.stringify({
                 importSource: cap(() => new Function('import.source("a")')),
+                moduleStaticSource: compileModule('import source x from "m"'),
+                moduleStaticSourceFrom: compileModule('import source from "m"'),
                 regexpAtomic: cap(() => new Function('/(?>a)/')),
                 fnArgs: cap(() => Object.getOwnPropertyDescriptor(Function.prototype, "arguments").get.call({})),
                 fnCaller: cap(() => Object.getOwnPropertyDescriptor(Function.prototype, "caller").set.call({})),
                 promiseCatch: cap(() => Promise.prototype.catch.call(null)),
                 wasmMemFixed: cap(() => WebAssembly.Memory.prototype.toFixedLengthBuffer.call({})),
                 wasmMemResiz: cap(() => WebAssembly.Memory.prototype.toResizableBuffer.call({})),
+                wasmMemResizeNoMax: cap(() => new WebAssembly.Memory({initial: 1}).toResizableBuffer()),
                 wasmExnStack: cap(() => Object.getOwnPropertyDescriptor(WebAssembly.Exception.prototype, "stack").get.call({})),
                 r64: trace(input(64, 64*7+1), (a, c) => a.sort(c)),
                 r65: trace(input(65, 65*7+1), (a, c) => a.sort(c)),
                 r257: trace(input(257, 257*7+1), (a, c) => a.sort(c)),
                 r600: trace(input(600, 600*7+1), (a, c) => a.sort(c)),
+                r498: trace(near(498), (a, c) => a.sort(c)),
+                r511: trace(near(511), (a, c) => a.sort(c)),
+                r516: trace(near(516), (a, c) => a.sort(c)),
+                r537: trace(near(537), (a, c) => a.sort(c)),
                 few130: trace(input(130, 5, "few"), (a, c) => a.sort(c)),
                 runs130: trace(input(130, 5, "runs"), (a, c) => a.sort(c)),
                 typed40: trace(new Float64Array(input(40, 3)), (a, c) => a.sort(c)),
@@ -472,17 +513,24 @@ fn chromium_realms_behave_like_v8() {
         let got = evaluate(runtime, "batch4", batch4);
         assert!(
             got.contains(r#""importSource":"SyntaxError: Unexpected identifier 'source'""#)
+                && got.contains(r#""moduleStaticSource":"error: Uncaught SyntaxError: Unexpected identifier 'x' | "#)
+                && got.contains(r#""moduleStaticSourceFrom":"ok""#)
                 && got.contains(r#""regexpAtomic":"SyntaxError: Invalid regular expression: /(?>a)/: Invalid group""#)
                 && got.contains(r#""fnArgs":"TypeError: 'caller', 'callee', and 'arguments' properties may not be accessed on strict mode functions or the arguments objects for calls to them""#)
                 && got.contains(r#""fnCaller":"TypeError: 'caller', 'callee', and 'arguments' properties may not be accessed on strict mode functions or the arguments objects for calls to them""#)
                 && got.contains(r#""promiseCatch":"TypeError: Cannot read properties of null (reading 'then')""#)
                 && got.contains(r#""wasmMemFixed":"TypeError: WebAssembly.Memory.toFixedLengthBuffer(): Receiver is not a WebAssembly.Memory""#)
                 && got.contains(r#""wasmMemResiz":"TypeError: WebAssembly.Memory.toResizableBuffer(): Receiver is not a WebAssembly.Memory""#)
+                && got.contains(r#""wasmMemResizeNoMax":"TypeError: WebAssembly.Memory.toResizableBuffer(): Memory must have a maximum""#)
                 && got.contains(r#""wasmExnStack":"TypeError: WebAssembly.Exception.stack(): Receiver is not a WebAssembly.Exception""#)
                 && got.contains(r#""r64":"304 473caa67 814d8e94""#)
                 && got.contains(r#""r65":"308 c5eaf3a1 2282654f""#)
                 && got.contains(r#""r257":"1728 59187517 0bae90f3""#)
                 && got.contains(r#""r600":"4737 d87d7e4b f9e21dc6""#)
+                && got.contains(r#""r498":"1353 a691ee77 2e2fcda8""#)
+                && got.contains(r#""r511":"1405 caef1bdc 15f72d2e""#)
+                && got.contains(r#""r516":"1027 13413fd9 66323e6c""#)
+                && got.contains(r#""r537":"978 46f82596 ff695b7e""#)
                 && got.contains(r#""few130":"227 3b0678c1 fd2a3351""#)
                 && got.contains(r#""runs130":"614 ad796b78 e4da6533""#)
                 && got.contains(r#""typed40":"165 8edcb16b 2b294d2b""#)
@@ -490,5 +538,97 @@ fn chromium_realms_behave_like_v8() {
                 && got.contains(r#""holes12":"18 def72d44 0153994c""#),
             "batch4 mismatch: {got}"
         );
+
+        // Cross-compartment receivers must not turn into the generic
+        // "function is not a function" error, while valid wrapped Wasm
+        // values must still be accepted.
+        {
+        let context = runtime.cx();
+        let mut options = RealmOptions::default();
+        options.creationOptions_.compactNativeFunctionSource_ = true;
+        options.creationOptions_.chromiumProfile_ = true;
+        options.creationOptions_.v8ErrorStackLimits_ = true;
+        options.creationOptions_.sharedMemoryAndAtomics_ = true;
+        options.creationOptions_.defineSharedArrayBufferConstructor_ = false;
+        unsafe {
+            rooted!(&in(context) let global_a = JS_NewGlobalObject(
+                context, &SIMPLE_GLOBAL_CLASS, ptr::null_mut(),
+                OnNewGlobalHookOption::FireOnNewGlobalHook, &*options,
+            ));
+            assert!(!global_a.is_null());
+            rooted!(&in(context) let mut child_obj = UndefinedValue());
+            rooted!(&in(context) let mut child_mem = UndefinedValue());
+            {
+                let mut realm = AutoRealm::new_from_handle(context, global_a.handle());
+                let compile = CompileOptionsWrapper::new(&mut realm, c"a.js".to_owned(), 1);
+                rooted!(&in(realm) let mut result = UndefinedValue());
+                assert!(evaluate_script(
+                    &mut realm,
+                    global_a.handle(),
+                    "globalThis.obj = {}; globalThis.mem = new WebAssembly.Memory({initial: 1, maximum: 2});",
+                    result.handle_mut(),
+                    compile,
+                ).is_ok());
+                assert!(JS_GetProperty(&mut realm, global_a.handle(), c"obj".as_ptr(), child_obj.handle_mut()));
+                assert!(JS_GetProperty(&mut realm, global_a.handle(), c"mem".as_ptr(), child_mem.handle_mut()));
+            }
+
+            rooted!(&in(context) let global_b = JS_NewGlobalObject(
+                context, &SIMPLE_GLOBAL_CLASS, ptr::null_mut(),
+                OnNewGlobalHookOption::FireOnNewGlobalHook, &*options,
+            ));
+            assert!(!global_b.is_null());
+            let mut realm = AutoRealm::new_from_handle(context, global_b.handle());
+            assert!(JS_WrapValue(&mut realm, child_obj.handle_mut()));
+            assert!(JS_WrapValue(&mut realm, child_mem.handle_mut()));
+            assert!(JS_DefineProperty(
+                &mut realm, global_b.handle(), c"childObj".as_ptr(), child_obj.handle(), 0
+            ));
+            assert!(JS_DefineProperty(
+                &mut realm, global_b.handle(), c"childMem".as_ptr(), child_mem.handle(), 0
+            ));
+            let compile = CompileOptionsWrapper::new(&mut realm, c"b.js".to_owned(), 1);
+            rooted!(&in(realm) let mut result = UndefinedValue());
+            let script = r#"(() => {
+                const out = {};
+                const methods = [
+                    ["fixed", WebAssembly.Memory.prototype.toFixedLengthBuffer],
+                    ["resizable", WebAssembly.Memory.prototype.toResizableBuffer],
+                    ["grow", WebAssembly.Memory.prototype.grow],
+                    ["exceptionStack", Object.getOwnPropertyDescriptor(WebAssembly.Exception.prototype, "stack").get],
+                ];
+                for (const [name, fn] of methods) {
+                    try { Reflect.apply(fn, childObj, []); out[name] = "ok"; }
+                    catch (error) { out[name] = error.name + ": " + error.message; }
+                }
+                out.validGrow = WebAssembly.Memory.prototype.grow.call(childMem, 1);
+                out.validFixed = Object.prototype.toString.call(
+                    WebAssembly.Memory.prototype.toFixedLengthBuffer.call(childMem)
+                );
+                out.validResizable = Object.prototype.toString.call(
+                    WebAssembly.Memory.prototype.toResizableBuffer.call(childMem)
+                );
+                return JSON.stringify(out);
+            })()"#;
+            assert!(evaluate_script(
+                &mut realm,
+                global_b.handle(),
+                script,
+                result.handle_mut(),
+                compile,
+            ).is_ok());
+            let got = text(&mut realm, result.to_string());
+            assert_eq!(
+                got,
+                concat!(
+                    r#"{"fixed":"TypeError: WebAssembly.Memory.toFixedLengthBuffer(): Receiver is not a WebAssembly.Memory","#,
+                    r#""resizable":"TypeError: WebAssembly.Memory.toResizableBuffer(): Receiver is not a WebAssembly.Memory","#,
+                    r#""grow":"TypeError: WebAssembly.Memory.grow(): Receiver is not a WebAssembly.Memory","#,
+                    r#""exceptionStack":"TypeError: WebAssembly.Exception.stack(): Receiver is not a WebAssembly.Exception","#,
+                    r#""validGrow":1,"validFixed":"[object ArrayBuffer]","validResizable":"[object ArrayBuffer]"}"#,
+                )
+            );
+        }
+        }
     });
 }

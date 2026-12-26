@@ -2746,11 +2746,20 @@ template <JS::IsAcceptableThis Test, JS::NativeImpl Impl>
 static bool CallWasmMethod(JSContext* cx, const CallArgs& args,
                            const char* api, const char* type) {
   AutoChromiumApi autoApi(api);
-  if (UsesChromiumErrors(cx) && !Test(args.thisv()) &&
-      !(args.thisv().isObject() &&
-        IsCrossCompartmentWrapper(&args.thisv().toObject()))) {
-    UniqueChars text(JS_smprintf("Receiver is not a %s", type));
-    return text ? ReportChromiumApiError(cx, text.get()) : false;
+  if (UsesChromiumErrors(cx) && !Test(args.thisv())) {
+    bool validWrappedReceiver = false;
+    if (args.thisv().isObject() &&
+        IsCrossCompartmentWrapper(&args.thisv().toObject())) {
+      if (JSObject* unwrapped =
+              CheckedUnwrapStatic(&args.thisv().toObject())) {
+        RootedValue unwrappedValue(cx, ObjectValue(*unwrapped));
+        validWrappedReceiver = Test(unwrappedValue);
+      }
+    }
+    if (!validWrappedReceiver) {
+      UniqueChars text(JS_smprintf("Receiver is not a %s", type));
+      return text ? ReportChromiumApiError(cx, text.get()) : false;
+    }
   }
   return CallNonGenericMethod<Test, Impl>(cx, args);
 }
@@ -3464,6 +3473,9 @@ bool WasmMemoryObject::toResizableBufferImpl(JSContext* cx,
   }
 
   if (buffer->wasmSourceMaxPages().isNothing()) {
+    if (UsesChromiumErrors(cx)) {
+      return ReportChromiumApiError(cx, "Memory must have a maximum");
+    }
     JS_ReportErrorNumberASCII(cx, GetErrorMessage, nullptr,
                               JSMSG_WASM_MEMORY_NOT_RESIZABLE);
     return false;

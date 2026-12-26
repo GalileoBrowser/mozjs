@@ -87,9 +87,11 @@ bool js::ReportChromiumError(JSContext* cx, JSExnType type, const char* text,
     case JSEXN_WASMRUNTIMEERROR:
       number = JSMSG_CHROMIUM_RUNTIME_ERROR;
       break;
+#ifdef ENABLE_WASM_JSPI
     case JSEXN_WASMSUSPENDERROR:
       number = JSMSG_CHROMIUM_SUSPEND_ERROR;
       break;
+#endif
     default:
       MOZ_ASSERT(type == JSEXN_TYPEERR);
       number = JSMSG_CHROMIUM_TYPE_ERROR;

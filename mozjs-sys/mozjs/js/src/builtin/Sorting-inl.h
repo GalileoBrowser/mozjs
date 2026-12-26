@@ -730,7 +730,8 @@ inline bool ArrayPowerSort(ArraySortData* d, ArraySortData::ValueVector& vec,
     uint32_t len;
     uint32_t power;
   };
-  PendingRun stack[64];
+  static constexpr size_t MaxPendingRuns = 64;
+  PendingRun stack[MaxPendingRuns];
   uint32_t sp = 0;
   int32_t minGallop = 7;
 
@@ -762,13 +763,29 @@ inline bool ArrayPowerSort(ArraySortData* d, ArraySortData::ValueVector& vec,
     e1 = e2;
   }
 
-  while (sp > 0) {
-    PendingRun prev = stack[--sp];
-    if (!MergeRuns(d, vec, denseLen, prev.base, prev.len, s1, e1 - s1,
-                   &minGallop)) {
+  // Match V8's final merge order: prefer merging the last two runs, unless
+  // the preceding run is shorter than the last one and merging it first
+  // keeps the final merges balanced.
+  PendingRun runs[MaxPendingRuns + 1];
+  uint32_t runCount = 0;
+  for (uint32_t i = 0; i < sp; i++) {
+    runs[runCount++] = stack[i];
+  }
+  runs[runCount++] = {s1, e1 - s1, 0};
+  while (runCount > 1) {
+    uint32_t index = runCount - 2;
+    if (index > 0 && runs[index - 1].len < runs[index + 1].len) {
+      --index;
+    }
+    if (!MergeRuns(d, vec, denseLen, runs[index].base, runs[index].len,
+                   runs[index + 1].base, runs[index + 1].len, &minGallop)) {
       return false;
     }
-    s1 = prev.base;
+    runs[index].len += runs[index + 1].len;
+    for (uint32_t i = index + 1; i + 1 < runCount; i++) {
+      runs[i] = runs[i + 1];
+    }
+    --runCount;
   }
   return true;
 }
@@ -786,6 +803,12 @@ ArraySortResult ArraySortData::sortWithComparatorShared(ArraySortData* d) {
   switch (d->state) {
     case State::Initial:
       break;
+    case State::CompactRunDirection:
+      goto compact_run_direction;
+    case State::CompactRunScan:
+      goto compact_run_scan;
+    case State::CompactBinaryInsertion:
+      goto compact_binary_insertion;
     case State::InsertionSortCall1:
       goto insertion_sort_call1;
     case State::InsertionSortCall2:
@@ -798,10 +821,91 @@ ArraySortResult ArraySortData::sortWithComparatorShared(ArraySortData* d) {
 
   d->list = vec.begin();
 
+  // Compact-source realms that are not Chromium themselves (Galileo) keep the
+  // tiny-array sorting that predates chromiumProfile(). Larger arrays and
+  // TypedArrays continue through this engine's native merge sort below.
+  if (Kind == ArraySortKind::Array && d->denseLen < 64 &&
+      d->cx()->realm()->creationOptions().compactNativeFunctionSource() &&
+      !d->cx()->realm()->creationOptions().chromiumProfile()) {
+    if (d->denseLen < 2) {
+      return ArraySortResult::Done;
+    }
+    if (d->denseLen < 16) {
+      d->k = 1;
+      goto compact_insertion_start;
+    }
+    {
+      ArraySortResult result = MaybeYieldToComparator<Kind>(d, vec[1], vec[0]);
+      if (result != ArraySortResult::Done) {
+        d->state = State::CompactRunDirection;
+        return result;
+      }
+    }
+  compact_run_direction:
+    if (!RvalIsStrictlyLess(d, &d->compactRunDescending_)) {
+      return ArraySortResult::Failure;
+    }
+    for (d->k = 2; d->k < d->denseLen; d->k++) {
+      {
+        ArraySortResult result =
+            MaybeYieldToComparator<Kind>(d, vec[d->k], vec[d->k - 1]);
+        if (result != ArraySortResult::Done) {
+          d->state = State::CompactRunScan;
+          return result;
+        }
+      }
+    compact_run_scan: {
+      bool less;
+      if (!RvalIsStrictlyLess(d, &less)) {
+        return ArraySortResult::Failure;
+      }
+      if (less != d->compactRunDescending_) {
+        break;
+      }
+    }
+    }
+    if (d->compactRunDescending_) {
+      std::reverse(vec.begin(), vec.begin() + d->k);
+    }
+  compact_insertion_start:
+    for (d->i = d->k; d->i < d->denseLen; d->i++) {
+      d->item = vec[d->i];
+      d->start = 0;
+      d->end = d->i;
+      while (d->start < d->end) {
+        d->mid = d->start + (d->end - d->start) / 2;
+        {
+          ArraySortResult result =
+              MaybeYieldToComparator<Kind>(d, d->item, vec[d->mid]);
+          if (result != ArraySortResult::Done) {
+            d->state = State::CompactBinaryInsertion;
+            return result;
+          }
+        }
+      compact_binary_insertion: {
+        bool less;
+        if (!RvalIsStrictlyLess(d, &less)) {
+          return ArraySortResult::Failure;
+        }
+        if (less) {
+          d->end = d->mid;
+        } else {
+          d->start = d->mid + 1;
+        }
+      }
+      }
+      for (d->j = d->i; d->j > d->start; d->j--) {
+        vec[d->j] = vec[d->j - 1];
+      }
+      vec[d->start] = d->item;
+    }
+    return ArraySortResult::Done;
+  }
+
   // Match V8's comparator call order in Chromium compatibility realms:
   // PowerSort with balanced run sizing for Arrays (compacting out explicit
   // undefineds first) and top-down recursive merge sort for TypedArrays.
-  if (d->cx()->realm()->creationOptions().compactNativeFunctionSource()) {
+  if (d->cx()->realm()->creationOptions().chromiumProfile()) {
     bool ok;
     if constexpr (Kind == ArraySortKind::Array) {
       ok = chromium_sort::ArrayPowerSort(d, vec, d->denseLen);

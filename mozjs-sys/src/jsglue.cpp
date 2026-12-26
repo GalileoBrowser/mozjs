@@ -1210,6 +1210,13 @@ void DeleteCompileOptions(JS::ReadOnlyCompileOptions* aOpts) {
   delete static_cast<JS::OwningCompileOptions*>(aOpts);
 }
 
+// Set the column of the first character of a program, which is 1 for the first
+// one of a line.
+void Servo_SetCompileOptionsColumn(JS::ReadOnlyCompileOptions* options,
+                                   uint32_t column) {
+  options->column = JS::ColumnNumberOneOrigin(column);
+}
+
 JS::ReadOnlyCompileOptions* NewCompileOptions(JSContext* aCx, const char* aFile,
                                               unsigned aLine) {
   JS::CompileOptions opts(aCx);

@@ -1959,6 +1959,7 @@ class MOZ_STACK_CLASS Parser {
 
   bool acceptIn_ = true;
   bool isParsingDynamicFunction_;
+  bool isParsingFunctionBody_ = false;
   int32_t parametersEnd_;
 
   // Out of memory, or too deep a nesting.
@@ -2205,7 +2206,7 @@ class MOZ_STACK_CLASS Parser {
   void parseFormalParameter(FormalParameters* parameters);
   void parseFormalParameterList(FormalParameters* parameters);
   void parseFunctionBody(const FormalParameters& parameters, FunctionKind kind,
-                         bool isExpression);
+                         bool isExpression, Token end = Token::RightBrace);
   void validateFormalParameters(const FormalParameters& parameters,
                                 bool allowsDuplicates);
   Scope* validateAndCreateArrowScope(ExpressionScope& head);
@@ -4319,6 +4320,9 @@ bool Parser::parseFunctionLiteral(Name* name, Location nameLocation,
       parametersEnd_ = -1;
       isParsingDynamicFunction_ = false;
     }
+    const Token end =
+        isParsingFunctionBody_ ? Token::Eos : Token::RightBrace;
+    isParsingFunctionBody_ = false;
 
     FormalParameters parameters(scope);
     {
@@ -4355,7 +4359,7 @@ bool Parser::parseFunctionLiteral(Name* name, Location nameLocation,
       expect(Token::LeftBrace);
       parameters.duplicate = declarations.duplicateParameter;
     }
-    parseFunctionBody(parameters, kind, false);
+    parseFunctionBody(parameters, kind, false, end);
   }
 
   if (name && validity != NameValidity::Skip && scope->isStrict) {
@@ -4424,7 +4428,8 @@ void Parser::validateFormalParameters(const FormalParameters& parameters,
 }
 
 void Parser::parseFunctionBody(const FormalParameters& parameters,
-                               FunctionKind kind, bool isExpression) {
+                               FunctionKind kind, bool isExpression,
+                               Token end) {
   CHECK_RECURSION();
   Scope* functionScope = parameters.scope;
   Scope* innerScope = functionScope;
@@ -4444,11 +4449,11 @@ void Parser::parseFunctionBody(const FormalParameters& parameters,
       parseAssignmentExpression();
     } else {
       AutoRestore acceptIn(acceptIn_, true);
-      parseStatementList(Token::RightBrace);
+      parseStatementList(end);
       if (isStrict()) {
         checkStrictOctal(functionScope->begin, peekEndPosition());
       }
-      expect(Token::RightBrace);
+      expect(end);
     }
   }
   scope_->end = endPosition();
@@ -5619,6 +5624,14 @@ bool Parser::parse(ChromiumSyntaxError* error) {
     if (!hasError()) {
       validateExports();
     }
+  } else if (program_.kind == ChromiumProgram::Kind::FunctionBody) {
+    expect(Token::Function);
+    if (peek() != Token::LeftParen) {
+      next();
+    }
+    isParsingFunctionBody_ = true;
+    parseFunctionLiteral(nullptr, Location(0, 0), NameValidity::Skip,
+                         FunctionKind::Normal);
   } else {
     parseStatementList(Token::Eos);
   }

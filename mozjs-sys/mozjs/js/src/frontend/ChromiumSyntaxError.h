@@ -29,6 +29,8 @@ struct ChromiumProgram {
     FunctionEval,
     // What the Function constructor and its variants make of their arguments.
     DynamicFunction,
+    // A function without its last brace, whose body the embedding has given.
+    FunctionBody,
   };
 
   Kind kind = Kind::Script;

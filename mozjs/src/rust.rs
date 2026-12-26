@@ -598,6 +598,11 @@ impl CompileOptionsWrapper {
         self.filename.to_str().expect("Guaranteed by new")
     }
 
+    /// The column of the first character, which is 1 for the first one of a line.
+    pub fn set_column(&mut self, column: u32) {
+        unsafe { crate::glue::Servo_SetCompileOptionsColumn(self.ptr, column) }
+    }
+
     pub fn set_introduction_type(&mut self, introduction_type: &'static CStr) {
         unsafe {
             (*self.ptr)._base.introductionType = introduction_type.as_ptr();

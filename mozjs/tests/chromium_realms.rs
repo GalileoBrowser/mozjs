@@ -16,14 +16,19 @@ use mozjs::context::JSContext;
 use mozjs::conversions::ToJSValConvertible;
 use mozjs::glue::{Servo_SetErrorContextCallback, Servo_TakeChromiumException};
 use mozjs::jsapi::JS::MutableHandle as RawMutableHandle;
-use mozjs::jsapi::{CallArgs, JSContext as RawJSContext, JSString, OnNewGlobalHookOption};
-use mozjs::jsval::{JSVal, UndefinedValue};
+use mozjs::jsapi::{
+    CallArgs, JS_GetFunctionObject, JSContext as RawJSContext, JSString, OnNewGlobalHookOption,
+};
+use mozjs::jsval::{JSVal, ObjectValue, UndefinedValue};
 use mozjs::realm::{AutoRealm, CurrentRealm};
-use mozjs::rooted;
-use mozjs::rust::wrappers2::{EncodeStringToUTF8, JS_DefineFunction, JS_NewGlobalObject};
+use mozjs::{rooted, rooted_vec};
+use mozjs::rust::wrappers2::{
+    Call, CompileFunction, EncodeStringToUTF8, JS_DefineFunction, JS_GetProperty,
+    JS_NewGlobalObject,
+};
 use mozjs::rust::{
-    CompileOptionsWrapper, JSEngine, RealmOptions, Runtime, SIMPLE_GLOBAL_CLASS, ToString,
-    evaluate_script,
+    CompileOptionsWrapper, EnvironmentChain, JSEngine, RealmOptions, Runtime,
+    SIMPLE_GLOBAL_CLASS, ToString, evaluate_script, transform_u16_to_source_text,
 };
 
 thread_local! {
@@ -58,27 +63,99 @@ unsafe extern "C" fn uncaught(cx: *mut RawJSContext, argc: u32, vp: *mut JSVal) 
     let result = if run(cx, &name, &source) {
         "ok".to_owned()
     } else {
-        rooted!(&in(cx) let mut exception = UndefinedValue());
-        rooted!(&in(cx) let mut message = ptr::null_mut::<JSString>());
-        rooted!(&in(cx) let mut url = ptr::null_mut::<JSString>());
-        let (mut line, mut column) = (0, 0);
+        take_exception(cx).0
+    };
+    rooted!(&in(cx) let mut value = UndefinedValue());
+    result.to_jsval(cx, value.handle_mut());
+    args.rval().set(value.get());
+    true
+}
+
+/// What the error handlers of the page get for the pending exception, and the
+/// stack frames that it has.
+fn take_exception(cx: &mut JSContext) -> (String, String) {
+    rooted!(&in(cx) let mut exception = UndefinedValue());
+    rooted!(&in(cx) let mut message = ptr::null_mut::<JSString>());
+    rooted!(&in(cx) let mut url = ptr::null_mut::<JSString>());
+    let (mut line, mut column) = (0, 0);
+    assert!(unsafe {
+        Servo_TakeChromiumException(
+            cx.raw_cx(),
+            exception.handle_mut().into(),
+            message.handle_mut().into(),
+            url.handle_mut().into(),
+            &mut line,
+            &mut column,
+        )
+    });
+    let message = text(cx, message.get());
+    let url = if url.get().is_null() {
+        "PAGE".to_owned()
+    } else {
+        text(cx, url.get())
+    };
+    let mut frames = String::new();
+    if exception.is_object() {
+        rooted!(&in(cx) let error = exception.to_object());
+        rooted!(&in(cx) let mut stack = UndefinedValue());
         assert!(unsafe {
-            Servo_TakeChromiumException(
-                cx.raw_cx(),
-                exception.handle_mut().into(),
-                message.handle_mut().into(),
-                url.handle_mut().into(),
-                &mut line,
-                &mut column,
-            )
+            JS_GetProperty(cx, error.handle(), c"stack".as_ptr(), stack.handle_mut())
         });
-        let message = text(cx, message.get());
-        let url = if url.get().is_null() {
-            "PAGE".to_owned()
-        } else {
-            text(cx, url.get())
-        };
-        format!("{message} | {url} | {line}:{column}")
+        if stack.is_string() {
+            let stack = text(cx, stack.to_string());
+            frames = stack
+                .lines()
+                .filter_map(|line| line.strip_prefix("    at "))
+                .collect::<Vec<_>>()
+                .join(" < ");
+        }
+    }
+    (format!("{message} | {url} | {line}:{column}"), frames)
+}
+
+/// `handler(line, column, body, receiver)`: call an event handler whose text is
+/// at that position of a document.
+unsafe extern "C" fn handler(cx: *mut RawJSContext, argc: u32, vp: *mut JSVal) -> bool {
+    let mut cx = unsafe { JSContext::from_ptr(ptr::NonNull::new(cx).unwrap()) };
+    let cx = &mut cx;
+    let args = unsafe { CallArgs::from_vp(vp, argc) };
+    let line = args.get(0).to_int32() as u32;
+    let column = args.get(1).to_int32() as u32;
+    let body: Vec<u16> = text(cx, args.get(2).to_string()).encode_utf16().collect();
+    let mut options = CompileOptionsWrapper::new(cx, c"https://example.test/page".into(), line);
+    options.set_column(column);
+    let parameters = [c"event".as_ptr()];
+    rooted!(&in(cx) let mut result = UndefinedValue());
+    let ok = unsafe {
+        let scopes = EnvironmentChain::new(cx, mozjs::jsapi::JS::SupportUnscopables::Yes);
+        rooted!(&in(cx) let function = CompileFunction(
+            cx,
+            scopes.get(),
+            options.ptr,
+            c"onclick".as_ptr(),
+            1,
+            parameters.as_ptr(),
+            &mut transform_u16_to_source_text(&body),
+        ));
+        !function.get().is_null() && {
+            rooted!(&in(cx) let callee = ObjectValue(JS_GetFunctionObject(function.get())));
+            rooted!(&in(cx) let receiver = args.get(3).get());
+            rooted_vec!(let mut event);
+            event.push(args.get(3).get());
+            Call(
+                cx,
+                receiver.handle(),
+                callee.handle(),
+                &mozjs::jsapi::HandleValueArray::from(&event),
+                result.handle_mut(),
+            )
+        }
+    };
+    let result = if ok {
+        "ok".to_owned()
+    } else {
+        let (report, frames) = take_exception(cx);
+        format!("{report} | {frames}")
     };
     rooted!(&in(cx) let mut value = UndefinedValue());
     result.to_jsval(cx, value.handle_mut());
@@ -163,6 +240,7 @@ fn evaluate(runtime: &mut Runtime, name: &str, source: &str) -> String {
         for (name, native) in [
             (c"uncaught", uncaught as unsafe extern "C" fn(_, _, _) -> _),
             (c"operation", operation),
+            (c"handler", handler),
         ] {
             assert!(
                 !JS_DefineFunction(context, global.handle(), name.as_ptr(), Some(native), 2, 0)
@@ -171,6 +249,23 @@ fn evaluate(runtime: &mut Runtime, name: &str, source: &str) -> String {
         }
         let compile = CompileOptionsWrapper::new(context, c"diagnostics.js".to_owned(), 1);
         rooted!(&in(context) let mut result = UndefinedValue());
+        if name == "helpers" {
+            // Helper threads compile the functions of this script. Give them time.
+            let program = CompileOptionsWrapper::new(context, c"program.js".to_owned(), 1);
+            (*program.ptr)._base.eagerDelazificationStrategy_ =
+                mozjs::jsapi::JS::DelazificationOption::ConcurrentLargeFirst;
+            assert!(
+                evaluate_script(
+                    context,
+                    global.handle(),
+                    "\nconst outer = values => {\nvalues.map(value => { null.x })\n};",
+                    result.handle_mut(),
+                    program
+                )
+                .is_ok()
+            );
+            std::thread::sleep(std::time::Duration::from_millis(300));
+        }
         assert!(
             evaluate_script(
                 context,
@@ -219,6 +314,7 @@ fn chromium_realms_behave_like_v8() {
             "classes",
             "conversions",
             "functions",
+            "handlers",
             "intl",
             "iteration",
             "keys",
@@ -234,6 +330,20 @@ fn chromium_realms_behave_like_v8() {
             let result = evaluate(runtime, name, source);
             assert_eq!(result, "true", "{name}: {result}");
         }
+
+        // Functions that are compiled on another thread are like any others.
+        let helpers = r#"(() => {
+            try {
+                outer([1]);
+            } catch (error) {
+                return error.stack.split("\n").slice(0, 4).join("\n");
+            }
+        })()"#;
+        assert_eq!(
+            evaluate(runtime, "helpers", helpers),
+            "TypeError: Cannot read properties of null (reading 'x')\n    \
+             at program.js:3:28\n    at Array.map (<anonymous>)\n    at outer (program.js:3:8)"
+        );
 
         // An error of a DOM operation names it, but not in its stack.
         let contexts = r#"(() => {

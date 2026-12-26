@@ -88,6 +88,9 @@ struct ErrorMetadata {
   // Where the program begins in its file, and what its options say.
   uint32_t programLine = 1;
   uint32_t programColumn = 1;
+  // The column is that of the second line, which is the first one of the body
+  // of a function.
+  bool startsAtFunctionBody = false;
   bool isStrictProgram = false;
   bool isModuleProgram = false;
 };
@@ -96,7 +99,13 @@ struct ErrorMetadata {
 // wording of errors in it.
 class MOZ_RAII AutoCompilingDynamicCode {
  public:
-  enum class Kind : uint8_t { None, Eval, FunctionEval, Function };
+  enum class Kind : uint8_t {
+    None,
+    Eval,
+    FunctionEval,
+    Function,
+    FunctionBody
+  };
 
   // An eval, which may be a direct one in a function.
   explicit AutoCompilingDynamicCode(bool isInFunction)
@@ -107,6 +116,10 @@ class MOZ_RAII AutoCompilingDynamicCode {
   // end at |parametersEnd|.
   explicit AutoCompilingDynamicCode(uint32_t parametersEnd)
       : AutoCompilingDynamicCode(Kind::Function, parametersEnd) {}
+
+  // Something else, such as a function whose body the embedding has given.
+  explicit AutoCompilingDynamicCode(Kind kind)
+      : AutoCompilingDynamicCode(kind, 0) {}
 
   ~AutoCompilingDynamicCode();
 

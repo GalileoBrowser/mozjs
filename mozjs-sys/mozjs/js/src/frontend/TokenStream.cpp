@@ -354,6 +354,12 @@ SourceCoords::LineToken SourceCoords::lineToken(uint32_t offset) const {
   return LineToken(indexFromOffset(offset), offset);
 }
 
+// The line of the first character of the text. That of a function body is the
+// second one, after the head that JS::CompileFunction makes.
+static uint32_t InitialLine(const ReadOnlyCompileOptions& options) {
+  return options.startsAtFunctionBody ? options.lineno - 1 : options.lineno;
+}
+
 TokenStreamAnyChars::TokenStreamAnyChars(FrontendContext* fc,
                                          const ReadOnlyCompileOptions& options,
                                          StrictModeGetter* smg)
@@ -362,8 +368,8 @@ TokenStreamAnyChars::TokenStreamAnyChars(FrontendContext* fc,
       strictModeGetter_(smg),
       filename_(options.filename()),
       longLineColumnInfo_(fc),
-      srcCoords(fc, options.lineno, options.scriptSourceOffset),
-      lineno(options.lineno),
+      srcCoords(fc, InitialLine(options), options.scriptSourceOffset),
+      lineno(InitialLine(options)),
       mutedErrors(options.mutedErrors()) {
   // |isExprEnding| was initially zeroed: overwrite the true entries here.
   isExprEnding[size_t(TokenKind::Comma)] = true;
@@ -840,7 +846,10 @@ GeneralTokenStreamChars<Unit, AnyCharsAccess>::computeColumn(
   JS::ColumnNumberUnsignedOffset columnOffset =
       anyChars.computeColumnOffset(lineToken, offset, this->sourceUnits);
 
-  if (!lineToken.isFirstLine()) {
+  const bool isAtStart = anyChars.options_.startsAtFunctionBody
+                             ? lineToken.isSecondLine()
+                             : lineToken.isFirstLine();
+  if (!isAtStart) {
     return JS::LimitedColumnNumberOneOrigin::fromUnlimited(
         JS::ColumnNumberOneOrigin() + columnOffset);
   }
@@ -1657,8 +1666,9 @@ bool TokenStreamSpecific<Unit, AnyCharsAccess>::computeErrorMetadata(
     } else {
       err->utf8Program = program;
     }
-    err->programLine = options().lineno;
+    err->programLine = InitialLine(options());
     err->programColumn = options().column.oneOriginValue();
+    err->startsAtFunctionBody = options().startsAtFunctionBody;
     err->isStrictProgram = options().forceStrictMode();
     // Nothing else has these options.
     err->isModuleProgram =

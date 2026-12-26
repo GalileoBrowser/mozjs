@@ -471,6 +471,7 @@ class SourceCoords {
     }
 
     bool isFirstLine() const { return index == 0; }
+    bool isSecondLine() const { return index == 1; }
 
     bool isSameLine(LineToken other) const { return index == other.index; }
 

@@ -1124,9 +1124,12 @@ bool StandaloneFunctionCompiler<Unit>::compile(
                      sourceBuffer_.length(),
                      funbox->extent().toStringStart,
                      funbox->extent().toStringEnd,
-                     options.lineno,
-                     JS::LimitedColumnNumberOneOrigin::fromUnlimited(
-                         JS::ColumnNumberOneOrigin(options.column))};
+                     options.startsAtFunctionBody ? options.lineno - 1
+                                                  : options.lineno,
+                     options.startsAtFunctionBody
+                         ? JS::LimitedColumnNumberOneOrigin()
+                         : JS::LimitedColumnNumberOneOrigin::fromUnlimited(
+                               JS::ColumnNumberOneOrigin(options.column))};
   } else {
     // The asm.js module was created by parser. Instantiation below will
     // allocate the JSFunction that wraps it.
@@ -1519,6 +1522,11 @@ static bool DelazifyCanonicalScriptedFunctionImpl(
       .setEagerDelazificationStrategy(lazy->delazificationMode())
       .setEagerBaselineStrategy(JS::EagerBaselineOption::None);
   options.allowHTMLComments = !lazy->hasModuleGoal();
+  if (ss->startsAtFunctionBody() && lazy->sourceStart() == 0) {
+    options.setLine(ss->startLine())
+        .setColumn(JS::ColumnNumberOneOrigin(ss->startColumn()));
+    options.startsAtFunctionBody = true;
+  }
 
   Rooted<CompilationInput> input(cx, CompilationInput(options));
   input.get().initFromLazy(cx, lazy, ss);

@@ -436,14 +436,15 @@ bool BytecodeEmitter::updateSourceCoordNotesToScriptStart() {
   const uint32_t line = compilationState.source->startLine();
   const JS::LimitedColumnNumberOneOrigin column =
       compilationState.source->startColumn();
-  if (line != sc->extent().lineno) {
+  const uint32_t initialLine = sc->extent().lineno;
+  if (line < initialLine) {
     // Notes can't go to a line before that of the function.
     return true;
   }
   if (bytecodeSection().currentLine() != line) {
     bytecodeSection().setCurrentLine(line, 0);
     if (!newSrcNote2(SrcNoteType::SetLine,
-                     SrcNote::SetLine::toOperand(line, line))) {
+                     SrcNote::SetLine::toOperand(line, initialLine))) {
       return false;
     }
     lastLineOnlySrcNoteIndex = LastSrcNoteIsNotLineOnly;
@@ -856,6 +857,10 @@ bool BytecodeEmitter::updateSourceCoordNotes(uint32_t offset) {
     }
     bytecodeSection().setLastColumn(columnIndex, offset);
     bytecodeSection().updateSeparatorPositionIfPresent();
+  } else if (chromiumPositions_) {
+    // The first column is that of a note that has only a line. It must not
+    // get the column of what comes next.
+    lastLineOnlySrcNoteIndex = LastSrcNoteIsNotLineOnly;
   }
   return true;
 }
@@ -2786,7 +2791,12 @@ bool BytecodeEmitter::emitFunctionScript(FunctionNode* funNode) {
   FunctionBox* funbox = sc->asFunctionBox();
 
   setScriptStartOffsetIfUnset(paramsBody->pn_pos.begin);
-  if (!computeChromiumPositions(funNode, funbox->extent().sourceStart)) {
+  const bool startsAtBody =
+      compilationState.input.options.startsAtFunctionBody &&
+      funbox->index() == CompilationStencil::TopLevelIndex;
+  if (!computeChromiumPositions(funNode, startsAtBody
+                                             ? ChromiumPositions::ScriptStart
+                                             : funbox->extent().sourceStart)) {
     return false;
   }
   AutoPosition position(this, funNode);
@@ -2807,6 +2817,11 @@ bool BytecodeEmitter::emitFunctionScript(FunctionNode* funNode) {
 
   if (!fse.prepareForBody()) {
     //              [stack]
+    return false;
+  }
+
+  if (chromiumPositions_ && startsAtBody &&
+      !updateSourceCoordNotesToScriptStart()) {
     return false;
   }
 

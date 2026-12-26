@@ -1442,6 +1442,101 @@
   "",
   "a b\u2028//# sourceURL=s1\u2028x",
   "Uncaught SyntaxError: Unexpected identifier 'b' | s1 | 1:3"
+ ],
+ [
+  "",
+  "\nnew Array(-1)()",
+  "Uncaught RangeError: Invalid array length |  | 2:1"
+ ],
+ [
+  "",
+  "\nfoo(bar())",
+  "Uncaught ReferenceError: foo is not defined |  | 2:1"
+ ],
+ [
+  "",
+  "1\nnew Function('a b')()",
+  "Uncaught SyntaxError: Unexpected identifier 'b' | PAGE | 3:3"
+ ],
+ [
+  "",
+  "\nnull.x.y(z)",
+  "Uncaught TypeError: Cannot read properties of null (reading 'x') |  | 2:6"
+ ],
+ [
+  "",
+  "\nnull[foo()]",
+  "Uncaught ReferenceError: foo is not defined |  | 2:1"
+ ],
+ [
+  "",
+  "\n(void 0)(1)\nfoo()",
+  "Uncaught TypeError: (void 0) is not a function |  | 2:9"
+ ],
+ [
+  "",
+  "1;\n[1].map(null)",
+  "Uncaught TypeError: object null is not a function |  | 2:5"
+ ],
+ [
+  "",
+  "\nx1.y1=foo()",
+  "Uncaught ReferenceError: x1 is not defined |  | 2:1"
+ ],
+ [
+  "",
+  "\nthrow new Error(1)",
+  "Uncaught Error: 1 |  | 2:7"
+ ],
+ [
+  "",
+  "\nif(1)\nnull.x\nelse\nfoo()",
+  "Uncaught TypeError: Cannot read properties of null (reading 'x') |  | 3:6"
+ ],
+ [
+  "",
+  "var q1;\nq1.a(\nfoo())",
+  "Uncaught TypeError: Cannot read properties of undefined (reading 'a') |  | 2:4"
+ ],
+ [
+  "",
+  "\n\n\n'x'.repeat(-1).y",
+  "Uncaught RangeError: Invalid count value: -1 |  | 4:5"
+ ],
+ [
+  "",
+  "\ntypeof q2.b\nq2",
+  "Uncaught ReferenceError: q2 is not defined |  | 2:1"
+ ],
+ [
+  "",
+  "\r\nq3+q4",
+  "Uncaught ReferenceError: q3 is not defined |  | 2:1"
+ ],
+ [
+  "",
+  "\u2028q5(q6)",
+  "Uncaught ReferenceError: q5 is not defined |  | 2:1"
+ ],
+ [
+  "",
+  "function f7(){\nnull.x(foo())}\nf7()",
+  "Uncaught TypeError: Cannot read properties of null (reading 'x') |  | 2:6"
+ ],
+ [
+  "",
+  "(()=>{\n(void 0)(foo2)\n})()",
+  "Uncaught ReferenceError: foo2 is not defined |  | 2:10"
+ ],
+ [
+  "",
+  "(()=>{\nthrow [1,2]\n})()",
+  "Uncaught 1,2 |  | 2:1"
+ ],
+ [
+  "",
+  "\n`${q8}${q9}`",
+  "Uncaught ReferenceError: q8 is not defined |  | 2:1"
  ]
 ];
   const different = [];

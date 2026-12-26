@@ -1165,6 +1165,9 @@ class ScriptSource {
   // in UTF-16 code units.
   JS::LimitedColumnNumberOneOrigin startColumn_;
 
+  // See: CompileOptions::startsAtFunctionBody.
+  bool startsAtFunctionBody_ = false;
+
   // See: CompileOptions::mutedErrors.
   bool mutedErrors_ = false;
 
@@ -1238,6 +1241,10 @@ class ScriptSource {
   }
 
   bool isFunctionBody() const { return parameterListEnd_ != 0; }
+
+  // Where startLine() and startColumn() are in the text.
+  uint32_t startOffset() const;
+  bool startsAtFunctionBody() const { return startsAtFunctionBody_; }
 
   // Returns true if this source should display only the function body.
   // In case of DOM event handler like <div onclick="foo()" the JS code is

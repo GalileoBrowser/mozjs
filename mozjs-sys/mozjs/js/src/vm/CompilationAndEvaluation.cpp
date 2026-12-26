@@ -409,6 +409,12 @@ class FunctionCompiler {
 
     CompileOptions options(cx_, optionsArg);
     options.setNonSyntacticScope(kind == ScopeKind::NonSyntactic);
+    mozilla::Maybe<AutoCompilingDynamicCode> compilingFunctionBody;
+    if (options.chromiumProfile()) {
+      options.startsAtFunctionBody = true;
+      compilingFunctionBody.emplace(
+          AutoCompilingDynamicCode::Kind::FunctionBody);
+    }
 
     FunctionSyntaxKind syntaxKind = FunctionSyntaxKind::Statement;
     RootedFunction fun(cx_);

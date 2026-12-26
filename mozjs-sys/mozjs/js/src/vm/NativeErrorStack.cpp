@@ -371,6 +371,15 @@ bool NativeStackFrameData::capture(JSContext* cx, FrameIter& iter,
             IsHiddenBuiltin(cx, iter, callee, receiver)) {
           flags &= ~PublicBuiltin;
         }
+      } else if (iter.realm()->creationOptions().chromiumProfile()) {
+        // V8 calls code that isn't in a function on the global object, also
+        // when it is evaluated in the scope of an event handler's element.
+        if (!iter.isModuleFrame()) {
+          receiver.setObject(*iter.realm()
+                                  ->maybeGlobal()
+                                  ->lexicalEnvironment()
+                                  .thisObject());
+        }
       } else if (!iter.isModuleFrame()) {
         MOZ_ASSERT(iter.hasUsableAbstractFramePtr());
         RootedObject environment(cx, iter.abstractFramePtr().environmentChain());

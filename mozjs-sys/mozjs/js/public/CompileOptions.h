@@ -131,7 +131,8 @@ class JS_PUBLIC_API __attribute__((__packed__)) PrefableCompileOptions {
             JS::Prefs::experimental_explicit_resource_management()),
 #endif
         sourcePhaseImports_(JS::Prefs::experimental_source_phase_imports()),
-        throwOnAsmJSValidationFailure_(false) {
+        throwOnAsmJSValidationFailure_(false),
+        chromiumProfile_(false) {
   }
 
 #ifdef ENABLE_EXPLICIT_RESOURCE_MANAGEMENT
@@ -143,6 +144,12 @@ class JS_PUBLIC_API __attribute__((__packed__)) PrefableCompileOptions {
     return *this;
   }
 #endif
+
+  bool chromiumProfile() const { return chromiumProfile_; }
+  PrefableCompileOptions& setChromiumProfile(bool flag) {
+    chromiumProfile_ = flag;
+    return *this;
+  }
 
   bool sourcePhaseImports() const { return sourcePhaseImports_; }
   PrefableCompileOptions& setSourcePhaseImports(bool enabled) {
@@ -186,6 +193,7 @@ class JS_PUBLIC_API __attribute__((__packed__)) PrefableCompileOptions {
 #  define PrintFields_(Name) print(#Name, Name)
     PrintFields_(sourcePragmas_);
     PrintFields_(throwOnAsmJSValidationFailure_);
+    PrintFields_(chromiumProfile_);
 #  ifdef ENABLE_EXPLICIT_RESOURCE_MANAGEMENT
     PrintFields_(explicitResourceManagement_);
 #  endif
@@ -228,6 +236,14 @@ class JS_PUBLIC_API __attribute__((__packed__)) PrefableCompileOptions {
 
   // ==== asm.js options. ====
   bool throwOnAsmJSValidationFailure_ : 1;
+
+  // ==== Realm-related options. ====
+
+  // The Realm of the script has the errors and the syntax of Chromium. The
+  // frontend has no other way to know when it runs on a helper thread. It is
+  // here because a function that is compiled later on such a thread only gets
+  // these options.
+  bool chromiumProfile_ : 1;
 
   AsmJSOption asmJSOption_ = AsmJSOption::DisabledByAsmJSPref;
 };
@@ -275,10 +291,6 @@ class JS_PUBLIC_API __attribute__((__packed__)) TransitiveCompileOptions {
 
   // The Realm of this script is configured to use fdlibm math library.
   bool alwaysUseFdlibm_ = false;
-
-  // The Realm of this script has the errors and the syntax of Chromium. The
-  // frontend has no other way to know when it runs on a helper thread.
-  bool chromiumProfile_ = false;
 
   // Flag used to bypass the filename validation callback.
   // See also SetFilenameValidationCallback.
@@ -379,7 +391,7 @@ class JS_PUBLIC_API __attribute__((__packed__)) TransitiveCompileOptions {
   // depends on the derived type.
   bool mutedErrors() const { return mutedErrors_; }
   bool alwaysUseFdlibm() const { return alwaysUseFdlibm_; }
-  bool chromiumProfile() const { return chromiumProfile_; }
+  bool chromiumProfile() const { return prefableOptions_.chromiumProfile(); }
   bool forceFullParse() const {
     return eagerDelazificationIsOneOf<
         DelazificationOption::ParseEverythingEagerly>();
@@ -449,7 +461,6 @@ class JS_PUBLIC_API __attribute__((__packed__)) TransitiveCompileOptions {
     PrintFields_(mutedErrors_);
     PrintFields_(forceStrictMode_);
     PrintFields_(alwaysUseFdlibm_);
-    PrintFields_(chromiumProfile_);
     PrintFields_(skipFilenameValidation_);
     PrintFields_(hideScriptFromDebugger_);
     PrintFields_(deferDebugMetadata_);
@@ -505,6 +516,11 @@ class JS_PUBLIC_API __attribute__((__packed__)) ReadOnlyCompileOptions
   // presented for compilation.
   unsigned scriptSourceOffset = 0;
 
+  // |lineno| and |column| are those of the body of a function, and not of the
+  // head that JS::CompileFunction puts before it. V8 has it that way, so this
+  // is for realms that are Chromium.
+  bool startsAtFunctionBody = false;
+
   // These only apply to non-function scripts.
   bool isRunOnce = false;
   bool noScriptRval = false;
@@ -526,6 +542,7 @@ class JS_PUBLIC_API __attribute__((__packed__)) ReadOnlyCompileOptions
     PrintFields_(lineno);
     print("column", column.oneOriginValue());
     PrintFields_(scriptSourceOffset);
+    PrintFields_(startsAtFunctionBody);
     PrintFields_(isRunOnce);
     PrintFields_(noScriptRval);
 #  undef PrintFields_

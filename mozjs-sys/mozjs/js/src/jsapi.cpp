@@ -3161,7 +3161,6 @@ void JS::TransitiveCompileOptions::copyPODTransitiveOptions(
   mutedErrors_ = rhs.mutedErrors_;
   forceStrictMode_ = rhs.forceStrictMode_;
   alwaysUseFdlibm_ = rhs.alwaysUseFdlibm_;
-  chromiumProfile_ = rhs.chromiumProfile_;
   skipFilenameValidation_ = rhs.skipFilenameValidation_;
   hideScriptFromDebugger_ = rhs.hideScriptFromDebugger_;
   deferDebugMetadata_ = rhs.deferDebugMetadata_;
@@ -3191,6 +3190,7 @@ void JS::ReadOnlyCompileOptions::copyPODNonTransitiveOptions(
   lineno = rhs.lineno;
   column = rhs.column;
   scriptSourceOffset = rhs.scriptSourceOffset;
+  startsAtFunctionBody = rhs.startsAtFunctionBody;
   isRunOnce = rhs.isRunOnce;
   noScriptRval = rhs.noScriptRval;
 }
@@ -3308,7 +3308,8 @@ JS::CompileOptions::CompileOptions(JSContext* cx) {
   // behaviours. These can still be set manually on the options though.
   if (Realm* realm = cx->realm()) {
     alwaysUseFdlibm_ = realm->creationOptions().alwaysUseFdlibm();
-    chromiumProfile_ = realm->creationOptions().chromiumProfile();
+    prefableOptions_.setChromiumProfile(
+        realm->creationOptions().chromiumProfile());
     discardSource = realm->behaviors().discardSource();
   }
 

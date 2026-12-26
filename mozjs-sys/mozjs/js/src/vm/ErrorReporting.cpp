@@ -27,6 +27,7 @@
 #include "js/Warnings.h"              // JS::WarningReporter
 #include "vm/ErrorObject.h"
 #include "vm/FrameIter.h"
+#include "vm/JSFunction.h"  // js::FunctionConstructorFinalBrace
 #include "vm/GlobalObject.h"
 #include "vm/JSContext.h"
 #include "frontend/ChromiumSyntaxError.h"
@@ -190,6 +191,14 @@ static bool FindChromiumCompileError(FrontendContext* fc,
   if (source.empty()) {
     return false;
   }
+  if (dynamicKind == DynamicCode::Kind::FunctionBody) {
+    // The end of the function isn't part of the body.
+    constexpr size_t endLength = FunctionConstructorFinalBrace.length();
+    if (source.size() < endLength) {
+      return false;
+    }
+    source = source.First(source.size() - endLength);
+  }
 
   using Program = js::frontend::ChromiumProgram;
   Program program;
@@ -209,6 +218,9 @@ static bool FindChromiumCompileError(FrontendContext* fc,
       program.kind = Program::Kind::DynamicFunction;
       program.parametersEnd = DynamicCode::currentParametersEnd() + 1;
       break;
+    case DynamicCode::Kind::FunctionBody:
+      program.kind = Program::Kind::FunctionBody;
+      break;
   }
 
   js::frontend::ChromiumSyntaxError error;
@@ -224,6 +236,7 @@ static bool FindChromiumCompileError(FrontendContext* fc,
 
   uint32_t line = metadata.programLine;
   uint32_t column = metadata.programColumn;
+  bool isAtHead = metadata.startsAtFunctionBody;
   for (size_t i = 0; i < error.begin && i < source.size(); i++) {
     const char16_t ch = source[i];
     const bool endsLine =
@@ -231,6 +244,10 @@ static bool FindChromiumCompileError(FrontendContext* fc,
         ch == unicode::PARA_SEPARATOR ||
         (ch == '\r' && !(i + 1 < source.size() && source[i + 1] == '\n'));
     line += endsLine;
+    if (isAtHead) {
+      isAtHead = !endsLine;
+      continue;
+    }
     column = endsLine ? 1 : column + 1;
   }
   err->lineno = line;

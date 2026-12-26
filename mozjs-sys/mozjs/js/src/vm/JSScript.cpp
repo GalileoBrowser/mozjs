@@ -2138,6 +2138,12 @@ UniqueChars js::FormatIntroducedFilename(const char* filename, uint32_t lineno,
   return formatted;
 }
 
+uint32_t ScriptSource::startOffset() const {
+  return startsAtFunctionBody_ && isFunctionBody()
+             ? parameterListEnd_ + FunctionConstructorMedialSigils.length()
+             : 0;
+}
+
 bool ScriptSource::initFromOptions(FrontendContext* fc,
                                    const ReadOnlyCompileOptions& options) {
   MOZ_ASSERT(!filename_);
@@ -2147,6 +2153,7 @@ bool ScriptSource::initFromOptions(FrontendContext* fc,
   delazificationMode_ = options.eagerDelazificationStrategy();
 
   startLine_ = options.lineno;
+  startsAtFunctionBody_ = options.startsAtFunctionBody;
   startColumn_ = JS::LimitedColumnNumberOneOrigin::fromUnlimited(
       JS::ColumnNumberOneOrigin(options.column));
   introductionType_ = options.introductionType;

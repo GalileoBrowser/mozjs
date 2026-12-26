@@ -752,13 +752,14 @@ bool ReadSourceField(JSContext* cx, ScriptSource* source,
   MOZ_ASSERT(length <= reader->length());
   uint32_t current = source->startLine();
   uint32_t initialColumn = source->startColumn().oneOriginValue();
-  if (enclosing && !length) {
+  const uint32_t startOffset = source->startOffset();
+  if (enclosing && length <= startOffset) {
     out.setNumber(field == Method::EnclosingLine ? current
                                                   : initialColumn + prefix);
     return true;
   }
 
-  uint32_t lineStart = 0;
+  uint32_t lineStart = startOffset;
   {
     UncompressedSourceCache::AutoHoldEntry holder;
     const auto* text = reader->unitsChars<Unit>(cx, holder, 0, length);
@@ -779,7 +780,7 @@ bool ReadSourceField(JSContext* cx, ScriptSource* source,
       return true;
     }
 
-    for (size_t i = 0; i < length && (enclosing || current < line);) {
+    for (size_t i = startOffset; i < length && (enclosing || current < line);) {
       size_t width = CallSiteLineBreak(text + i, length - i);
       if (!width) {
         i++;
@@ -796,17 +797,40 @@ bool ReadSourceField(JSContext* cx, ScriptSource* source,
     out.setNumber(current);
     return true;
   }
-  uint32_t start;
-  if (!reader->utf16SourcePosition(cx, lineStart, &start)) return false;
+  uint32_t start, base;
+  if (!reader->utf16SourcePosition(cx, lineStart, &start) ||
+      !reader->utf16SourcePosition(cx, startOffset, &base)) {
+    return false;
+  }
   if (field == Method::EnclosingColumn) {
     uint32_t offset;
     if (!reader->utf16SourcePosition(cx, functionStart, &offset)) return false;
     out.setNumber(double(offset - start) + initialColumn +
                   (lineStart ? 0 : prefix));
   } else if (current == line && column >= initialColumn) {
-    out.setNumber(double(start) + (column - initialColumn) + prefix);
+    out.setNumber(double(start - base) + (column - initialColumn) + prefix);
   }
   return true;
+}
+
+// V8 counts from the start of a script that gives itself a name, even if it is
+// in the middle of a document.
+void SubtractScriptStart(JSObject* sourceObject, uint32_t* line,
+                         uint32_t* column) {
+  JSObject* actual = sourceObject ? CheckedUnwrapStatic(sourceObject) : nullptr;
+  if (!actual || !actual->is<ScriptSourceObject>()) {
+    return;
+  }
+  ScriptSource* source = actual->as<ScriptSourceObject>().source();
+  const uint32_t startLine = source->startLine();
+  if (!source->hasDisplayURL() || *line < startLine) {
+    return;
+  }
+  const uint32_t startColumn = source->startColumn().oneOriginValue();
+  if (*line == startLine && *column >= startColumn) {
+    *column -= startColumn - 1;
+  }
+  *line -= startLine - 1;
 }
 
 bool ReadCallSiteSource(JSContext* cx, HandleObject sourceObject,
@@ -1060,12 +1084,22 @@ bool ReadFrame(JSContext* cx, HandleObject wrappedFrame, bool hide, Method metho
         return true;
       case Method::Line:
         if (flags & NativeStackFrameData::PublicBuiltin) return true;
-        if (frame->getLine()) value.setNumber(frame->getLine());
+        if (uint32_t line = frame->getLine()) {
+          if (sourceURL.isString() && !eval && UsesChromiumErrors(cx)) {
+            uint32_t column = 0;
+            SubtractScriptStart(source, &line, &column);
+          }
+          value.setNumber(line);
+        }
         return true;
       case Method::Column:
         if (flags & NativeStackFrameData::PublicBuiltin) return true;
         if (!frame->isWasm()) {
           uint32_t column = frame->getColumn().toLimitedColumnNumber().oneOriginValue();
+          if (sourceURL.isString() && !eval && UsesChromiumErrors(cx)) {
+            uint32_t line = frame->getLine();
+            SubtractScriptStart(source, &line, &column);
+          }
           if (column && eval && frame->getLine() == 1) {
             value.setNumber(column);
             return ReadCallSiteSource(cx, source, function, frame, flags,
@@ -1212,8 +1246,12 @@ bool ReadFrame(JSContext* cx, HandleObject wrappedFrame, bool hide, Method metho
   // from a guessed URL or an authored function display-name string.
   if (eval && origin.isString() &&
       (!builder.append(origin.toString()) || !builder.append(", "))) return false;
-  if (!(file.isString() ? builder.append(file.toString())
-                       : builder.append("<anonymous>"))) return false;
+  // V8 doesn't show an empty name, which is that of an inline script that isn't
+  // in the source of a document.
+  const bool hasFile = file.isString() && (!UsesChromiumErrors(cx) ||
+                                           !file.toString()->empty());
+  if (!(hasFile ? builder.append(file.toString())
+                : builder.append("<anonymous>"))) return false;
   if (line.isNumber() && (!builder.append(':') ||
       !AppendNumber(builder, uint32_t(line.toNumber())))) return false;
   if (column.isNumber() && (!builder.append(':') ||
